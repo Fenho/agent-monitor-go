@@ -8,8 +8,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Fenho/agent-monitor/internal/agent"
-	"github.com/Fenho/agent-monitor/internal/state"
+	"github.com/Fenho/agent-monitor-go/internal/agent"
+	"github.com/Fenho/agent-monitor-go/internal/state"
 )
 
 // pane is one row of `tmux list-panes -a`.

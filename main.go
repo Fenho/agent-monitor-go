@@ -12,8 +12,8 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/Fenho/agent-monitor/internal/tmux"
-	"github.com/Fenho/agent-monitor/internal/ui"
+	"github.com/Fenho/agent-monitor-go/internal/tmux"
+	"github.com/Fenho/agent-monitor-go/internal/ui"
 )
 
 func main() {

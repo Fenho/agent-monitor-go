@@ -7,8 +7,8 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/Fenho/agent-monitor/internal/agent"
-	"github.com/Fenho/agent-monitor/internal/tmux"
+	"github.com/Fenho/agent-monitor-go/internal/agent"
+	"github.com/Fenho/agent-monitor-go/internal/tmux"
 )
 
 // Config holds the tunables from SPEC.md §10.

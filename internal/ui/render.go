@@ -6,8 +6,8 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/Fenho/agent-monitor/internal/agent"
-	"github.com/Fenho/agent-monitor/internal/state"
+	"github.com/Fenho/agent-monitor-go/internal/agent"
+	"github.com/Fenho/agent-monitor-go/internal/state"
 )
 
 var (

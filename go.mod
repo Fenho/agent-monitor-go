@@ -1,4 +1,4 @@
-module github.com/Fenho/agent-monitor
+module github.com/Fenho/agent-monitor-go
 
 go 1.25
 

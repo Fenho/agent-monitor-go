@@ -5,7 +5,7 @@ package agent
 import (
 	"strings"
 
-	"github.com/Fenho/agent-monitor/internal/state"
+	"github.com/Fenho/agent-monitor-go/internal/state"
 )
 
 // Mode partitions sessions: a session whose name contains "reviewing" is in
@@ -29,10 +29,10 @@ func ModeOf(session string) Mode {
 type Lane int
 
 const (
-	Working Lane = iota // Main: WORKING / Review: AI REVIEWING
-	MidReview           // Main: MY REVIEW / Review: HUMAN CHECK
-	FinalReview         // Main: PR REVIEW / Review: WAITING FOR CHANGES
-	Blocked             // Main only
+	Working     Lane = iota // Main: WORKING / Review: AI REVIEWING
+	MidReview               // Main: MY REVIEW / Review: HUMAN CHECK
+	FinalReview             // Main: PR REVIEW / Review: WAITING FOR CHANGES
+	Blocked                 // Main only
 )
 
 // MainLanes is the left-to-right order of lanes shown in Main mode.

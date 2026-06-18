@@ -1,0 +1,66 @@
+// Command agent-monitor is a Kanban-style TUI for monitoring Claude Code agents
+// across tmux sessions. See SPEC.md for the behavioral specification.
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/Fenho/agent-monitor/internal/tmux"
+	"github.com/Fenho/agent-monitor/internal/ui"
+)
+
+func main() {
+	cfg := ui.Config{
+		StateDir:        envStr("STATE_DIR", "/tmp/claude-agent-states"),
+		RefreshInterval: time.Duration(envInt("REFRESH_INTERVAL", 5)) * time.Second,
+		MinColW:         envInt("MIN_COL_W", 22),
+		MaxCols:         envInt("MAX_COLS", 8),
+	}
+
+	// `agent-monitor scan` prints discovered agents as JSON and exits — a
+	// headless view of the same discovery the TUI uses (handy for debugging
+	// and scripting, and runs without a TTY).
+	if len(os.Args) > 1 && os.Args[1] == "scan" {
+		quests, err := tmux.Scan(cfg.StateDir)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "agent-monitor:", err)
+			os.Exit(1)
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(quests)
+		return
+	}
+
+	p := tea.NewProgram(ui.New(cfg), tea.WithAltScreen())
+	if _, err := p.Run(); err != nil {
+		fmt.Fprintln(os.Stderr, "agent-monitor:", err)
+		os.Exit(1)
+	}
+}
+
+func envStr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	if key == "DATA_DIR" {
+		return filepath.Join(os.Getenv("HOME"), ".local", "share", "agent-monitor")
+	}
+	return def
+}
+
+func envInt(key string, def int) int {
+	if v := os.Getenv(key); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
+	}
+	return def
+}

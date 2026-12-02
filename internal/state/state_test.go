@@ -49,3 +49,16 @@ func TestSpinnerFrameWraps(t *testing.T) {
 		}
 	}
 }
+
+func TestFromPane(t *testing.T) {
+	cases := map[string]State{
+		"✻ Pondering… (12s · esc to interrupt)":      Thinking,
+		"Do you want to proceed?\n❯ 1. Yes\n  2. No": Waiting,
+		"✻ Sautéed for 15s · done\n❯ ":               Idle,
+	}
+	for in, want := range cases {
+		if got := FromPane(in); got != want {
+			t.Errorf("FromPane(%q) = %v, want %v", in, got, want)
+		}
+	}
+}

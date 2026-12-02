@@ -5,8 +5,10 @@ package tmux
 
 import (
 	"os/exec"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Fenho/agent-monitor-go/internal/agent"
 	"github.com/Fenho/agent-monitor-go/internal/state"
@@ -19,11 +21,12 @@ type pane struct {
 	session     string
 	windowIndex string
 	windowName  string
+	paneIndex   string
 	command     string
 	path        string
 }
 
-const paneFormat = "#{pane_id}\t#{pane_pid}\t#{session_name}\t#{window_index}\t#{window_name}\t#{pane_current_command}\t#{pane_current_path}"
+const paneFormat = "#{pane_id}\t#{pane_pid}\t#{session_name}\t#{window_index}\t#{window_name}\t#{pane_current_command}\t#{pane_current_path}\t#{pane_index}"
 
 // processes the dashboard's own helper binaries should never be mistaken for an
 // agent even though their names contain "claude".
@@ -40,12 +43,12 @@ func listPanes() ([]pane, error) {
 			continue
 		}
 		f := strings.Split(line, "\t")
-		if len(f) < 7 {
+		if len(f) < 8 {
 			continue
 		}
 		panes = append(panes, pane{
 			id: f[0], pid: f[1], session: f[2],
-			windowIndex: f[3], windowName: f[4], command: f[5], path: f[6],
+			windowIndex: f[3], windowName: f[4], command: f[5], path: f[6], paneIndex: f[7],
 		})
 	}
 	return panes, nil
@@ -130,11 +133,13 @@ func branchOf(path string, cache map[string]string) string {
 
 // Scan enumerates Claude agents, reads their state, and groups them into quests
 // (one per tmux session). stateDir is where the hook writes per-pane state.
-func Scan(stateDir string) ([]agent.Quest, error) {
+// free lists the sessions with no agent running, sorted.
+func Scan(stateDir string) (quests []agent.Quest, free []string, err error) {
 	panes, err := listPanes()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	perWindow := map[string]int{} // agents per session:window, to disambiguate labels
 	procs := snapshotProcs()
 	branchCache := map[string]string{}
 
@@ -143,14 +148,24 @@ func Scan(stateDir string) ([]agent.Quest, error) {
 
 	for _, p := range panes {
 		if !procs.runsClaude(p.pid) {
+			if _, ok := bySession[p.session]; !ok && !slices.Contains(free, p.session) {
+				free = append(free, p.session)
+			}
 			continue
 		}
-		st, _ := state.Read(stateDir, strings.TrimPrefix(p.id, "%"))
+		perWindow[p.session+":"+p.windowIndex]++
+		st, ts := state.Read(stateDir, strings.TrimPrefix(p.id, "%"))
+		if st == state.Unknown || st == state.Idle || (st == state.Thinking && time.Since(ts) > time.Minute) {
+			if out, err := exec.Command("tmux", "capture-pane", "-p", "-t", p.id, "-S", "-15").Output(); err == nil {
+				st = state.FromPane(string(out))
+			}
+		}
 		a := agent.Agent{
 			PaneID:      p.id,
 			Session:     p.session,
 			WindowIndex: p.windowIndex,
 			WindowName:  p.windowName,
+			Label:       p.windowName + "." + p.paneIndex,
 			Path:        p.path,
 			Branch:      branchOf(p.path, branchCache),
 			PID:         p.pid,
@@ -166,16 +181,29 @@ func Scan(stateDir string) ([]agent.Quest, error) {
 	}
 
 	sort.Strings(order)
-	quests := make([]agent.Quest, 0, len(order))
+	quests = make([]agent.Quest, 0, len(order))
 	for _, s := range order {
-		quests = append(quests, *bySession[s])
+		q := *bySession[s]
+		for i, a := range q.Agents {
+			if perWindow[a.Session+":"+a.WindowIndex] == 1 {
+				q.Agents[i].Label = a.WindowName // alone in its window: no pane suffix
+			}
+		}
+		quests = append(quests, q)
 	}
-	return quests, nil
+	// A session whose first panes weren't agents may have been marked free early.
+	free = slices.DeleteFunc(free, func(s string) bool { _, ok := bySession[s]; return ok })
+	sort.Strings(free)
+	return quests, free, nil
 }
 
 // Jump moves the client to the given pane and selects it, so closing the popup
 // lands the user on that agent.
 func Jump(paneID string) error {
+	// switch-client crosses sessions; select-window alone stays in the current one.
+	if err := exec.Command("tmux", "switch-client", "-t", paneID).Run(); err != nil {
+		return err
+	}
 	if err := exec.Command("tmux", "select-window", "-t", paneID).Run(); err != nil {
 		return err
 	}

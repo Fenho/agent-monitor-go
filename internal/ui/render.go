@@ -55,6 +55,7 @@ func (m Model) view() string {
 
 	if len(m.quests) == 0 {
 		b.WriteString(dimStyle.Render("  No Claude agents found in any tmux session.") + "\n\n")
+		b.WriteString(m.freeLine())
 		b.WriteString(footerStyle.Render(m.footer()) + "\n")
 		return b.String()
 	}
@@ -97,6 +98,7 @@ func (m Model) view() string {
 		b.WriteString("\n")
 	}
 
+	b.WriteString(m.freeLine())
 	b.WriteString(footerStyle.Render(m.footer()) + "\n")
 	return b.String()
 }
@@ -110,10 +112,7 @@ func (m Model) renderCard(qi int) string {
 	for r, a := range q.Agents {
 		icon := lipgloss.NewStyle().Foreground(stateColor(a.State)).Render(a.State.Icon(m.frame))
 		label := lipgloss.NewStyle().Foreground(stateColor(a.State)).Render(a.State.Label())
-		meta := a.WindowName
-		if a.Branch != "" {
-			meta = a.Branch
-		}
+		meta := a.Label // ponytail: branch dropped from the card; it's in `scan` output
 		line := fmt.Sprintf("%s %-8s %s", icon, label, dimStyle.Render(meta))
 		if selected && r == m.row {
 			line = selRow.Render(strings.TrimRight(line, " "))
@@ -156,4 +155,21 @@ func (m Model) countsLine() string {
 
 func (m Model) footer() string {
 	return "  h/l ↔  j/k ↕  Enter jump  r refresh  q quit"
+}
+
+// freeLine lists sessions with no agent, so idle sessions aren't forgotten.
+func (m Model) freeLine() string {
+	if len(m.free) == 0 {
+		return ""
+	}
+	names := make([]string, len(m.free))
+	for i, s := range m.free {
+		if len(m.quests)+i == m.card {
+			names[i] = selRow.Render(s)
+		} else {
+			names[i] = dimStyle.Render(s)
+		}
+	}
+	return "  " + laneLabel.Render(fmt.Sprintf("FREE · %d", len(m.free))) + "  " +
+		strings.Join(names, dimStyle.Render(" · ")) + "\n\n"
 }

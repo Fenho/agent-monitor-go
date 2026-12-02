@@ -9,6 +9,7 @@ package state
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -104,4 +105,23 @@ func Read(stateDir, sessionID string) (State, time.Time) {
 		}
 	}
 	return st, ts
+}
+
+// working matches the live status line, e.g. "✢ Onioning… (42s · ↓ 2.9k tokens)".
+var working = regexp.MustCompile(`… \(\d+[smh]`)
+
+// FromPane classifies an agent from the tail of its tmux pane (SPEC §3
+// pane-scan fallback). Used when no hook state is available.
+// ponytail: string matching on Claude Code's UI text; update if its wording changes.
+func FromPane(tail string) State {
+	lines := strings.Split(strings.TrimRight(tail, "\n "), "\n")
+	bottom := strings.Join(lines[max(0, len(lines)-10):], "\n") // permission prompts sit at the bottom
+	switch {
+	case working.MatchString(tail):
+		return Thinking
+	case strings.Contains(bottom, "❯ 1. Yes"):
+		return Waiting
+	default:
+		return Idle
+	}
 }

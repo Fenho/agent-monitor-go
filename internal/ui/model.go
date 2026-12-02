@@ -23,9 +23,10 @@ type Config struct {
 type Model struct {
 	cfg    Config
 	quests []agent.Quest
-	card   int // selected quest index
-	row    int // selected agent index within the quest
-	frame  int // spinner animation frame
+	free   []string // sessions with no agent
+	card   int      // selected quest index
+	row    int      // selected agent index within the quest
+	frame  int      // spinner animation frame
 	w, h   int
 	err    error
 }
@@ -35,6 +36,7 @@ type (
 	refreshTickMsg struct{}
 	refreshedMsg   struct {
 		quests []agent.Quest
+		free   []string
 		err    error
 	}
 )
@@ -49,8 +51,8 @@ func (m Model) Init() tea.Cmd {
 func (m Model) refresh() tea.Cmd {
 	dir := m.cfg.StateDir
 	return func() tea.Msg {
-		q, err := tmux.Scan(dir)
-		return refreshedMsg{quests: q, err: err}
+		q, free, err := tmux.Scan(dir)
+		return refreshedMsg{quests: q, free: free, err: err}
 	}
 }
 
@@ -86,6 +88,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.err = msg.err
 		if msg.err == nil {
 			m.quests = msg.quests
+			m.free = msg.free
 			m.clamp()
 		}
 		return m, nil
@@ -122,21 +125,27 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if a := m.selectedAgent(); a != nil {
 			return m, jump(a.PaneID)
 		}
+		if s, ok := m.selectedFree(); ok {
+			// first window, top-left pane; "=" forces an exact session-name match
+			return m, jump("=" + s + ":^.{top-left}")
+		}
 	}
 	m.clamp()
 	return m, nil
 }
 
 func (m *Model) clamp() {
-	if len(m.quests) == 0 {
-		m.card, m.row = 0, 0
-		return
+	// cards are the quests, then the free sessions (one card each)
+	total := len(m.quests) + len(m.free)
+	if m.card > total-1 {
+		m.card = total - 1
 	}
 	if m.card < 0 {
 		m.card = 0
 	}
-	if m.card > len(m.quests)-1 {
-		m.card = len(m.quests) - 1
+	if m.card >= len(m.quests) {
+		m.row = 0
+		return
 	}
 	n := len(m.quests[m.card].Agents)
 	if m.row < 0 {
@@ -160,6 +169,15 @@ func (m Model) selectedAgent() *agent.Agent {
 		return nil
 	}
 	return &q.Agents[m.row]
+}
+
+// selectedFree returns the free session under the cursor, if the cursor is past the quests.
+func (m Model) selectedFree() (string, bool) {
+	i := m.card - len(m.quests)
+	if i < 0 || i >= len(m.free) {
+		return "", false
+	}
+	return m.free[i], true
 }
 
 func (m Model) View() string { return m.view() }

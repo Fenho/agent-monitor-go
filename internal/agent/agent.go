@@ -73,6 +73,7 @@ type Agent struct {
 	Session     string // tmux session name
 	WindowIndex string
 	WindowName  string
+	Label       string // window name, plus ".<pane index>" when the window has several agents
 	Path        string // pane current path
 	Branch      string // git branch at Path, if any
 	PID         string

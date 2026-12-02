@@ -28,7 +28,7 @@ func main() {
 	// headless view of the same discovery the TUI uses (handy for debugging
 	// and scripting, and runs without a TTY).
 	if len(os.Args) > 1 && os.Args[1] == "scan" {
-		quests, err := tmux.Scan(cfg.StateDir)
+		quests, _, err := tmux.Scan(cfg.StateDir)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "agent-monitor:", err)
 			os.Exit(1)

@@ -71,6 +71,15 @@ feature or fix (a card). Columns are stages: PLANNING → EXECUTING → REVIEWIN
 - New agents start in EXECUTING. `f` advances a card one stage, `b` moves it
   back; both clamp at the ends. Moves persist in `$DATA_DIR/stages`
   (`<pane id>=<STAGE>` lines, only non-EXECUTING agents, dead panes pruned).
+- `f` on a REVIEWING card *ships* it after a `y` confirmation: a row is
+  appended to `$DATA_DIR/history.md` (date, session, Claude's conversation
+  title, branch, time in each stage, total), then the pane is killed. The
+  history row is written first; if that fails the pane is left alone.
+- Stage time comes from `$DATA_DIR/stage-events`, a journal of
+  `<unix> <pane id> <STAGE>` lines written on every move. The clock starts at
+  the Claude process's start time, in EXECUTING. Plan-mode time is not
+  journaled (it's only seen while the dashboard is open) and counts toward the
+  saved stage.
 - An agent in Claude's plan mode (footer shows `plan mode on`) is shown in
   PLANNING regardless of its saved stage, and returns to it on leaving.
 - `s` toggles STANDING: an always-on agent (e.g. a trainer) that never
@@ -80,6 +89,10 @@ feature or fix (a card). Columns are stages: PLANNING → EXECUTING → REVIEWIN
   session's first window, top-left pane.
 - Rows are FREE, STANDING (each only when non-empty), then every project with a
   non-standing agent. `j/k` move between rows, `h/l` within one.
+- Typing a card's address jumps to it: `<row><stage>` (row 0-7 among project
+  rows, stage 0-2), plus a third digit for the task when the cell holds several.
+  `8<i>` is the i-th STANDING agent, `9<i>` the i-th FREE session. `Esc`
+  cancels a half-typed address.
 
 ## 5. Time tracking
 
@@ -118,10 +131,10 @@ an `> assigned: <pane_id>` line. Enter on an IN_PROGRESS task jumps to its agent
 ## 9. Key bindings (dashboard)
 
 Built: `h/l/←/→` within a row · `j/k/↑/↓` between rows · `Enter` jump ·
-`f/b` stage · `s` standing · `r` refresh · `q` quit.
+`f/b` stage · `s` standing · `n` notes (`NOTES_CMD`) · `r` refresh · `q` quit.
 
 Not yet built (keys to be reassigned where they clash): `x` block · `L` link ·
-send · `n` notes · `H` history · `t` tracker.
+send · `H` history · `t` tracker.
 
 ## 10. Configuration
 
@@ -131,6 +144,7 @@ send · `n` notes · `H` history · `t` tracker.
 | `STATE_DIR`        | `/tmp/claude-agent-states`           | per-session hook state files  |
 | `DATA_DIR`         | `$HOME/.local/share/agent-monitor`   | stages, tracker, notes, logs  |
 | `MIN_COL_W`        | `22`                                 | min stage column width        |
+| `NOTES_CMD`        | (unset)                              | run by `n` via `$SHELL -ic`, so shell aliases work; the dashboard resumes when it exits |
 
 ## 11. Build phases
 

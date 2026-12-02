@@ -21,6 +21,8 @@ func main() {
 		StateDir:        envStr("STATE_DIR", "/tmp/claude-agent-states"),
 		RefreshInterval: time.Duration(envInt("REFRESH_INTERVAL", 5)) * time.Second,
 		DataDir:         envStr("DATA_DIR", ""),
+		NotesCmd:        os.Getenv("NOTES_CMD"),
+		Shell:           envStr("SHELL", "/bin/sh"),
 		MinColW:         envInt("MIN_COL_W", 22),
 	}
 

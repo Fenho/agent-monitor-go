@@ -4,11 +4,14 @@
 package tmux
 
 import (
+	"fmt"
+	"os"
 	"os/exec"
 	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/Fenho/agent-monitor-go/internal/agent"
 	"github.com/Fenho/agent-monitor-go/internal/state"
@@ -22,11 +25,12 @@ type pane struct {
 	windowIndex string
 	windowName  string
 	paneIndex   string
+	title       string
 	command     string
 	path        string
 }
 
-const paneFormat = "#{pane_id}\t#{pane_pid}\t#{session_name}\t#{window_index}\t#{window_name}\t#{pane_current_command}\t#{pane_current_path}\t#{pane_index}"
+const paneFormat = "#{pane_id}\t#{pane_pid}\t#{session_name}\t#{window_index}\t#{window_name}\t#{pane_current_command}\t#{pane_current_path}\t#{pane_index}\t#{pane_title}"
 
 // processes the dashboard's own helper binaries should never be mistaken for an
 // agent even though their names contain "claude".
@@ -43,12 +47,12 @@ func listPanes() ([]pane, error) {
 			continue
 		}
 		f := strings.Split(line, "\t")
-		if len(f) < 8 {
+		if len(f) < 9 {
 			continue
 		}
 		panes = append(panes, pane{
 			id: f[0], pid: f[1], session: f[2],
-			windowIndex: f[3], windowName: f[4], command: f[5], path: f[6], paneIndex: f[7],
+			windowIndex: f[3], windowName: f[4], command: f[5], path: f[6], paneIndex: f[7], title: f[8],
 		})
 	}
 	return panes, nil
@@ -83,8 +87,9 @@ func snapshotProcs() procTree {
 	return t
 }
 
-// runsClaude reports whether pid or any descendant is a Claude agent process.
-func (t procTree) runsClaude(pid string) bool {
+// claudePID returns pid or its first descendant that is a Claude agent
+// process, or "" if there is none.
+func (t procTree) claudePID(pid string) string {
 	seen := map[string]bool{}
 	stack := []string{pid}
 	for len(stack) > 0 {
@@ -95,11 +100,11 @@ func (t procTree) runsClaude(pid string) bool {
 		}
 		seen[p] = true
 		if isClaudeCmd(t.cmd[p]) {
-			return true
+			return p
 		}
 		stack = append(stack, t.children[p]...)
 	}
-	return false
+	return ""
 }
 
 func isClaudeCmd(cmd string) bool {
@@ -147,7 +152,8 @@ func Scan(stateDir string) (projects []agent.Project, free []string, err error) 
 	var order []string
 
 	for _, p := range panes {
-		if !procs.runsClaude(p.pid) {
+		cpid := procs.claudePID(p.pid)
+		if cpid == "" {
 			if _, ok := bySession[p.session]; !ok && !slices.Contains(free, p.session) {
 				free = append(free, p.session)
 			}
@@ -170,6 +176,9 @@ func Scan(stateDir string) (projects []agent.Project, free []string, err error) 
 			PID:         p.pid,
 			State:       st,
 			PlanMode:    strings.Contains(string(tail), "plan mode on"), // Claude Code's footer
+			// Claude titles the pane "<status glyph> <topic>"; keep the topic.
+			Title:     strings.TrimLeftFunc(p.title, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }),
+			ClaudePID: cpid,
 		}
 		q, ok := bySession[p.session]
 		if !ok {
@@ -195,6 +204,22 @@ func Scan(stateDir string) (projects []agent.Project, free []string, err error) 
 	free = slices.DeleteFunc(free, func(s string) bool { _, ok := bySession[s]; return ok })
 	sort.Strings(free)
 	return projects, free, nil
+}
+
+// ProcessStart is when process pid started.
+func ProcessStart(pid string) (time.Time, error) {
+	cmd := exec.Command("ps", "-o", "lstart=", "-p", pid)
+	cmd.Env = append(os.Environ(), "LC_ALL=C") // fixed English date format
+	out, err := cmd.Output()
+	if err != nil {
+		return time.Time{}, fmt.Errorf("ps %s: %w", pid, err)
+	}
+	return time.ParseInLocation("Mon Jan _2 15:04:05 2006", strings.TrimSpace(string(out)), time.Local)
+}
+
+// KillPane closes a pane and whatever runs in it.
+func KillPane(paneID string) error {
+	return exec.Command("tmux", "kill-pane", "-t", paneID).Run()
 }
 
 // Jump moves the client to the given pane and selects it, so closing the popup

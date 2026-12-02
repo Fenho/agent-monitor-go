@@ -32,8 +32,12 @@ Run it as a tmux popup (add to `~/.tmux.conf`):
 bind a display-popup -E -w 90% -h 80% /path/to/agent-monitor
 ```
 
-Keys: `h/l` within a row, `j/k` between rows, `f/b` move a card's stage,
-`s` toggle standing, `Enter` jump to the agent (or free session), `r` refresh,
+Keys: type a card's number to jump to it (`8x` standing, `9x` free sessions),
+`h/l` within a row, `j/k` between rows, `f/b` move a card's stage (`f` on
+REVIEWING ships it: logs time per stage to `~/.local/share/agent-monitor/history.md`
+and closes the pane),
+`s` toggle standing, `n` run `NOTES_CMD` (e.g. `-e NOTES_CMD=notes` on the popup
+binding; it runs in your interactive shell, so aliases work), `Enter` jump to the agent (or free session), `r` refresh,
 `q` quit.
 
 ## License

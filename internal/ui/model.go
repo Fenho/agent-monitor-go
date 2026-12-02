@@ -7,6 +7,8 @@
 package ui
 
 import (
+	"fmt"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"time"
@@ -23,6 +25,8 @@ type Config struct {
 	DataDir         string
 	RefreshInterval time.Duration
 	MinColW         int
+	NotesCmd        string // run by n through an interactive Shell, so aliases work
+	Shell           string
 }
 
 // Model is the dashboard state.
@@ -35,15 +39,21 @@ type Model struct {
 	col      int // selected agent within the row (left-to-right), or free session
 	frame    int // spinner animation frame
 	w, h     int
-	err      error // scan failure
-	saveErr  error
+	err      error  // scan failure
+	saveErr  error  // last failure writing stages/journal/history, shown in the footer
 	digits   string // grid address typed so far, e.g. "1" or "12"
+	shipping string // pane id awaiting y/n to ship
 }
 
 type (
 	spinnerTickMsg struct{}
 	refreshTickMsg struct{}
-	refreshedMsg   struct {
+	notesDoneMsg   struct{ err error }
+	shippedMsg     struct {
+		pane string
+		err  error
+	}
+	refreshedMsg struct {
 		projects []agent.Project
 		free     []string
 		err      error
@@ -55,7 +65,9 @@ func New(cfg Config) Model {
 	return Model{cfg: cfg, stages: agent.LoadStages(stagesPath(cfg))}
 }
 
-func stagesPath(cfg Config) string { return filepath.Join(cfg.DataDir, "stages") }
+func stagesPath(cfg Config) string  { return filepath.Join(cfg.DataDir, "stages") }
+func journalPath(cfg Config) string { return filepath.Join(cfg.DataDir, "stage-events") }
+func historyPath(cfg Config) string { return filepath.Join(cfg.DataDir, "history.md") }
 
 func (m Model) Init() tea.Cmd {
 	return tea.Batch(m.refresh(), spinnerTick(), refreshTick(m.cfg.RefreshInterval))
@@ -76,6 +88,10 @@ func spinnerTick() tea.Cmd {
 func refreshTick(d time.Duration) tea.Cmd {
 	return tea.Tick(d, func(time.Time) tea.Msg { return refreshTickMsg{} })
 }
+
+// jumpSession goes to a session's first window, top-left pane; "=" forces an
+// exact session-name match.
+func jumpSession(name string) tea.Cmd { return jump("=" + name + ":^.{top-left}") }
 
 func jump(target string) tea.Cmd {
 	return func() tea.Msg {
@@ -110,14 +126,66 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case notesDoneMsg:
+		m.saveErr = nil
+		if msg.err != nil {
+			m.saveErr = fmt.Errorf("notes: %w", msg.err)
+		}
+		return m, m.refresh()
+
+	case shippedMsg:
+		m.saveErr = msg.err
+		if msg.err == nil {
+			delete(m.stages, msg.pane)
+			if err := agent.SaveStages(stagesPath(m.cfg), m.stages, m.projects); err != nil {
+				m.saveErr = fmt.Errorf("saving stages: %w", err)
+			}
+		}
+		return m, m.refresh()
+
 	case tea.KeyMsg:
 		return m.handleKey(msg)
 	}
 	return m, nil
 }
 
+// ship records a finished task in the history and closes its pane. The
+// history row is written first: if that fails, the agent is left running.
+func (m Model) ship(a agent.Agent) tea.Cmd {
+	cfg := m.cfg
+	return func() tea.Msg {
+		fail := func(what string, err error) tea.Msg {
+			return shippedMsg{pane: a.PaneID, err: fmt.Errorf("ship %s: %s: %w", a.Title, what, err)}
+		}
+		start, err := tmux.ProcessStart(a.ClaudePID)
+		if err != nil {
+			return fail("agent start time", err)
+		}
+		now := time.Now()
+		times := agent.StageTimes(journalPath(cfg), a.PaneID, start, now)
+		if err := agent.AppendHistory(historyPath(cfg), a, now, times); err != nil {
+			return fail("writing history", err)
+		}
+		if err := tmux.KillPane(a.PaneID); err != nil {
+			return fail("closing pane", err)
+		}
+		if err := agent.ForgetPane(journalPath(cfg), a.PaneID); err != nil {
+			return fail("pruning journal", err)
+		}
+		return shippedMsg{pane: a.PaneID}
+	}
+}
+
 func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	k := msg.String()
+	if m.shipping != "" { // y ships, any other key cancels
+		pane := m.shipping
+		m.shipping = ""
+		if a := m.agentByPane(pane); k == "y" && a != nil {
+			return m, m.ship(*a)
+		}
+		return m, nil
+	}
 	if len(k) == 1 && k[0] >= '0' && k[0] <= '9' {
 		return m.typeDigit(k)
 	}
@@ -131,6 +199,14 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case "r":
 		return m, m.refresh()
+	case "n":
+		if m.cfg.NotesCmd == "" {
+			m.saveErr = fmt.Errorf("n opens notes: set NOTES_CMD (e.g. -e NOTES_CMD=notes on the popup binding)")
+			return m, nil
+		}
+		// hands the terminal to the command (e.g. nvim) and comes back when it exits
+		c := exec.Command(m.cfg.Shell, "-ic", m.cfg.NotesCmd)
+		return m, tea.ExecProcess(c, func(err error) tea.Msg { return notesDoneMsg{err} })
 	case "left", "h":
 		m.col--
 	case "right", "l":
@@ -144,6 +220,10 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			d := 1
 			if msg.String() == "b" {
 				d = -1
+			}
+			if d == 1 && m.stageOf(*a) == agent.Reviewing {
+				m.shipping = a.PaneID // forward past REVIEWING ships: confirm first
+				break
 			}
 			m.setStage(a.PaneID, m.stageOf(*a).Step(d))
 		}
@@ -160,8 +240,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, jump(a.PaneID)
 		}
 		if m.cur() == freeRow && m.col < len(m.free) {
-			// first window, top-left pane; "=" forces an exact session-name match
-			return m, jump("=" + m.free[m.col] + ":^.{top-left}")
+			return m, jumpSession(m.free[m.col])
 		}
 	}
 	m.clamp()
@@ -210,17 +289,39 @@ func (m *Model) clamp() {
 	m.col = max(0, min(m.col, n-1))
 }
 
+// Reserved first address digits for the flat rows: 8<i> is the i-th STANDING
+// agent, 9<i> the i-th FREE session. Board rows therefore stop at 7.
+const (
+	standingDigit = 8
+	freeDigit     = 9
+)
+
 // typeDigit extends the grid address. <row><stage> names a cell; when the cell
-// holds several tasks a third digit picks one. A complete address jumps to the
-// agent; an address that names nothing is dropped.
-// ponytail: one digit per part, so only rows 0-9 and 10 tasks per cell are
-// addressable; switch to a typed-then-Enter number if that's ever too few.
+// holds several tasks a third digit picks one. 8<i>/9<i> name STANDING/FREE
+// items. A complete address jumps; one that names nothing is dropped.
+// ponytail: one digit per part, so only board rows 0-7 and 10 items per cell
+// are addressable; switch to a typed-then-Enter number if that's ever too few.
 func (m Model) typeDigit(k string) (tea.Model, tea.Cmd) {
 	m.digits += k
 	if len(m.digits) < 2 {
 		return m, nil
 	}
-	cell := m.cell(int(m.digits[0]-'0'), int(m.digits[1]-'0'))
+	r, c := int(m.digits[0]-'0'), int(m.digits[1]-'0')
+	switch r {
+	case freeDigit:
+		m.digits = ""
+		if c < len(m.free) {
+			return m, jumpSession(m.free[c])
+		}
+		return m, nil
+	case standingDigit:
+		m.digits = ""
+		if as := m.rowAgents(standingRow); c < len(as) {
+			return m, jump(as[c].PaneID)
+		}
+		return m, nil
+	}
+	cell := m.cell(r, c)
 	i := 0
 	switch {
 	case len(cell) > 1 && len(m.digits) == 2:
@@ -244,7 +345,7 @@ func (m Model) projectRows() []int {
 // cell is the agents in project row r (0-based among projectRows), stage column c.
 func (m Model) cell(r, c int) []agent.Agent {
 	pr := m.projectRows()
-	if r >= len(pr) {
+	if r >= len(pr) || r >= standingDigit {
 		return nil
 	}
 	return slices.DeleteFunc(m.rowAgents(pr[r]), func(a agent.Agent) bool { return m.stageOf(a).Col() != c })
@@ -292,7 +393,13 @@ func (m *Model) setStage(pane string, s agent.Stage) {
 	} else {
 		m.stages[pane] = s
 	}
-	m.saveErr = agent.SaveStages(stagesPath(m.cfg), m.stages, m.projects)
+	m.saveErr = nil
+	if err := agent.LogStage(journalPath(m.cfg), pane, s, time.Now()); err != nil {
+		m.saveErr = fmt.Errorf("journaling stage: %w", err)
+	}
+	if err := agent.SaveStages(stagesPath(m.cfg), m.stages, m.projects); err != nil {
+		m.saveErr = fmt.Errorf("saving stages: %w", err)
+	}
 	for ri, id := range m.rows() {
 		if ci := slices.IndexFunc(m.rowAgents(id), func(a agent.Agent) bool { return a.PaneID == pane }); ci >= 0 {
 			m.row, m.col = ri, ci
@@ -330,6 +437,17 @@ func (m Model) rowAgents(id int) []agent.Agent {
 		slices.SortStableFunc(as, func(a, b agent.Agent) int { return m.stageOf(a).Col() - m.stageOf(b).Col() })
 	}
 	return as
+}
+
+func (m Model) agentByPane(pane string) *agent.Agent {
+	for _, p := range m.projects {
+		for _, a := range p.Agents {
+			if a.PaneID == pane {
+				return &a
+			}
+		}
+	}
+	return nil
 }
 
 func (m Model) selectedAgent() *agent.Agent {

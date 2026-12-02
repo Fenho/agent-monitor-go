@@ -39,9 +39,18 @@ func TestBoardNavigationAndStages(t *testing.T) {
 		t.Fatalf("stage not saved: %v", got)
 	}
 
-	m = press(m, "f") // already last column: stays
-	if m.stageOf(*m.selectedAgent()) != agent.Reviewing {
-		t.Fatal("f past REVIEWING moved it")
+	m = press(m, "f") // past REVIEWING: asks to ship, doesn't move it
+	if m.shipping != "%1" || m.stageOf(*m.selectedAgent()) != agent.Reviewing {
+		t.Fatalf("f on REVIEWING: shipping=%q", m.shipping)
+	}
+	next, cmd := m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")})
+	if m = next.(Model); m.shipping != "" || cmd != nil {
+		t.Fatal("any key but y should cancel the ship")
+	}
+	m = press(m, "f")
+	next, cmd = m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	if m = next.(Model); m.shipping != "" || cmd == nil {
+		t.Fatal("y should ship") // cmd is not run: it would kill a real pane
 	}
 
 	m = press(m, "j") // p2 has one agent: col clamps
@@ -105,7 +114,7 @@ func TestGridAddress(t *testing.T) {
 	m := New(Config{DataDir: t.TempDir()})
 	m.projects = []agent.Project{
 		{Agents: []agent.Agent{{PaneID: "%1", PlanMode: true}, {PaneID: "%2"}, {PaneID: "%3"}}}, // 00 | 010 011
-		{Agents: []agent.Agent{{PaneID: "%4"}}}, // 11
+		{Agents: []agent.Agent{{PaneID: "%4"}}},                                                 // 11
 	}
 	m.free = []string{"x"} // FREE doesn't shift the row digit
 
@@ -135,7 +144,13 @@ func TestGridAddress(t *testing.T) {
 	run("stacked cell waits", step{"0", false, "0"}, step{"1", false, "01"}, step{"1", true, ""})
 	run("empty cell drops", step{"0", false, "0"}, step{"2", false, ""})
 	run("task out of range drops", step{"0", false, "0"}, step{"1", false, "01"}, step{"5", false, ""})
-	run("row out of range drops", step{"9", false, "9"}, step{"0", false, ""})
+	run("row out of range drops", step{"5", false, "5"}, step{"0", false, ""})
+	run("free session", step{"9", false, "9"}, step{"0", true, ""})
+	run("free out of range drops", step{"9", false, "9"}, step{"1", false, ""})
+	run("no standing agents drops", step{"8", false, "8"}, step{"0", false, ""})
+
+	m.stages["%4"] = agent.Standing
+	run("standing agent", step{"8", false, "8"}, step{"0", true, ""})
 
 	m = press(m, "1")
 	next, cmd := m.handleKey(tea.KeyMsg{Type: tea.KeyEsc})

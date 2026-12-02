@@ -29,7 +29,7 @@ func TestIsClaudeCmd(t *testing.T) {
 	}
 }
 
-func TestRunsClaudeWalksTree(t *testing.T) {
+func TestClaudePIDWalksTree(t *testing.T) {
 	tr := procTree{
 		cmd: map[string]string{
 			"100": "-zsh",
@@ -41,10 +41,10 @@ func TestRunsClaudeWalksTree(t *testing.T) {
 			"200": {"300"},
 		},
 	}
-	if !tr.runsClaude("100") { // claude is a grandchild of the pane shell
-		t.Error("runsClaude(100) = false, want true (descendant is claude)")
+	if got := tr.claudePID("100"); got != "200" { // claude is a child of the pane shell
+		t.Errorf("claudePID(100) = %q, want 200", got)
 	}
-	if tr.runsClaude("300") {
-		t.Error("runsClaude(300) = true, want false")
+	if got := tr.claudePID("300"); got != "" {
+		t.Errorf("claudePID(300) = %q, want none", got)
 	}
 }

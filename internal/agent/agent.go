@@ -3,9 +3,12 @@
 package agent
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Fenho/agent-monitor-go/internal/state"
 )
@@ -62,7 +65,9 @@ type Agent struct {
 	Path        string // pane current path
 	Branch      string // git branch at Path, if any
 	PID         string
-	PlanMode    bool // Claude is in plan mode: shown as Planning regardless of the saved stage
+	PlanMode    bool   // Claude is in plan mode: shown as Planning regardless of the saved stage
+	Title       string // Claude's conversation title (pane title), e.g. "Fix tooltip"
+	ClaudePID   string // the Claude process, for its start time
 
 	State state.State
 }
@@ -87,13 +92,126 @@ func LoadStages(path string) map[string]Stage {
 		if !ok {
 			continue
 		}
-		for _, s := range append(Stages, Standing) {
-			if s.String() == v {
-				m[k] = s
-			}
+		if s, ok := parseStage(v); ok {
+			m[k] = s
 		}
 	}
 	return m
+}
+
+func parseStage(v string) (Stage, bool) {
+	for _, s := range append(Stages, Standing) {
+		if s.String() == v {
+			return s, true
+		}
+	}
+	return 0, false
+}
+
+// The stage journal records every stage change as "<unix> <pane id> <STAGE>"
+// lines, so a shipped task's time per stage can be computed.
+// ponytail: plan mode is only seen while the dashboard is open, so it isn't
+// journaled; its time counts toward the saved stage. Lines of panes that die
+// without shipping are never pruned; the file grows a line per move.
+
+// LogStage appends a stage change to the journal.
+func LogStage(path, pane string, s Stage, t time.Time) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(f, "%d %s %s\n", t.Unix(), pane, s); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// StageTimes is how long a pane spent in each stage between start (when its
+// agent started, in EXECUTING) and end. Journal lines from before start belong
+// to an earlier agent that had the same pane id and are skipped.
+func StageTimes(path, pane string, start, end time.Time) map[Stage]time.Duration {
+	d := map[Stage]time.Duration{}
+	cur, at := Executing, start
+	data, _ := os.ReadFile(path)
+	for _, line := range strings.Split(string(data), "\n") {
+		f := strings.Fields(line)
+		if len(f) != 3 || f[1] != pane {
+			continue
+		}
+		sec, err := strconv.ParseInt(f[0], 10, 64)
+		s, ok := parseStage(f[2])
+		if t := time.Unix(sec, 0); err == nil && ok && !t.Before(start) {
+			d[cur] += t.Sub(at)
+			cur, at = s, t
+		}
+	}
+	d[cur] += end.Sub(at)
+	return d
+}
+
+// ForgetPane drops a pane's journal lines, so a later agent reusing the pane
+// id starts clean.
+func ForgetPane(path, pane string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil // no journal: nothing to forget
+	}
+	var keep []string
+	for _, line := range strings.Split(strings.TrimRight(string(data), "\n"), "\n") {
+		if f := strings.Fields(line); len(f) == 3 && f[1] == pane {
+			continue
+		}
+		keep = append(keep, line)
+	}
+	out := strings.Join(keep, "\n")
+	if out != "" {
+		out += "\n"
+	}
+	return os.WriteFile(path, []byte(out), 0o644)
+}
+
+// AppendHistory adds a shipped task as a row of the markdown table at path,
+// writing the table header if the file is new.
+func AppendHistory(path string, a Agent, shipped time.Time, times map[Stage]time.Duration) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	var b strings.Builder
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		b.WriteString("# Agent history\n\n")
+		b.WriteString("| Shipped | Session | Task | Branch | Planning | Executing | Reviewing | Total |\n")
+		b.WriteString("|---|---|---|---|---|---|---|---|\n")
+	}
+	var total time.Duration
+	for _, s := range Stages {
+		total += times[s]
+	}
+	cell := func(s string) string { return strings.ReplaceAll(s, "|", "\\|") }
+	fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %s |\n",
+		shipped.Format("2006-01-02 15:04"), cell(a.Session), cell(a.Title), cell(a.Branch),
+		Dur(times[Planning]), Dur(times[Executing]), Dur(times[Reviewing]), Dur(total))
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(b.String()); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// Dur formats a duration to the minute: "2h05m", "12m", "0m".
+func Dur(d time.Duration) string {
+	m := int(d.Round(time.Minute).Minutes())
+	if m < 60 {
+		return fmt.Sprintf("%dm", m)
+	}
+	return fmt.Sprintf("%dh%02dm", m/60, m%60)
 }
 
 // SaveStages writes the stages for the given live panes, dropping dead ones.

@@ -78,7 +78,10 @@ func (m Model) view() string {
 					addr += fmt.Sprint(t)
 				}
 				j := slices.IndexFunc(m.rowAgents(i), func(b agent.Agent) bool { return b.PaneID == a.PaneID })
-				cells[c] = append(cells[c], m.addrLabel(addr)+m.renderAgent(a, i == m.cur() && j == m.col, colW-4))
+				if r >= standingDigit {
+					addr = "" // rows 8/9 are reserved for STANDING/FREE
+				}
+				cells[c] = append(cells[c], m.addrLabel(addr, 4)+m.renderAgent(a, i == m.cur() && j == m.col, colW-4))
 			}
 		}
 		parts := []string{name.Render(titleStyle.Render(p.Session))}
@@ -93,13 +96,13 @@ func (m Model) view() string {
 	return b.String()
 }
 
-// addrLabel is a card's grid address, highlighted while it's being typed.
-func (m Model) addrLabel(addr string) string {
+// addrLabel is a card's grid address padded to w, highlighted while it's being typed.
+func (m Model) addrLabel(addr string, w int) string {
 	st := dimStyle
 	if m.digits != "" && strings.HasPrefix(addr, m.digits) {
 		st = lipgloss.NewStyle().Foreground(lipgloss.Color("214")).Bold(true)
 	}
-	return st.Render(fmt.Sprintf("%-4s", addr))
+	return st.Render(fmt.Sprintf("%-*s", w, addr))
 }
 
 // renderAgent is one card line: state icon + label, truncated to the column.
@@ -134,12 +137,17 @@ func (m Model) countsLine() string {
 }
 
 func (m Model) footer() string {
-	f := footerStyle.Render("  h/l ↔  j/k ↕  00-99 go to card  f/b move stage  s standing  Enter jump  r refresh  q quit")
+	f := footerStyle.Render("  h/l ↔  j/k ↕  00-99 go to card  f/b move stage (f on REVIEWING ships)  s standing  n notes  Enter jump  r refresh  q quit")
 	if m.digits != "" {
 		f += "  " + laneLabel.Render("go "+m.digits+"_")
 	}
+	if m.shipping != "" {
+		if a := m.agentByPane(m.shipping); a != nil {
+			f = "  " + errStyle.Render(fmt.Sprintf("Ship %q? Logs it to history and closes its pane.  y / any key to cancel", a.Title))
+		}
+	}
 	if m.saveErr != nil {
-		f += "  " + errStyle.Render("saving stages failed: "+m.saveErr.Error())
+		f += "  " + errStyle.Render(m.saveErr.Error())
 	}
 	return f
 }
@@ -151,10 +159,11 @@ func (m Model) freeLine() string {
 	}
 	names := make([]string, len(m.free))
 	for i, s := range m.free {
+		names[i] = m.addrLabel(fmt.Sprintf("%d%d", freeDigit, i), 3)
 		if m.cur() == freeRow && i == m.col {
-			names[i] = selRow.Render(s)
+			names[i] += selRow.Render(s)
 		} else {
-			names[i] = dimStyle.Render(s)
+			names[i] += dimStyle.Render(s)
 		}
 	}
 	return "  " + laneLabel.Render(fmt.Sprintf("FREE · %d", len(m.free))) + "  " +
@@ -169,7 +178,8 @@ func (m Model) standingLine() string {
 	}
 	cards := make([]string, len(as))
 	for i, a := range as {
-		cards[i] = m.renderAgent(a, m.cur() == standingRow && i == m.col, 40) + dimStyle.Render(" ("+a.Session+")")
+		cards[i] = m.addrLabel(fmt.Sprintf("%d%d", standingDigit, i), 3) +
+			m.renderAgent(a, m.cur() == standingRow && i == m.col, 40) + dimStyle.Render(" ("+a.Session+")")
 	}
 	return "  " + laneLabel.Render(fmt.Sprintf("STANDING · %d", len(as))) + "  " +
 		strings.Join(cards, dimStyle.Render("  ·  ")) + "\n\n"

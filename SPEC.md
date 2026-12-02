@@ -15,8 +15,9 @@ and the file formats this tool itself defines and owns.
 ## 1. Concept
 
 A Kanban-style terminal UI for monitoring and managing Claude Code agents
-running across tmux sessions. One tmux session = one *quest*. Agents are grouped
-by quest and move through swim lanes as work progresses.
+running across tmux sessions. One tmux session = one *project* (a board row);
+each agent is a card that moves through stage columns as its feature
+progresses (§4).
 
 Runs as a tmux popup. macOS first (uses `afplay` for sound). Shells out to
 `tmux`, and optionally `gh` (PR resolution) and `terminal-notifier`.
@@ -62,22 +63,23 @@ This project defines the format; it is plain `key=value` lines, e.g.
 `state=thinking` / `ts=<unix>`. The hook and the dashboard are the only
 readers/writers.
 
-## 4. Lanes & quest workflow
+## 4. Board: projects × stages
 
-A quest = all agents in one tmux session; they move together.
+One tmux session = one *project* (a board row); each agent in it works on one
+feature or fix (a card). Columns are stages: PLANNING → EXECUTING → REVIEWING.
 
-- **Main mode lanes:** WORKING → MY REVIEW → PR REVIEW → ship; plus a BLOCKED
-  side-lane (only shown when occupied).
-- **Review mode lanes:** AI REVIEWING → HUMAN CHECK → WAITING FOR CHANGES → ship;
-  no BLOCKED column.
-- `f` advance one lane; `b` retreat (no-op past the first lane); shipping past
-  the last review lane logs the quest and hides its agents.
-- `x` toggles BLOCKED with an optional reason rendered under the card; `f`/`b`
-  are no-ops while blocked; unblocking restores the prior lane.
-- A new agent in a quest already past the first lane auto-syncs to that lane on
-  the next refresh.
-- Lane state, time journal, and shipped history are stored **separately per
-  mode** so Main and Review never collide.
+- New agents start in EXECUTING. `f` advances a card one stage, `b` moves it
+  back; both clamp at the ends. Moves persist in `$DATA_DIR/stages`
+  (`<pane id>=<STAGE>` lines, only non-EXECUTING agents, dead panes pruned).
+- An agent in Claude's plan mode (footer shows `plan mode on`) is shown in
+  PLANNING regardless of its saved stage, and returns to it on leaving.
+- `s` toggles STANDING: an always-on agent (e.g. a trainer) that never
+  advances. Standing agents leave their project row and are listed, from every
+  session, in a STANDING row under FREE. `f`/`b` are no-ops on them.
+- A FREE row on top lists sessions with no agent; `Enter` there jumps to the
+  session's first window, top-left pane.
+- Rows are FREE, STANDING (each only when non-empty), then every project with a
+  non-standing agent. `j/k` move between rows, `h/l` within one.
 
 ## 5. Time tracking
 
@@ -115,9 +117,11 @@ an `> assigned: <pane_id>` line. Enter on an IN_PROGRESS task jumps to its agent
 
 ## 9. Key bindings (dashboard)
 
-`h/l/←/→` cards · `j/k/↑/↓` agents · `Enter` jump · `[S][R]` jump to session/row ·
-`gg/G` first/last in column · `m` mark · `f/b` lane/ship · `x` block · `L` link ·
-`s` send · `n` notes · `H` history · `t` tracker · `r` mode · `q` quit.
+Built: `h/l/←/→` within a row · `j/k/↑/↓` between rows · `Enter` jump ·
+`f/b` stage · `s` standing · `r` refresh · `q` quit.
+
+Not yet built (keys to be reassigned where they clash): `x` block · `L` link ·
+send · `n` notes · `H` history · `t` tracker.
 
 ## 10. Configuration
 
@@ -125,9 +129,8 @@ an `> assigned: <pane_id>` line. Enter on an IN_PROGRESS task jumps to its agent
 |--------------------|--------------------------------------|-------------------------------|
 | `REFRESH_INTERVAL` | `5`                                  | seconds between auto-refresh  |
 | `STATE_DIR`        | `/tmp/claude-agent-states`           | per-session hook state files  |
-| `DATA_DIR`         | `$HOME/.local/share/agent-monitor`   | tracker, notes, history, logs |
-| `MIN_COL_W`        | `22`                                 | min card column width         |
-| `MAX_COLS`         | `8`                                  | max cards per row             |
+| `DATA_DIR`         | `$HOME/.local/share/agent-monitor`   | stages, tracker, notes, logs  |
+| `MIN_COL_W`        | `22`                                 | min stage column width        |
 
 ## 11. Build phases
 

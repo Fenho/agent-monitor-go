@@ -1,8 +1,9 @@
 # agent-monitor
 
 A Kanban-style TUI for monitoring and managing Claude Code agents running across
-tmux sessions. One tmux session = one quest; the dashboard groups agents by quest
-and moves them through swim lanes (WORKING → MY REVIEW → PR REVIEW → ship).
+tmux sessions. Each tmux session is a project row; each agent is a card that moves
+through PLANNING → EXECUTING → REVIEWING. Always-on agents can be marked STANDING,
+and sessions with no agent are listed as FREE.
 
 A ground-up Go rewrite built on [Bubble Tea](https://github.com/charmbracelet/bubbletea)
 and [Lipgloss](https://github.com/charmbracelet/lipgloss), implemented from the
@@ -24,6 +25,16 @@ behavioral specification in [`SPEC.md`](SPEC.md).
 go build -o agent-monitor .
 ./agent-monitor
 ```
+
+Run it as a tmux popup (add to `~/.tmux.conf`):
+
+```tmux
+bind a display-popup -E -w 90% -h 80% /path/to/agent-monitor
+```
+
+Keys: `h/l` within a row, `j/k` between rows, `f/b` move a card's stage,
+`s` toggle standing, `Enter` jump to the agent (or free session), `r` refresh,
+`q` quit.
 
 ## License
 

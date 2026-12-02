@@ -20,8 +20,8 @@ func main() {
 	cfg := ui.Config{
 		StateDir:        envStr("STATE_DIR", "/tmp/claude-agent-states"),
 		RefreshInterval: time.Duration(envInt("REFRESH_INTERVAL", 5)) * time.Second,
+		DataDir:         envStr("DATA_DIR", ""),
 		MinColW:         envInt("MIN_COL_W", 22),
-		MaxCols:         envInt("MAX_COLS", 8),
 	}
 
 	// `agent-monitor scan` prints discovered agents as JSON and exits — a

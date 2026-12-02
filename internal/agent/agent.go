@@ -1,69 +1,54 @@
-// Package agent defines the domain types — agents grouped into quests (tmux
-// sessions) that live in swim lanes within a mode (Main / Review).
+// Package agent defines the domain types: agents (one per feature/fix) grouped
+// into projects (one per tmux session), each agent sitting in a work stage.
 package agent
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/Fenho/agent-monitor-go/internal/state"
 )
 
-// Mode partitions sessions: a session whose name contains "reviewing" is in
-// Review mode, everything else is Main (SPEC.md §2, §4).
-type Mode int
+// Stage is where an agent's feature is in its workflow (a board column).
+type Stage int
 
 const (
-	Main Mode = iota
-	Review
+	Executing Stage = iota // zero value: new agents start here
+	Planning
+	Reviewing
+	Standing // always-on agent (e.g. a trainer): its own row, never advances
 )
 
-// ModeOf classifies a session by name.
-func ModeOf(session string) Mode {
-	if strings.Contains(strings.ToLower(session), "reviewing") {
-		return Review
+// Stages is the left-to-right column order.
+var Stages = []Stage{Planning, Executing, Reviewing}
+
+func (s Stage) String() string {
+	switch s {
+	case Planning:
+		return "PLANNING"
+	case Reviewing:
+		return "REVIEWING"
+	case Standing:
+		return "STANDING"
 	}
-	return Main
+	return "EXECUTING"
 }
 
-// Lane is a swim lane. The set and labels depend on the mode.
-type Lane int
-
-const (
-	Working     Lane = iota // Main: WORKING / Review: AI REVIEWING
-	MidReview               // Main: MY REVIEW / Review: HUMAN CHECK
-	FinalReview             // Main: PR REVIEW / Review: WAITING FOR CHANGES
-	Blocked                 // Main only
-)
-
-// MainLanes is the left-to-right order of lanes shown in Main mode.
-var MainLanes = []Lane{Working, MidReview, FinalReview}
-
-// ReviewLanes is the left-to-right order of lanes shown in Review mode.
-var ReviewLanes = []Lane{Working, MidReview, FinalReview}
-
-// Label returns the lane's display name for a mode.
-func (l Lane) Label(m Mode) string {
-	if m == Review {
-		switch l {
-		case Working:
-			return "AI REVIEWING"
-		case MidReview:
-			return "HUMAN CHECK"
-		case FinalReview:
-			return "WAITING FOR CHANGES"
-		}
+// Col is the stage's column index in Stages.
+func (s Stage) Col() int {
+	switch s {
+	case Planning:
+		return 0
+	case Reviewing:
+		return 2
 	}
-	switch l {
-	case Working:
-		return "WORKING"
-	case MidReview:
-		return "MY REVIEW"
-	case FinalReview:
-		return "PR REVIEW"
-	case Blocked:
-		return "BLOCKED"
-	}
-	return "?"
+	return 1
+}
+
+// Step moves the stage d columns, clamped to the board.
+func (s Stage) Step(d int) Stage {
+	return Stages[max(0, min(len(Stages)-1, s.Col()+d))]
 }
 
 // Agent is a single Claude Code agent running in a tmux pane.
@@ -77,14 +62,52 @@ type Agent struct {
 	Path        string // pane current path
 	Branch      string // git branch at Path, if any
 	PID         string
+	PlanMode    bool // Claude is in plan mode: shown as Planning regardless of the saved stage
 
 	State state.State
 }
 
-// Quest is all agents in one tmux session; they advance through lanes together.
-type Quest struct {
+// Project is all agents in one tmux session: one board row.
+type Project struct {
 	Session string
-	Mode    Mode
-	Lane    Lane
 	Agents  []Agent
+}
+
+// Stages persist as "<pane id>=<STAGE>" lines. Only manual moves are stored;
+// a missing entry means Executing.
+// ponytail: keyed by pane id, which tmux reuses after a server restart; key by
+// Claude session id once hooks exist.
+
+// LoadStages reads the saved stages; a missing file is an empty map.
+func LoadStages(path string) map[string]Stage {
+	m := map[string]Stage{}
+	data, _ := os.ReadFile(path)
+	for _, line := range strings.Split(string(data), "\n") {
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		for _, s := range append(Stages, Standing) {
+			if s.String() == v {
+				m[k] = s
+			}
+		}
+	}
+	return m
+}
+
+// SaveStages writes the stages for the given live panes, dropping dead ones.
+func SaveStages(path string, stages map[string]Stage, live []Project) error {
+	var b strings.Builder
+	for _, p := range live {
+		for _, a := range p.Agents {
+			if s, ok := stages[a.PaneID]; ok && s != Executing {
+				b.WriteString(a.PaneID + "=" + s.String() + "\n")
+			}
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(b.String()), 0o644)
 }

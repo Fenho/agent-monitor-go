@@ -1,33 +1,34 @@
 package agent
 
-import "testing"
+import (
+	"path/filepath"
+	"testing"
+)
 
-func TestModeOf(t *testing.T) {
-	cases := map[string]Mode{
-		"contact-collect":    Main,
-		"noise":              Main,
-		"feat-reviewing":     Review,
-		"AI-REVIEWING-thing": Review, // case-insensitive
-		"reviewing":          Review,
+func TestStageStepClamps(t *testing.T) {
+	if got := Executing.Step(1); got != Reviewing {
+		t.Errorf("Executing+1 = %v", got)
 	}
-	for name, want := range cases {
-		if got := ModeOf(name); got != want {
-			t.Errorf("ModeOf(%q) = %v, want %v", name, got, want)
-		}
+	if got := Reviewing.Step(1); got != Reviewing {
+		t.Errorf("Reviewing+1 = %v", got)
+	}
+	if got := Executing.Step(-1); got != Planning {
+		t.Errorf("Executing-1 = %v", got)
+	}
+	if got := Planning.Step(-1); got != Planning {
+		t.Errorf("Planning-1 = %v", got)
 	}
 }
 
-func TestLaneLabelsByMode(t *testing.T) {
-	if got := Working.Label(Main); got != "WORKING" {
-		t.Errorf("Working/Main = %q", got)
+func TestStagesRoundTripAndPrune(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sub", "stages")
+	live := []Project{{Agents: []Agent{{PaneID: "%1"}, {PaneID: "%2"}}}}
+	in := map[string]Stage{"%1": Reviewing, "%2": Standing, "%9": Reviewing}
+	if err := SaveStages(path, in, live); err != nil {
+		t.Fatal(err)
 	}
-	if got := Working.Label(Review); got != "AI REVIEWING" {
-		t.Errorf("Working/Review = %q", got)
-	}
-	if got := FinalReview.Label(Main); got != "PR REVIEW" {
-		t.Errorf("FinalReview/Main = %q", got)
-	}
-	if got := Blocked.Label(Main); got != "BLOCKED" {
-		t.Errorf("Blocked/Main = %q", got)
+	got := LoadStages(path)
+	if len(got) != 2 || got["%1"] != Reviewing || got["%2"] != Standing {
+		t.Fatalf("got %v", got) // %9 is not live, so it must be pruned
 	}
 }

@@ -131,10 +131,10 @@ func branchOf(path string, cache map[string]string) string {
 	return b
 }
 
-// Scan enumerates Claude agents, reads their state, and groups them into quests
+// Scan enumerates Claude agents, reads their state, and groups them into projects
 // (one per tmux session). stateDir is where the hook writes per-pane state.
 // free lists the sessions with no agent running, sorted.
-func Scan(stateDir string) (quests []agent.Quest, free []string, err error) {
+func Scan(stateDir string) (projects []agent.Project, free []string, err error) {
 	panes, err := listPanes()
 	if err != nil {
 		return nil, nil, err
@@ -143,7 +143,7 @@ func Scan(stateDir string) (quests []agent.Quest, free []string, err error) {
 	procs := snapshotProcs()
 	branchCache := map[string]string{}
 
-	bySession := map[string]*agent.Quest{}
+	bySession := map[string]*agent.Project{}
 	var order []string
 
 	for _, p := range panes {
@@ -155,10 +155,9 @@ func Scan(stateDir string) (quests []agent.Quest, free []string, err error) {
 		}
 		perWindow[p.session+":"+p.windowIndex]++
 		st, ts := state.Read(stateDir, strings.TrimPrefix(p.id, "%"))
+		tail, _ := exec.Command("tmux", "capture-pane", "-p", "-t", p.id, "-S", "-15").Output()
 		if st == state.Unknown || st == state.Idle || (st == state.Thinking && time.Since(ts) > time.Minute) {
-			if out, err := exec.Command("tmux", "capture-pane", "-p", "-t", p.id, "-S", "-15").Output(); err == nil {
-				st = state.FromPane(string(out))
-			}
+			st = state.FromPane(string(tail))
 		}
 		a := agent.Agent{
 			PaneID:      p.id,
@@ -170,10 +169,11 @@ func Scan(stateDir string) (quests []agent.Quest, free []string, err error) {
 			Branch:      branchOf(p.path, branchCache),
 			PID:         p.pid,
 			State:       st,
+			PlanMode:    strings.Contains(string(tail), "plan mode on"), // Claude Code's footer
 		}
 		q, ok := bySession[p.session]
 		if !ok {
-			q = &agent.Quest{Session: p.session, Mode: agent.ModeOf(p.session), Lane: agent.Working}
+			q = &agent.Project{Session: p.session}
 			bySession[p.session] = q
 			order = append(order, p.session)
 		}
@@ -181,7 +181,7 @@ func Scan(stateDir string) (quests []agent.Quest, free []string, err error) {
 	}
 
 	sort.Strings(order)
-	quests = make([]agent.Quest, 0, len(order))
+	projects = make([]agent.Project, 0, len(order))
 	for _, s := range order {
 		q := *bySession[s]
 		for i, a := range q.Agents {
@@ -189,12 +189,12 @@ func Scan(stateDir string) (quests []agent.Quest, free []string, err error) {
 				q.Agents[i].Label = a.WindowName // alone in its window: no pane suffix
 			}
 		}
-		quests = append(quests, q)
+		projects = append(projects, q)
 	}
 	// A session whose first panes weren't agents may have been marked free early.
 	free = slices.DeleteFunc(free, func(s string) bool { _, ok := bySession[s]; return ok })
 	sort.Strings(free)
-	return quests, free, nil
+	return projects, free, nil
 }
 
 // Jump moves the client to the given pane and selects it, so closing the popup

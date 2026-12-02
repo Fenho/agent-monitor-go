@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -15,22 +16,9 @@ var (
 	dimStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
 	laneLabel   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("245"))
 	footerStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
+	errStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
 	selRow      = lipgloss.NewStyle().Reverse(true)
 )
-
-func laneColor(l agent.Lane) lipgloss.Color {
-	switch l {
-	case agent.Working:
-		return lipgloss.Color("39")
-	case agent.MidReview:
-		return lipgloss.Color("213")
-	case agent.FinalReview:
-		return lipgloss.Color("147")
-	case agent.Blocked:
-		return lipgloss.Color("203")
-	}
-	return lipgloss.Color("245")
-}
 
 func stateColor(s state.State) lipgloss.Color {
 	switch s {
@@ -41,7 +29,7 @@ func stateColor(s state.State) lipgloss.Color {
 	case state.Done:
 		return lipgloss.Color("201")
 	default:
-		return lipgloss.Color("240")
+		return lipgloss.Color("245")
 	}
 }
 
@@ -52,93 +40,85 @@ func (m Model) view() string {
 
 	var b strings.Builder
 	b.WriteString("  " + titleStyle.Render("Agent Dashboard") + "   " + m.countsLine() + "\n\n")
+	b.WriteString(m.freeLine())
+	b.WriteString(m.standingLine())
 
-	if len(m.quests) == 0 {
+	if len(m.projects) == 0 {
 		b.WriteString(dimStyle.Render("  No Claude agents found in any tmux session.") + "\n\n")
-		b.WriteString(m.freeLine())
-		b.WriteString(footerStyle.Render(m.footer()) + "\n")
+		b.WriteString(m.footer() + "\n")
 		return b.String()
 	}
 
-	// Group quests by lane label (mode-aware), preserving first-seen order.
-	type group struct {
-		label string
-		idx   []int
+	nameW := 0
+	for _, p := range m.projects {
+		nameW = max(nameW, lipgloss.Width(p.Session))
 	}
-	var groups []group
-	pos := map[string]int{}
-	for i, q := range m.quests {
-		label := q.Lane.Label(q.Mode)
-		gi, ok := pos[label]
-		if !ok {
-			pos[label] = len(groups)
-			groups = append(groups, group{label: label})
-			gi = len(groups) - 1
-		}
-		groups[gi].idx = append(groups[gi].idx, i)
+	nameW += 4 // 2 indent + 2 gap
+	colW := m.cfg.MinColW
+	if m.w > 0 {
+		colW = max(colW, (m.w-nameW)/len(agent.Stages))
 	}
+	name := lipgloss.NewStyle().Width(nameW).PaddingLeft(2)
+	cell := lipgloss.NewStyle().Width(colW)
 
-	cols := m.cfg.MaxCols
-	if cols < 1 {
-		cols = 1
+	head := []string{name.Render("")}
+	for _, s := range agent.Stages {
+		head = append(head, cell.Render(laneLabel.Render(s.String())))
 	}
-	for _, g := range groups {
-		b.WriteString("  " + laneLabel.Render(fmt.Sprintf("%s · %d", g.label, len(g.idx))) + "\n")
-		var cards []string
-		for _, qi := range g.idx {
-			cards = append(cards, m.renderCard(qi))
-		}
-		for start := 0; start < len(cards); start += cols {
-			end := start + cols
-			if end > len(cards) {
-				end = len(cards)
+	b.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, head...) + "\n")
+
+	for r, i := range m.projectRows() {
+		p := m.projects[i]
+		cells := make([][]string, len(agent.Stages))
+		for c := range cells {
+			cell := m.cell(r, c)
+			for t, a := range cell {
+				addr := fmt.Sprintf("%d%d", r, c)
+				if len(cell) > 1 {
+					addr += fmt.Sprint(t)
+				}
+				j := slices.IndexFunc(m.rowAgents(i), func(b agent.Agent) bool { return b.PaneID == a.PaneID })
+				cells[c] = append(cells[c], m.addrLabel(addr)+m.renderAgent(a, i == m.cur() && j == m.col, colW-4))
 			}
-			b.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, cards[start:end]...) + "\n")
 		}
-		b.WriteString("\n")
+		parts := []string{name.Render(titleStyle.Render(p.Session))}
+		for _, c := range cells {
+			parts = append(parts, cell.Render(strings.Join(c, "\n")))
+		}
+		b.WriteString(dimStyle.Render("  "+strings.Repeat("─", nameW-2+colW*len(agent.Stages))) + "\n")
+		b.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, parts...) + "\n")
 	}
 
-	b.WriteString(m.freeLine())
-	b.WriteString(footerStyle.Render(m.footer()) + "\n")
+	b.WriteString("\n" + m.footer() + "\n")
 	return b.String()
 }
 
-func (m Model) renderCard(qi int) string {
-	q := m.quests[qi]
-	selected := qi == m.card
-
-	header := titleStyle.Render(q.Session)
-	lines := []string{header}
-	for r, a := range q.Agents {
-		icon := lipgloss.NewStyle().Foreground(stateColor(a.State)).Render(a.State.Icon(m.frame))
-		label := lipgloss.NewStyle().Foreground(stateColor(a.State)).Render(a.State.Label())
-		meta := a.Label // ponytail: branch dropped from the card; it's in `scan` output
-		line := fmt.Sprintf("%s %-8s %s", icon, label, dimStyle.Render(meta))
-		if selected && r == m.row {
-			line = selRow.Render(strings.TrimRight(line, " "))
-		}
-		lines = append(lines, line)
+// addrLabel is a card's grid address, highlighted while it's being typed.
+func (m Model) addrLabel(addr string) string {
+	st := dimStyle
+	if m.digits != "" && strings.HasPrefix(addr, m.digits) {
+		st = lipgloss.NewStyle().Foreground(lipgloss.Color("214")).Bold(true)
 	}
+	return st.Render(fmt.Sprintf("%-4s", addr))
+}
 
-	w := m.cfg.MinColW
-	border := lipgloss.RoundedBorder()
-	bc := laneColor(q.Lane)
-	style := lipgloss.NewStyle().
-		Border(border).
-		BorderForeground(bc).
-		Padding(0, 1).
-		MarginRight(1).
-		Width(w)
+// renderAgent is one card line: state icon + label, truncated to the column.
+func (m Model) renderAgent(a agent.Agent, selected bool, w int) string {
+	label := []rune(a.Label)
+	if lim := w - 4; len(label) > lim && lim > 1 {
+		label = append(label[:lim-1], '…')
+	}
+	line := a.State.Icon(m.frame) + " " + string(label)
 	if selected {
-		style = style.BorderForeground(lipgloss.Color("231")).Bold(true)
+		return selRow.Render(line)
 	}
-	return style.Render(strings.Join(lines, "\n"))
+	return lipgloss.NewStyle().Foreground(stateColor(a.State)).Render(line)
 }
 
 func (m Model) countsLine() string {
 	var total, thinking, waiting, idle int
-	for _, q := range m.quests {
-		for _, a := range q.Agents {
+	for _, p := range m.projects {
+		for _, a := range p.Agents {
 			total++
 			switch a.State {
 			case state.Thinking:
@@ -154,7 +134,14 @@ func (m Model) countsLine() string {
 }
 
 func (m Model) footer() string {
-	return "  h/l ↔  j/k ↕  Enter jump  r refresh  q quit"
+	f := footerStyle.Render("  h/l ↔  j/k ↕  00-99 go to card  f/b move stage  s standing  Enter jump  r refresh  q quit")
+	if m.digits != "" {
+		f += "  " + laneLabel.Render("go "+m.digits+"_")
+	}
+	if m.saveErr != nil {
+		f += "  " + errStyle.Render("saving stages failed: "+m.saveErr.Error())
+	}
+	return f
 }
 
 // freeLine lists sessions with no agent, so idle sessions aren't forgotten.
@@ -164,7 +151,7 @@ func (m Model) freeLine() string {
 	}
 	names := make([]string, len(m.free))
 	for i, s := range m.free {
-		if len(m.quests)+i == m.card {
+		if m.cur() == freeRow && i == m.col {
 			names[i] = selRow.Render(s)
 		} else {
 			names[i] = dimStyle.Render(s)
@@ -172,4 +159,18 @@ func (m Model) freeLine() string {
 	}
 	return "  " + laneLabel.Render(fmt.Sprintf("FREE · %d", len(m.free))) + "  " +
 		strings.Join(names, dimStyle.Render(" · ")) + "\n\n"
+}
+
+// standingLine lists always-on agents (marked with s) from every session.
+func (m Model) standingLine() string {
+	as := m.rowAgents(standingRow)
+	if len(as) == 0 {
+		return ""
+	}
+	cards := make([]string, len(as))
+	for i, a := range as {
+		cards[i] = m.renderAgent(a, m.cur() == standingRow && i == m.col, 40) + dimStyle.Render(" ("+a.Session+")")
+	}
+	return "  " + laneLabel.Render(fmt.Sprintf("STANDING · %d", len(as))) + "  " +
+		strings.Join(cards, dimStyle.Render("  ·  ")) + "\n\n"
 }

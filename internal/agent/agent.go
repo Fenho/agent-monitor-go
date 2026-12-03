@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -61,6 +62,7 @@ type Agent struct {
 	Session     string // tmux session name
 	WindowIndex string
 	WindowName  string
+	PaneIndex   string
 	Label       string // window name, plus ".<pane index>" when the window has several agents
 	Path        string // pane current path
 	Branch      string // git branch at Path, if any
@@ -130,12 +132,14 @@ func LogStage(path, pane string, s Stage, t time.Time) error {
 	return f.Close()
 }
 
-// StageTimes is how long a pane spent in each stage between start (when its
-// agent started, in EXECUTING) and end. Journal lines from before start belong
-// to an earlier agent that had the same pane id and are skipped.
-func StageTimes(path, pane string, start, end time.Time) map[Stage]time.Duration {
-	d := map[Stage]time.Duration{}
-	cur, at := Executing, start
+type event struct {
+	t time.Time
+	s Stage
+}
+
+// events is a pane's journal entries, oldest first.
+func events(path, pane string) []event {
+	var es []event
 	data, _ := os.ReadFile(path)
 	for _, line := range strings.Split(string(data), "\n") {
 		f := strings.Fields(line)
@@ -143,14 +147,76 @@ func StageTimes(path, pane string, start, end time.Time) map[Stage]time.Duration
 			continue
 		}
 		sec, err := strconv.ParseInt(f[0], 10, 64)
-		s, ok := parseStage(f[2])
-		if t := time.Unix(sec, 0); err == nil && ok && !t.Before(start) {
-			d[cur] += t.Sub(at)
-			cur, at = s, t
+		if s, ok := parseStage(f[2]); err == nil && ok {
+			es = append(es, event{time.Unix(sec, 0), s})
 		}
+	}
+	slices.SortStableFunc(es, func(a, b event) int { return a.t.Compare(b.t) })
+	return es
+}
+
+// Started is when a pane's task began: its agent's process start, or its
+// first journal entry if older (an agent resumed after a crash keeps the time
+// it had logged before).
+func Started(path, pane string, procStart time.Time) time.Time {
+	if es := events(path, pane); len(es) > 0 && es[0].t.Before(procStart) {
+		return es[0].t
+	}
+	return procStart
+}
+
+// StageTimes is how long a pane spent in each stage between when it started
+// (see Started; in EXECUTING) and end.
+// ponytail: trusts every journal line for the pane id. Restore re-keys the
+// journal to the new pane ids and drops the rest; a tmux restart without
+// restore could leave an old agent's lines on a reused id.
+func StageTimes(path, pane string, procStart, end time.Time) map[Stage]time.Duration {
+	d := map[Stage]time.Duration{}
+	cur, at := Executing, Started(path, pane, procStart)
+	for _, e := range events(path, pane) {
+		d[cur] += e.t.Sub(at)
+		cur, at = e.s, e.t
 	}
 	d[cur] += end.Sub(at)
 	return d
+}
+
+// RemapPanes re-keys the stages file and the journal after tmux handed out new
+// pane ids (old -> new). Entries of panes not in ids are dropped: their ids
+// may now belong to unrelated panes.
+func RemapPanes(stagesPath, journalPath string, ids map[string]string) error {
+	stages := LoadStages(stagesPath)
+	var b strings.Builder
+	for old, s := range stages {
+		if nu, ok := ids[old]; ok && s != Executing {
+			b.WriteString(nu + "=" + s.String() + "\n")
+		}
+	}
+	if err := writeFile(stagesPath, b.String()); err != nil {
+		return err
+	}
+	data, _ := os.ReadFile(journalPath)
+	b.Reset()
+	for _, line := range strings.Split(string(data), "\n") {
+		if f := strings.Fields(line); len(f) == 3 {
+			if nu, ok := ids[f[1]]; ok {
+				b.WriteString(f[0] + " " + nu + " " + f[2] + "\n")
+			}
+		}
+	}
+	return writeFile(journalPath, b.String())
+}
+
+// writeFile replaces path atomically, so a crash mid-write can't truncate it.
+func writeFile(path, data string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(data), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // ForgetPane drops a pane's journal lines, so a later agent reusing the pane
@@ -224,8 +290,5 @@ func SaveStages(path string, stages map[string]Stage, live []Project) error {
 			}
 		}
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(path, []byte(b.String()), 0o644)
+	return writeFile(path, b.String())
 }

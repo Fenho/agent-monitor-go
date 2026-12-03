@@ -42,7 +42,6 @@ func TestStageTimesAndHistory(t *testing.T) {
 	t0 := time.Unix(1_000_000, 0)
 	at := func(min int) time.Time { return t0.Add(time.Duration(min) * time.Minute) }
 
-	_ = LogStage(journal, "%1", Reviewing, at(-30)) // earlier agent on the same pane id: ignored
 	_ = LogStage(journal, "%1", Planning, at(5))
 	_ = LogStage(journal, "%2", Reviewing, at(6)) // other pane: ignored
 	_ = LogStage(journal, "%1", Executing, at(20))
@@ -71,5 +70,36 @@ func TestStageTimesAndHistory(t *testing.T) {
 	s := string(data)
 	if strings.Count(s, "| Shipped |") != 1 || strings.Count(s, "| 15m | 1h05m | 15m | 1h35m |") != 2 || !strings.Contains(s, `Fix \| tooltip`) {
 		t.Errorf("history:\n%s", s)
+	}
+}
+
+func TestRemapKeepsTimeAcrossRestore(t *testing.T) {
+	dir := t.TempDir()
+	stages, journal := filepath.Join(dir, "stages"), filepath.Join(dir, "stage-events")
+	t0 := time.Unix(1_000_000, 0)
+	at := func(min int) time.Time { return t0.Add(time.Duration(min) * time.Minute) }
+
+	// before the crash: %5 started at t0, went to REVIEWING at 30m; %7 is unrelated
+	_ = LogStage(journal, "%5", Reviewing, at(30))
+	_ = LogStage(journal, "%7", Planning, at(1))
+	_ = SaveStages(stages, map[string]Stage{"%5": Reviewing, "%7": Planning},
+		[]Project{{Agents: []Agent{{PaneID: "%5"}, {PaneID: "%7"}}}})
+
+	// restore: %5 came back as %2 (saved start t0); %7 wasn't saved
+	if err := RemapPanes(stages, journal, map[string]string{"%5": "%2"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = LogStage(journal, "%2", Executing, t0) // restore records the original start
+
+	if got := LoadStages(stages); len(got) != 1 || got["%2"] != Reviewing {
+		t.Fatalf("stages = %v", got)
+	}
+	// the resumed process started at 60m; time still counts from t0
+	got := StageTimes(journal, "%2", at(60), at(90))
+	if got[Executing] != 30*time.Minute || got[Reviewing] != 60*time.Minute {
+		t.Fatalf("times = %v", got)
+	}
+	if es := events(journal, "%7"); len(es) != 0 {
+		t.Fatalf("unsaved pane kept: %v", es)
 	}
 }

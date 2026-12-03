@@ -170,6 +170,7 @@ func Scan(stateDir string) (projects []agent.Project, free []string, err error) 
 			Session:     p.session,
 			WindowIndex: p.windowIndex,
 			WindowName:  p.windowName,
+			PaneIndex:   p.paneIndex,
 			Label:       p.windowName + "." + p.paneIndex,
 			Path:        p.path,
 			Branch:      branchOf(p.path, branchCache),

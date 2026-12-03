@@ -40,6 +40,21 @@ and closes the pane),
 binding; it runs in your interactive shell, so aliases work), `Enter` jump to the agent (or free session), `r` refresh,
 `q` quit.
 
+## Crash recovery
+
+With [tmux-resurrect](https://github.com/tmux-plugins/tmux-resurrect) (and
+optionally tmux-continuum for automatic saves), add before the plugin manager
+line in `~/.tmux.conf`:
+
+```tmux
+set -g @resurrect-hook-post-save-all '/path/to/agent-monitor save'
+set -g @resurrect-hook-post-restore-all '/path/to/agent-monitor restore'
+```
+
+Each save records which Claude conversation runs in each pane; after a restore
+every pane picks its conversation back up with `claude --resume`, keeping its
+stage and time.
+
 ## License
 
 [MIT](LICENSE) © 2026 Fernando Arriagada

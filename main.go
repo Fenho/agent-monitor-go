@@ -41,6 +41,25 @@ func main() {
 		return
 	}
 
+	// `save` / `restore` run as tmux-resurrect hooks so Claude conversations
+	// come back after a crash; see internal/tmux/resume.go.
+	if len(os.Args) > 1 && (os.Args[1] == "save" || os.Args[1] == "restore") {
+		data := func(name string) string { return filepath.Join(cfg.DataDir, name) }
+		var n int
+		var err error
+		if os.Args[1] == "save" {
+			n, err = tmux.Save(data("resume"), data("stage-events"))
+		} else {
+			n, err = tmux.Restore(data("resume"), data("stages"), data("stage-events"))
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "agent-monitor:", err)
+			os.Exit(1)
+		}
+		fmt.Printf("agent-monitor %s: %d agents\n", os.Args[1], n)
+		return
+	}
+
 	p := tea.NewProgram(ui.New(cfg), tea.WithAltScreen())
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "agent-monitor:", err)

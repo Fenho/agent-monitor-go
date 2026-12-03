@@ -94,6 +94,23 @@ feature or fix (a card). Columns are stages: PLANNING → EXECUTING → REVIEWIN
   `8<i>` is the i-th STANDING agent, `9<i>` the i-th FREE session. `Esc`
   cancels a half-typed address.
 
+## 4a. Crash recovery (save / restore)
+
+`agent-monitor save` and `agent-monitor restore` run as tmux-resurrect's
+`@resurrect-hook-post-save-all` / `@resurrect-hook-post-restore-all` hooks.
+Resurrect brings back sessions, windows and panes; these bring back the Claude
+conversations in them.
+
+- **save** writes `$DATA_DIR/resume`: per agent, its position (session, window
+  index, pane index), old pane id, Claude session id (from
+  `~/.claude/sessions/<pid>.json`), cwd, and task start. A save that finds no
+  agents keeps the previous file (nothing runs yet right after a crash).
+- **restore** finds each saved position among the restored panes and, unless
+  Claude already runs there, types `cd <cwd> && claude --resume <id>`. It then
+  re-keys `stages` and `stage-events` to the new pane ids (dropping unsaved
+  ones) and journals each task's original start, so shipped time still counts
+  from before the crash.
+
 ## 5. Time tracking
 
 - Every lane transition is journaled (append-only) to the lane-events log.

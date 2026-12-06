@@ -13,17 +13,20 @@ import (
 	"github.com/Fenho/agent-monitor-go/internal/agent"
 )
 
-// Save/Restore bring Claude conversations back after tmux restarts (crash,
+// Save/Restore bring agent conversations back after tmux restarts (crash,
 // reboot). tmux-resurrect restores sessions, windows and panes; these run as
-// its post-save / post-restore hooks and add the part it can't: which Claude
-// conversation each pane had, resumed with `claude --resume <id>`.
+// its post-save / post-restore hooks and add the part it can't: which
+// conversation each pane had, resumed with `claude --resume`, `agy --resume`,
+// or `gemini --resume`.
 //
 // The resume file has one tab-separated line per agent:
-// session, window index, pane index, pane id, Claude session id, cwd, start (unix).
+// session, window index, pane index, pane id, session id, cwd, start (unix), kind.
+// Legacy 7-column lines without kind default to Claude.
 
 type resumeEntry struct {
-	session, window, pane, paneID, claudeSession, cwd string
-	start                                             int64
+	session, window, pane, paneID, agentSession, cwd string
+	start                                            int64
+	kind                                             agent.Kind
 }
 
 // claudeSession is the session file Claude Code keeps for each running process.
@@ -51,14 +54,38 @@ func Save(resumePath, journalPath string) (int, error) {
 	n := 0
 	for _, p := range projects {
 		for _, a := range p.Agents {
-			data, err := os.ReadFile(filepath.Join(claudeDir(), "sessions", a.ClaudePID+".json"))
-			var cs claudeSession
-			if err != nil || json.Unmarshal(data, &cs) != nil || cs.SessionID == "" {
-				continue // not a Claude Code version that writes session files
+			kind := a.Kind
+			if kind == "" {
+				kind = agent.KindClaude
 			}
-			start := agent.Started(journalPath, a.PaneID, time.UnixMilli(cs.StartedAt)).Unix()
-			fmt.Fprintf(&b, "%s\t%s\t%s\t%s\t%s\t%s\t%d\n",
-				a.Session, a.WindowIndex, a.PaneIndex, a.PaneID, cs.SessionID, cs.Cwd, start)
+			var sid, cwd string
+			var procStart time.Time
+
+			switch kind {
+			case agent.KindClaude:
+				data, err := os.ReadFile(filepath.Join(claudeDir(), "sessions", a.AgentPID+".json"))
+				var cs claudeSession
+				if err != nil || json.Unmarshal(data, &cs) != nil || cs.SessionID == "" {
+					continue // not a Claude Code version that writes session files
+				}
+				sid, cwd, procStart = cs.SessionID, cs.Cwd, time.UnixMilli(cs.StartedAt)
+			case agent.KindAntigravity, agent.KindGemini:
+				sid, cwd = a.SessionID, a.Path
+				if cwd == "" {
+					continue
+				}
+				ps, err := ProcessStart(a.AgentPID)
+				if err != nil {
+					ps = time.Now()
+				}
+				procStart = ps
+			default:
+				continue
+			}
+
+			start := agent.Started(journalPath, a.PaneID, procStart).Unix()
+			fmt.Fprintf(&b, "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\n",
+				a.Session, a.WindowIndex, a.PaneIndex, a.PaneID, sid, cwd, start, kind)
 			n++
 		}
 	}
@@ -85,11 +112,15 @@ func loadResume(path string) ([]resumeEntry, error) {
 	var es []resumeEntry
 	for _, line := range strings.Split(string(data), "\n") {
 		f := strings.Split(line, "\t")
-		if len(f) != 7 {
+		if len(f) < 7 {
 			continue
 		}
 		start, _ := strconv.ParseInt(f[6], 10, 64)
-		es = append(es, resumeEntry{f[0], f[1], f[2], f[3], f[4], f[5], start})
+		kind := agent.KindClaude
+		if len(f) >= 8 && f[7] != "" {
+			kind = agent.Kind(f[7])
+		}
+		es = append(es, resumeEntry{f[0], f[1], f[2], f[3], f[4], f[5], start, kind})
 	}
 	return es, nil
 }
@@ -120,10 +151,10 @@ func Restore(resumePath, stagesPath, journalPath string) (int, error) {
 			continue // that pane wasn't restored
 		}
 		ids[e.paneID] = p.id
-		if procs.claudePID(p.pid) != "" {
+		if pid, _ := procs.agentPID(p.pid); pid != "" {
 			continue // already running (restore ran twice, or tmux never died)
 		}
-		cmd := "cd " + shellQuote(e.cwd) + " && claude --resume " + shellQuote(e.claudeSession)
+		cmd := resumeCommand(e.kind, e.cwd, e.agentSession)
 		if err := exec.Command("tmux", "send-keys", "-t", p.id, cmd, "Enter").Run(); err != nil {
 			return resumed, fmt.Errorf("resuming in %s: %w", p.id, err)
 		}
@@ -141,6 +172,24 @@ func Restore(resumePath, stagesPath, journalPath string) (int, error) {
 		}
 	}
 	return resumed, nil
+}
+
+func resumeCommand(kind agent.Kind, cwd, sessionID string) string {
+	cd := "cd " + shellQuote(cwd) + " && "
+	switch kind {
+	case agent.KindAntigravity:
+		if sessionID != "" {
+			return cd + "agy --resume " + shellQuote(sessionID)
+		}
+		return cd + "agy --continue"
+	case agent.KindGemini:
+		if sessionID != "" {
+			return cd + "gemini --resume " + shellQuote(sessionID)
+		}
+		return cd + "gemini --resume"
+	default:
+		return cd + "claude --resume " + shellQuote(sessionID)
+	}
 }
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }

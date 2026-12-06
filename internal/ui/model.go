@@ -11,11 +11,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/Fenho/agent-monitor-go/internal/agent"
+	"github.com/Fenho/agent-monitor-go/internal/state"
 	"github.com/Fenho/agent-monitor-go/internal/tmux"
 )
 
@@ -93,6 +95,18 @@ func refreshTick(d time.Duration) tea.Cmd {
 // exact session-name match.
 func jumpSession(name string) tea.Cmd { return jump("=" + name + ":^.{top-left}") }
 
+func (m Model) jumpAgent(a agent.Agent) tea.Cmd {
+	stateDir := m.cfg.StateDir
+	paneKey := strings.TrimPrefix(a.PaneID, "%")
+	sessionID := a.SessionID
+	paneID := a.PaneID
+	return func() tea.Msg {
+		_ = state.ClearDone(stateDir, paneKey, sessionID)
+		_ = tmux.Jump(paneID)
+		return tea.Quit()
+	}
+}
+
 func jump(target string) tea.Cmd {
 	return func() tea.Msg {
 		_ = tmux.Jump(target)
@@ -157,7 +171,7 @@ func (m Model) ship(a agent.Agent) tea.Cmd {
 		fail := func(what string, err error) tea.Msg {
 			return shippedMsg{pane: a.PaneID, err: fmt.Errorf("ship %s: %s: %w", a.Title, what, err)}
 		}
-		start, err := tmux.ProcessStart(a.ClaudePID)
+		start, err := tmux.ProcessStart(a.AgentPID)
 		if err != nil {
 			return fail("agent start time", err)
 		}
@@ -208,9 +222,9 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		c := exec.Command(m.cfg.Shell, "-ic", m.cfg.NotesCmd)
 		return m, tea.ExecProcess(c, func(err error) tea.Msg { return notesDoneMsg{err} })
 	case "left", "h":
-		m.col--
+		m.hmove(-1)
 	case "right", "l":
-		m.col++
+		m.hmove(1)
 	case "up", "k":
 		m.vmove(-1)
 	case "down", "j":
@@ -237,7 +251,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "enter":
 		if a := m.selectedAgent(); a != nil {
-			return m, jump(a.PaneID)
+			return m, m.jumpAgent(*a)
 		}
 		if m.cur() == freeRow && m.col < len(m.free) {
 			return m, jumpSession(m.free[m.col])
@@ -317,7 +331,7 @@ func (m Model) typeDigit(k string) (tea.Model, tea.Cmd) {
 	case standingDigit:
 		m.digits = ""
 		if as := m.rowAgents(standingRow); c < len(as) {
-			return m, jump(as[c].PaneID)
+			return m, m.jumpAgent(as[c])
 		}
 		return m, nil
 	}
@@ -333,7 +347,7 @@ func (m Model) typeDigit(k string) (tea.Model, tea.Cmd) {
 	if i >= len(cell) {
 		return m, nil
 	}
-	return m, jump(cell[i].PaneID)
+	return m, m.jumpAgent(cell[i])
 }
 
 // projectRows is the row ids of the visible project rows, top to bottom: the
@@ -349,6 +363,40 @@ func (m Model) cell(r, c int) []agent.Agent {
 		return nil
 	}
 	return slices.DeleteFunc(m.rowAgents(pr[r]), func(a agent.Agent) bool { return m.stageOf(a).Col() != c })
+}
+
+// hmove moves the cursor left (d=-1) or right (d=1): on FREE/STANDING it steps
+// through the flat list; on project rows it jumps to the next non-empty stage
+// column, keeping the vertical offset within stacked cells when possible.
+func (m *Model) hmove(d int) {
+	as := m.rowAgents(m.cur())
+	if m.cur() < 0 || m.col < 0 || m.col >= len(as) {
+		m.col += d
+		return
+	}
+	st := m.stageOf(as[m.col]).Col()
+	pos := 0
+	for i := m.col - 1; i >= 0 && m.stageOf(as[i]).Col() == st; i-- {
+		pos++
+	}
+	target := -1
+	for _, a := range as {
+		c := m.stageOf(a).Col()
+		if (d > 0 && c > st && (target < 0 || c < target)) ||
+			(d < 0 && c < st && (target < 0 || c > target)) {
+			target = c
+		}
+	}
+	if target < 0 {
+		return
+	}
+	var idxs []int
+	for i, a := range as {
+		if m.stageOf(a).Col() == target {
+			idxs = append(idxs, i)
+		}
+	}
+	m.col = idxs[min(pos, len(idxs)-1)]
 }
 
 // vmove moves the cursor up (d=-1) or down (d=1): first through the cards

@@ -14,10 +14,11 @@ and the file formats this tool itself defines and owns.
 
 ## 1. Concept
 
-A Kanban-style terminal UI for monitoring and managing Claude Code agents
-running across tmux sessions. One tmux session = one *project* (a board row);
-each agent is a card that moves through stage columns as its feature
-progresses (§4).
+A Kanban-style terminal UI for monitoring and managing AI coding agents
+(Claude Code, Antigravity CLI `agy`, and Gemini CLI `gemini`) running across
+tmux sessions. One tmux session = one *project* (a board row); each agent is a
+card that moves through stage columns as its feature progresses (§4).
+Antigravity and Gemini cards display a subtle blue dot (`•`).
 
 Runs as a tmux popup. macOS first (uses `afplay` for sound). Shells out to
 `tmux`, and optionally `gh` (PR resolution) and `terminal-notifier`.
@@ -25,11 +26,17 @@ Runs as a tmux popup. macOS first (uses `afplay` for sound). Shells out to
 ## 2. Agent discovery (tmux)
 
 - Enumerate panes across all sessions (`tmux list-panes -a`).
-- A pane is an **agent** when its foreground process is the Claude Code CLI.
+- A pane is an **agent** when its process tree contains a supported interactive
+  agent CLI: Claude Code (`claude`), Antigravity CLI (`agy` / `antigravity`),
+  or Gemini CLI (`gemini`). Management subcommands and helper binaries are
+  excluded.
 - Other long-running foreground processes (dev servers, build tools) render as
   **apps** (⚡) under their window, but are not agents.
-- For each agent capture: pane id, session name, window index/name, current
-  path, git branch (cached per directory per refresh), pid, start time.
+- For each agent capture: kind, pane id, session name, window index/name,
+  current path, git branch (cached per directory per refresh), pid, start time.
+  For Antigravity agents, the active conversation id is resolved from the
+  process's open conversation DB/lock and its title/status from
+  `~/.gemini/antigravity-cli/conversation_summaries.db` when available.
 - A session whose name contains `reviewing` (case-insensitive) belongs to
   **Review** mode; all others to **Main** mode.
 
@@ -80,8 +87,9 @@ feature or fix (a card). Columns are stages: PLANNING → EXECUTING → REVIEWIN
   the Claude process's start time, in EXECUTING. Plan-mode time is not
   journaled (it's only seen while the dashboard is open) and counts toward the
   saved stage.
-- An agent in Claude's plan mode (footer shows `plan mode on`) is shown in
-  PLANNING regardless of its saved stage, and returns to it on leaving.
+- An agent in plan mode (Claude's `plan mode on`, Antigravity's `plan · `
+  status bar, or Gemini's `plan mode` footer) is shown in PLANNING regardless
+  of its saved stage, and returns to it on leaving.
 - `s` toggles STANDING: an always-on agent (e.g. a trainer) that never
   advances. Standing agents leave their project row and are listed, from every
   session, in a STANDING row under FREE. `f`/`b` are no-ops on them.
@@ -102,14 +110,16 @@ Resurrect brings back sessions, windows and panes; these bring back the Claude
 conversations in them.
 
 - **save** writes `$DATA_DIR/resume`: per agent, its position (session, window
-  index, pane index), old pane id, Claude session id (from
-  `~/.claude/sessions/<pid>.json`), cwd, and task start. A save that finds no
-  agents keeps the previous file (nothing runs yet right after a crash).
-- **restore** finds each saved position among the restored panes and, unless
-  Claude already runs there, types `cd <cwd> && claude --resume <id>`. It then
-  re-keys `stages` and `stage-events` to the new pane ids (dropping unsaved
-  ones) and journals each task's original start, so shipped time still counts
-  from before the crash.
+  index, pane index), old pane id, session/conversation id (from
+  `~/.claude/sessions/<pid>.json` for Claude, or open conversation DB for
+  Antigravity), cwd, task start, and agent kind. A save that finds no agents
+  keeps the previous file (nothing runs yet right after a crash).
+- **restore** finds each saved position among the restored panes and, unless an
+  agent already runs there, types `cd <cwd> && claude --resume <id>`,
+  `agy --resume <id>` (or `agy --continue`), or `gemini --resume [<id>]`. It
+  then re-keys `stages` and `stage-events` to the new pane ids (dropping
+  unsaved ones) and journals each task's original start, so shipped time still
+  counts from before the crash.
 
 ## 5. Time tracking
 

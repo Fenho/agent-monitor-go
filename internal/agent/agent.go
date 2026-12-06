@@ -55,10 +55,30 @@ func (s Stage) Step(d int) Stage {
 	return Stages[max(0, min(len(Stages)-1, s.Col()+d))]
 }
 
-// Agent is a single Claude Code agent running in a tmux pane.
+// Kind identifies which CLI backs an agent.
+type Kind string
+
+const (
+	KindClaude      Kind = "claude"
+	KindAntigravity Kind = "antigravity"
+	KindGemini      Kind = "gemini"
+)
+
+// Badge returns a subtle marker for non-Claude agents (empty for Claude/unset).
+func (k Kind) Badge() string {
+	switch k {
+	case KindAntigravity, KindGemini:
+		return "•"
+	default:
+		return ""
+	}
+}
+
+// Agent is a single AI coding agent running in a tmux pane.
 type Agent struct {
+	Kind        Kind   // which CLI backs this agent (claude, antigravity, gemini)
 	PaneID      string // tmux pane id, e.g. "%12"
-	SessionID   string // Claude session id (state-file key), may be empty
+	SessionID   string // agent conversation/session id, may be empty
 	Session     string // tmux session name
 	WindowIndex string
 	WindowName  string
@@ -67,11 +87,12 @@ type Agent struct {
 	Path        string // pane current path
 	Branch      string // git branch at Path, if any
 	PID         string
-	PlanMode    bool   // Claude is in plan mode: shown as Planning regardless of the saved stage
-	Title       string // Claude's conversation title (pane title), e.g. "Fix tooltip"
-	ClaudePID   string // the Claude process, for its start time
+	PlanMode    bool   // agent is in plan mode: shown as Planning regardless of the saved stage
+	Title       string // conversation title, e.g. "Fix tooltip"
+	AgentPID    string // the agent process, for its start time
 
-	State state.State
+	State      state.State
+	StateSince time.Time
 }
 
 // Project is all agents in one tmux session: one board row.

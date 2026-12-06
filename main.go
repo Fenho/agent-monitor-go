@@ -1,10 +1,12 @@
-// Command agent-monitor is a Kanban-style TUI for monitoring Claude Code agents
-// across tmux sessions. See SPEC.md for the behavioral specification.
+// Command agent-monitor is a Kanban-style TUI for monitoring AI coding agents
+// (Claude Code, Antigravity, Gemini CLI) across tmux sessions. See SPEC.md for
+// the behavioral specification.
 package main
 
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -41,7 +43,7 @@ func main() {
 		return
 	}
 
-	// `save` / `restore` run as tmux-resurrect hooks so Claude conversations
+	// `save` / `restore` run as tmux-resurrect hooks so agent conversations
 	// come back after a crash; see internal/tmux/resume.go.
 	if len(os.Args) > 1 && (os.Args[1] == "save" || os.Args[1] == "restore") {
 		data := func(name string) string { return filepath.Join(cfg.DataDir, name) }
@@ -57,6 +59,34 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Printf("agent-monitor %s: %d agents\n", os.Args[1], n)
+		return
+	}
+
+	// `hook` handles Claude Code and Antigravity lifecycle hooks on stdin,
+	// writing per-pane/conversation state into STATE_DIR. Always prints `{}`
+	// and exits 0 so hook failures never block an agent turn.
+	if len(os.Args) > 1 && os.Args[1] == "hook" {
+		argState := ""
+		if len(os.Args) > 2 {
+			argState = os.Args[2]
+		}
+		var stdin io.Reader
+		if fi, err := os.Stdin.Stat(); err == nil && (fi.Mode()&os.ModeCharDevice) == 0 {
+			stdin = os.Stdin
+		}
+		resp, _ := tmux.HandleHook(cfg.StateDir, argState, stdin, os.Getenv("TMUX_PANE"))
+		fmt.Println(resp)
+		return
+	}
+
+	// `seen [pane_id]` clears DONE for all panes in the given pane's window
+	// (wired to tmux pane/window/session switch hooks).
+	if len(os.Args) > 1 && os.Args[1] == "seen" {
+		paneID := ""
+		if len(os.Args) > 2 {
+			paneID = os.Args[2]
+		}
+		_ = tmux.MarkWindowSeen(cfg.StateDir, paneID)
 		return
 	}
 

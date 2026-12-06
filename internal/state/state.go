@@ -1,5 +1,5 @@
 // Package state models an agent's terminal state and reads the per-session
-// state files written by the companion Claude Code hook.
+// state files written by companion hooks.
 //
 // The file format is owned by this tool (see SPEC.md §3): plain key=value lines,
 // `state=<name>` and `ts=<unix seconds>`. The hook and this package are the only
@@ -7,6 +7,7 @@
 package state
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -62,6 +63,22 @@ func (s State) Label() string {
 	}
 }
 
+// Name is the lowercase state name stored in state files.
+func (s State) Name() string {
+	switch s {
+	case Thinking:
+		return "thinking"
+	case Waiting:
+		return "waiting"
+	case Done:
+		return "done"
+	case Idle:
+		return "idle"
+	default:
+		return "unknown"
+	}
+}
+
 func parse(name string) State {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "thinking":
@@ -107,21 +124,134 @@ func Read(stateDir, sessionID string) (State, time.Time) {
 	return st, ts
 }
 
-// working matches the live status line, e.g. "✢ Onioning… (42s · ↓ 2.9k tokens)".
-var working = regexp.MustCompile(`… \(\d+[smh]`)
+// ReadNewest returns the freshest known state among the given keys.
+func ReadNewest(stateDir string, keys ...string) (State, time.Time) {
+	bestSt := Unknown
+	var bestTS time.Time
+	for _, k := range keys {
+		if k == "" {
+			continue
+		}
+		st, ts := Read(stateDir, k)
+		if st == Unknown {
+			continue
+		}
+		if bestSt == Unknown || ts.After(bestTS) {
+			bestSt, bestTS = st, ts
+		}
+	}
+	return bestSt, bestTS
+}
+
+// Write atomically writes a state file for key inside stateDir.
+func Write(stateDir, key string, s State, at time.Time) error {
+	if stateDir == "" || key == "" {
+		return nil
+	}
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		return err
+	}
+	path := filepath.Join(stateDir, key)
+	tmp := fmt.Sprintf("%s.%d.tmp", path, os.Getpid())
+	body := fmt.Sprintf("state=%s\nts=%d\n", s.Name(), at.Unix())
+	if err := os.WriteFile(tmp, []byte(body), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// ClearDone transitions any of the given keys currently in Done to Idle,
+// leaving Thinking/Waiting/Idle states untouched.
+func ClearDone(stateDir string, keys ...string) error {
+	if stateDir == "" {
+		return nil
+	}
+	now := time.Now()
+	var firstErr error
+	for _, k := range keys {
+		if k == "" {
+			continue
+		}
+		if st, _ := Read(stateDir, k); st == Done {
+			if err := Write(stateDir, k, Idle, now); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	return firstErr
+}
+
+// DoneKeys returns all keys in stateDir currently in the Done state.
+func DoneKeys(stateDir string) []string {
+	entries, err := os.ReadDir(stateDir)
+	if err != nil {
+		return nil
+	}
+	var keys []string
+	for _, e := range entries {
+		if e.IsDir() || strings.HasSuffix(e.Name(), ".tmp") {
+			continue
+		}
+		if st, _ := Read(stateDir, e.Name()); st == Done {
+			keys = append(keys, e.Name())
+		}
+	}
+	return keys
+}
+
+var (
+	// working matches Claude Code's live status line, e.g. "✢ Onioning… (42s · ↓ 2.9k tokens)".
+	working = regexp.MustCompile(`… \(\d+[smh]`)
+	// brailleSpinner matches Antigravity/Gemini CLI active spinner lines, e.g. "⣷  Running command... 8s".
+	brailleSpinner = regexp.MustCompile(`(?m)^\s*[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]\s+\S`)
+	// waitingChoice matches an active numbered selection cursor (❯/▸/● 1. ...).
+	waitingChoice = regexp.MustCompile(`(?m)^\s*(?:❯|▸|●)\s*1\.\s+\S`)
+	// waitingHeader matches standalone approval prompt headers anchored to line start.
+	waitingHeader = regexp.MustCompile(`(?mi)^\s*(?:allow execution of:|apply this change\?|waiting for approval)`)
+)
+
+// waitingFooterHints only match in the bottom 2 lines of the pane (modal footer),
+// so prose mentioning these phrases earlier in scrollback won't false-positive.
+var waitingFooterHints = []string{
+	"enter to select",
+	"enter to confirm",
+	"enter to submit",
+	"↑/↓ to navigate",
+	"↑↓ to navigate",
+	"space to toggle",
+	"space to select",
+}
 
 // FromPane classifies an agent from the tail of its tmux pane (SPEC §3
 // pane-scan fallback). Used when no hook state is available.
-// ponytail: string matching on Claude Code's UI text; update if its wording changes.
+// ponytail: string matching on CLI UI text (Claude Code, Antigravity, Gemini);
+// update if their wording changes.
 func FromPane(tail string) State {
 	lines := strings.Split(strings.TrimRight(tail, "\n "), "\n")
-	bottom := strings.Join(lines[max(0, len(lines)-10):], "\n") // permission prompts sit at the bottom
+	bottom := strings.Join(lines[max(0, len(lines)-10):], "\n")
+	footer := strings.ToLower(strings.Join(lines[max(0, len(lines)-3):], "\n"))
+	modalFooter := strings.ToLower(strings.Join(lines[max(0, len(lines)-2):], "\n"))
+
 	switch {
-	case working.MatchString(tail):
+	case working.MatchString(tail) || brailleSpinner.MatchString(bottom):
 		return Thinking
-	case strings.Contains(bottom, "❯ 1. Yes"):
+	case hasWaitingPrompt(bottom, modalFooter):
 		return Waiting
+	case strings.Contains(footer, "esc to cancel") || strings.Contains(footer, "esc to interrupt"):
+		return Thinking
 	default:
 		return Idle
 	}
+}
+
+func hasWaitingPrompt(bottom, modalFooter string) bool {
+	if waitingChoice.MatchString(bottom) || waitingHeader.MatchString(bottom) {
+		return true
+	}
+	for _, hint := range waitingFooterHints {
+		if strings.Contains(modalFooter, hint) {
+			return true
+		}
+	}
+	return false
 }

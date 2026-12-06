@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/lipgloss"
 
@@ -16,17 +17,40 @@ var (
 	dimStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
 	laneLabel   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("245"))
 	footerStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
-	errStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
-	selRow      = lipgloss.NewStyle().Reverse(true)
+	errStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
+	waitingStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("214")).Bold(true)
+	doneStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("201")).Bold(true)
+	badgeStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("39"))
+	selRow       = lipgloss.NewStyle().Reverse(true)
 )
 
-func stateColor(s state.State) lipgloss.Color {
+func stateColor(s state.State, since time.Time) lipgloss.Color {
 	switch s {
 	case state.Thinking:
 		return lipgloss.Color("42")
 	case state.Waiting:
+		if !since.IsZero() {
+			switch age := time.Since(since); {
+			case age >= 10*time.Minute:
+				return lipgloss.Color("196")
+			case age >= 2*time.Minute:
+				return lipgloss.Color("208")
+			default:
+				return lipgloss.Color("220")
+			}
+		}
 		return lipgloss.Color("214")
 	case state.Done:
+		if !since.IsZero() {
+			switch age := time.Since(since); {
+			case age >= 30*time.Minute:
+				return lipgloss.Color("196")
+			case age >= 15*time.Minute:
+				return lipgloss.Color("208")
+			case age >= 5*time.Minute:
+				return lipgloss.Color("220")
+			}
+		}
 		return lipgloss.Color("201")
 	default:
 		return lipgloss.Color("245")
@@ -44,7 +68,7 @@ func (m Model) view() string {
 	b.WriteString(m.standingLine())
 
 	if len(m.projects) == 0 {
-		b.WriteString(dimStyle.Render("  No Claude agents found in any tmux session.") + "\n\n")
+		b.WriteString(dimStyle.Render("  No agents found in any tmux session.") + "\n\n")
 		b.WriteString(m.footer() + "\n")
 		return b.String()
 	}
@@ -105,21 +129,34 @@ func (m Model) addrLabel(addr string, w int) string {
 	return st.Render(fmt.Sprintf("%-*s", w, addr))
 }
 
-// renderAgent is one card line: state icon + label, truncated to the column.
+// renderAgent is one card line: state icon + label (+ blue dot for
+// Antigravity/Gemini agents), truncated to the column.
 func (m Model) renderAgent(a agent.Agent, selected bool, w int) string {
+	badge := a.Kind.Badge()
+	badgeW := 0
+	if badge != "" {
+		badgeW = lipgloss.Width(badge) + 1
+	}
 	label := []rune(a.Label)
-	if lim := w - 4; len(label) > lim && lim > 1 {
+	if lim := w - 4 - badgeW; len(label) > lim && lim > 1 {
 		label = append(label[:lim-1], '…')
 	}
 	line := a.State.Icon(m.frame) + " " + string(label)
 	if selected {
+		if badge != "" {
+			line += " " + badge
+		}
 		return selRow.Render(line)
 	}
-	return lipgloss.NewStyle().Foreground(stateColor(a.State)).Render(line)
+	out := lipgloss.NewStyle().Foreground(stateColor(a.State, a.StateSince)).Render(line)
+	if badge != "" {
+		out += badgeStyle.Render(" " + badge)
+	}
+	return out
 }
 
 func (m Model) countsLine() string {
-	var total, thinking, waiting, idle int
+	var total, thinking, waiting, done, idle int
 	for _, p := range m.projects {
 		for _, a := range p.Agents {
 			total++
@@ -128,12 +165,27 @@ func (m Model) countsLine() string {
 				thinking++
 			case state.Waiting:
 				waiting++
+			case state.Done:
+				done++
 			case state.Idle:
 				idle++
 			}
 		}
 	}
-	return dimStyle.Render(fmt.Sprintf("%d agents  %d thinking  %d waiting  %d idle", total, thinking, waiting, idle))
+	parts := []string{
+		dimStyle.Render(fmt.Sprintf("%d agents", total)),
+		dimStyle.Render(fmt.Sprintf("%d thinking", thinking)),
+	}
+	if waiting > 0 {
+		parts = append(parts, waitingStyle.Render(fmt.Sprintf("%d waiting", waiting)))
+	} else {
+		parts = append(parts, dimStyle.Render("0 waiting"))
+	}
+	if done > 0 {
+		parts = append(parts, doneStyle.Render(fmt.Sprintf("%d done", done)))
+	}
+	parts = append(parts, dimStyle.Render(fmt.Sprintf("%d idle", idle)))
+	return strings.Join(parts, dimStyle.Render("  "))
 }
 
 func (m Model) footer() string {

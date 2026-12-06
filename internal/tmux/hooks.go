@@ -1,0 +1,231 @@
+package tmux
+
+import (
+	"encoding/json"
+	"io"
+	"os/exec"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/Fenho/agent-monitor-go/internal/agent"
+	"github.com/Fenho/agent-monitor-go/internal/state"
+)
+
+// hookPayload covers both Claude Code (snake_case) and Antigravity (camelCase)
+// lifecycle hook JSON payloads delivered on stdin.
+type hookPayload struct {
+	// Claude Code
+	HookEventNameSnake string `json:"hook_event_name"`
+	SessionID          string `json:"session_id"`
+	NotificationType   string `json:"notification_type"`
+	ToolName           string `json:"tool_name"`
+	// Antigravity
+	HookEventNameCamel string `json:"hookEventName"`
+	ConversationID     string `json:"conversationId"`
+	TerminationReason  string `json:"terminationReason"`
+	ToolCall           struct {
+		Name string `json:"name"`
+	} `json:"toolCall"`
+}
+
+// PaneVisible reports whether paneID is currently visible (in an active window
+// of an attached tmux session).
+func PaneVisible(paneID string) bool {
+	if paneID == "" {
+		return false
+	}
+	out, err := exec.Command("tmux", "display-message", "-p", "-t", paneID, "#{session_attached}\t#{window_active}").Output()
+	if err != nil {
+		return false
+	}
+	f := strings.Split(strings.TrimSpace(string(out)), "\t")
+	return len(f) == 2 && f[0] != "" && f[0] != "0" && f[1] == "1"
+}
+
+// HandleHook processes a Claude Code or Antigravity lifecycle hook event,
+// updates the corresponding state file(s) in stateDir, and returns the JSON
+// response body to print on stdout.
+func HandleHook(stateDir, argState string, stdin io.Reader, paneID string) (string, error) {
+	return handleHookWith(stateDir, argState, stdin, paneID, PaneVisible, time.Now)
+}
+
+func handleHookWith(stateDir, argState string, stdin io.Reader, paneID string, isVisible func(string) bool, now func() time.Time) (string, error) {
+	var p hookPayload
+	if stdin != nil {
+		if data, err := io.ReadAll(io.LimitReader(stdin, 1<<20)); err == nil && len(strings.TrimSpace(string(data))) > 0 {
+			_ = json.Unmarshal(data, &p)
+		}
+	}
+
+	resp := "{}"
+	// Antigravity PreToolUse requires an explicit decision field.
+	if p.HookEventNameCamel == "PreToolUse" {
+		resp = `{"decision":"allow"}`
+	}
+
+	st := classifyHookState(argState, p)
+	if st == state.Unknown {
+		return resp, nil
+	}
+	if st == state.Done && paneID != "" && isVisible(paneID) {
+		st = state.Idle
+	}
+
+	var keys []string
+	if paneID != "" {
+		keys = append(keys, strings.TrimPrefix(paneID, "%"))
+	}
+	if p.ConversationID != "" {
+		keys = append(keys, p.ConversationID)
+	}
+	if len(keys) == 0 && p.SessionID != "" {
+		keys = append(keys, p.SessionID)
+	}
+
+	at := now()
+	var firstErr error
+	for _, k := range keys {
+		if err := state.Write(stateDir, k, st, at); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return resp, firstErr
+}
+
+func classifyHookState(argState string, p hookPayload) state.State {
+	if argState != "" {
+		switch strings.ToLower(strings.TrimSpace(argState)) {
+		case "thinking":
+			return state.Thinking
+		case "waiting":
+			return state.Waiting
+		case "done":
+			return state.Done
+		case "idle":
+			return state.Idle
+		default:
+			return state.Unknown
+		}
+	}
+
+	event := p.HookEventNameCamel
+	if event == "" {
+		event = p.HookEventNameSnake
+	}
+	tool := strings.ToLower(p.ToolCall.Name)
+	if tool == "" {
+		tool = strings.ToLower(p.ToolName)
+	}
+
+	switch event {
+	case "PreToolUse":
+		if tool == "askuserquestion" || tool == "ask_question" || tool == "ask_user_question" {
+			return state.Waiting
+		}
+		return state.Thinking
+	case "UserPromptSubmit", "PreInvocation", "PostToolUse":
+		return state.Thinking
+	case "Notification":
+		// idle_prompt fires after Stop; keep Done rather than replacing it with Waiting.
+		if p.NotificationType == "idle_prompt" {
+			return state.Unknown
+		}
+		return state.Waiting
+	case "Stop":
+		if p.TerminationReason == "USER_CANCELED" {
+			return state.Idle
+		}
+		return state.Done
+	default:
+		return state.Unknown
+	}
+}
+
+// MarkWindowSeen clears Done for all panes in the same tmux window as paneID.
+// When no agent is currently Done it returns immediately without spawning tmux.
+func MarkWindowSeen(stateDir, paneID string) error {
+	doneKeys := state.DoneKeys(stateDir)
+	if len(doneKeys) == 0 {
+		return nil
+	}
+
+	type winPane struct{ id, pid string }
+	var wpanes []winPane
+	if paneID != "" {
+		out, err := exec.Command("tmux", "list-panes", "-t", paneID, "-F", "#{pane_id}\t#{pane_pid}").Output()
+		if err == nil {
+			for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+				if id, pid, ok := strings.Cut(line, "\t"); ok {
+					wpanes = append(wpanes, winPane{id, pid})
+				}
+			}
+		}
+		if len(wpanes) == 0 {
+			wpanes = []winPane{{id: paneID}}
+		}
+	} else {
+		// No pane given: clear all currently visible panes.
+		panes, err := listPanes()
+		if err != nil {
+			return err
+		}
+		for _, p := range panes {
+			if p.visible {
+				wpanes = append(wpanes, winPane{id: p.id, pid: p.pid})
+			}
+		}
+	}
+
+	var keys []string
+	for _, wp := range wpanes {
+		keys = append(keys, strings.TrimPrefix(wp.id, "%"))
+	}
+	if err := state.ClearDone(stateDir, keys...); err != nil {
+		return err
+	}
+
+	// Only inspect Antigravity conversation IDs if any non-numeric (UUID) Done
+	// state files still exist (e.g. hooks invoked without TMUX_PANE).
+	hasNonNumeric := false
+	for _, k := range state.DoneKeys(stateDir) {
+		if !isAllDigits(k) {
+			hasNonNumeric = true
+			break
+		}
+	}
+	if !hasNonNumeric {
+		return nil
+	}
+
+	procs := snapshotProcs()
+	var agyPIDs []string
+	for _, wp := range wpanes {
+		if wp.pid == "" {
+			continue
+		}
+		if apid, kind := procs.agentPID(wp.pid); kind == agent.KindAntigravity {
+			agyPIDs = append(agyPIDs, apid)
+		}
+	}
+	if len(agyPIDs) == 0 {
+		return nil
+	}
+	var convKeys []string
+	for _, id := range agyConversationIDs(agyPIDs) {
+		convKeys = append(convKeys, id)
+	}
+	return state.ClearDone(stateDir, convKeys...)
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if !unicode.IsDigit(r) {
+			return false
+		}
+	}
+	return true
+}

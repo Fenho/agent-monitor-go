@@ -264,6 +264,7 @@ func TestWorkerCommandAndProtocol(t *testing.T) {
 		{Worker{CLI: "claude", Model: "haiku"}, `claude --permission-mode auto -n 'fix-it' --model haiku "$(cat '/p.md')"`},
 		{Worker{CLI: "claude", MCP: []string{"vikunja", "db_2"}}, `claude --permission-mode auto -n 'fix-it' --settings '{"enabledMcpjsonServers":["vikunja","db_2"]}' "$(cat '/p.md')"`},
 		{Worker{CLI: "claude", Model: "opus", MCP: []string{"v"}}, `claude --permission-mode auto -n 'fix-it' --model opus --settings '{"enabledMcpjsonServers":["v"]}' "$(cat '/p.md')"`},
+		{Worker{}, `agy --mode auto -i "$(cat '/p.md')"`},
 		{Worker{CLI: "agy"}, `agy --mode auto -i "$(cat '/p.md')"`},
 		{Worker{CLI: "agy", Model: "gemini-4-neon-low"}, `agy --mode auto --model gemini-4-neon-low -i "$(cat '/p.md')"`},
 		{Worker{CLI: "agy", Model: "m", TrustDir: "/w/a b"}, `agy --mode auto --model m --settings '{"trustedWorkspaces":["/w/a b"]}' -i "$(cat '/p.md')"`},

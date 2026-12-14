@@ -48,7 +48,7 @@ You are the worker for task %[2]s, launched by this project's orchestrator into 
 `, exe, name)
 }
 
-// Worker is what dispatch launches: the CLI (claude or agy, default claude),
+// Worker is what dispatch launches: the CLI (agy or claude, default agy),
 // an optional model, an optional task type for the scorecard, and project MCP
 // servers (.mcp.json) the user approved for a claude worker: a new worktree is
 // a new path, so Claude would otherwise stop and ask again, and it ignores
@@ -81,7 +81,7 @@ func workerCommand(name, promptFile string, w Worker) (string, error) {
 		model = " --model " + w.Model
 	}
 	switch w.CLI {
-	case "agy":
+	case "", "agy":
 		if len(w.MCP) > 0 {
 			return "", fmt.Errorf("--mcp only applies to claude workers; agy uses its own `agy mcp` config")
 		}
@@ -156,7 +156,7 @@ func agyTrustDir(dir string) string {
 // no status yet) so ship can later score it.
 func Dispatch(dataDir, callerPane, name, dir, prompt string, w Worker) (string, error) {
 	if w.CLI == "" {
-		w.CLI = "claude"
+		w.CLI = "agy"
 	}
 	switch {
 	case callerPane == "":

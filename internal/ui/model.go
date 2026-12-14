@@ -1,8 +1,8 @@
 // Package ui is the Bubble Tea layer: the key->update->view loop, periodic
 // refresh, spinner animation, and navigation over the board.
 //
-// The board is one row per project (tmux session) and one column per stage;
-// each agent is a card in its stage's column. A FREE row on top lists the
+// The board is one row per project (tmux session): the orchestrator, then its
+// workers in the column their state and report put them in. A FREE row on top lists the
 // sessions with no agent.
 package ui
 
@@ -33,18 +33,23 @@ type Config struct {
 
 // Model is the dashboard state.
 type Model struct {
-	cfg      Config
-	projects []agent.Project
-	free     []string // sessions with no agent
-	stages   map[string]agent.Stage
-	row      int // cursor: index into rows()
-	col      int // selected agent within the row (left-to-right), or free session
-	frame    int // spinner animation frame
-	w, h     int
-	err      error  // scan failure
-	saveErr  error  // last failure writing stages/journal/history, shown in the footer
-	digits   string // grid address typed so far, e.g. "1" or "12"
-	shipping string // pane id awaiting y/n to ship
+	cfg            Config
+	projects       []agent.Project
+	free           []string // sessions with no agent
+	stages         map[string]agent.Role
+	loaded         bool // true after the first scan finishes
+	row            int  // cursor: index into rows()
+	col            int  // selected agent within the row (left-to-right), or free session
+	frame          int  // spinner animation frame
+	w, h           int
+	err            error  // scan failure
+	saveErr        error  // last failure writing stages/journal/scorecard, shown in the footer
+	digits         string // grid address typed so far, e.g. "1" or "12"
+	shipping       string // pane id awaiting a verdict to ship
+	stickyStage    int    // preferred board column while moving vertically across project rows
+	hasStickyStage bool
+	stickyFlat     int // preferred item index while moving vertically through FREE/STANDING
+	hasStickyFlat  bool
 }
 
 type (
@@ -67,18 +72,21 @@ func New(cfg Config) Model {
 	return Model{cfg: cfg, stages: agent.LoadStages(stagesPath(cfg))}
 }
 
-func stagesPath(cfg Config) string  { return filepath.Join(cfg.DataDir, "stages") }
-func journalPath(cfg Config) string { return filepath.Join(cfg.DataDir, "stage-events") }
-func historyPath(cfg Config) string { return filepath.Join(cfg.DataDir, "history.md") }
+func stagesPath(cfg Config) string    { return filepath.Join(cfg.DataDir, "stages") }
+func journalPath(cfg Config) string   { return filepath.Join(cfg.DataDir, "stage-events") }
+func scorecardPath(cfg Config) string { return filepath.Join(cfg.DataDir, "scorecard.md") }
 
 func (m Model) Init() tea.Cmd {
 	return tea.Batch(m.refresh(), spinnerTick(), refreshTick(m.cfg.RefreshInterval))
 }
 
 func (m Model) refresh() tea.Cmd {
-	dir := m.cfg.StateDir
+	dir, data := m.cfg.StateDir, m.cfg.DataDir
 	return func() tea.Msg {
-		p, free, err := tmux.Scan(dir)
+		p, free, err := tmux.Scan(dir, data)
+		if err == nil && len(p) > 0 {
+			agent.PruneReports(agent.ReportsDir(data), p)
+		}
 		return refreshedMsg{projects: p, free: free, err: err}
 	}
 }
@@ -130,7 +138,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case refreshedMsg:
 		m.err = msg.err
 		if msg.err == nil {
-			first := m.projects == nil
+			m.stages = agent.LoadStages(stagesPath(m.cfg)) // the CLI writes it while the popup is open
+			first := !m.loaded
+			m.loaded = true
 			m.projects = msg.projects
 			m.free = msg.free
 			if first { // open on the first project, not FREE/STANDING
@@ -163,9 +173,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// ship records a finished task in the history and closes its pane. The
-// history row is written first: if that fails, the agent is left running.
-func (m Model) ship(a agent.Agent) tea.Cmd {
+// ship records a finished task with the user's verdict in the scorecard and
+// closes its pane. The scorecard row is written first: if that fails, the agent is left running.
+func (m Model) ship(a agent.Agent, verdict string) tea.Cmd {
 	cfg := m.cfg
 	return func() tea.Msg {
 		fail := func(what string, err error) tea.Msg {
@@ -176,9 +186,8 @@ func (m Model) ship(a agent.Agent) tea.Cmd {
 			return fail("agent start time", err)
 		}
 		now := time.Now()
-		times := agent.StageTimes(journalPath(cfg), a.PaneID, start, now)
-		if err := agent.AppendHistory(historyPath(cfg), a, now, times); err != nil {
-			return fail("writing history", err)
+		if err := agent.AppendScorecard(scorecardPath(cfg), a, verdict, agent.Started(journalPath(cfg), a.PaneID, start), now); err != nil {
+			return fail("writing scorecard", err)
 		}
 		if err := tmux.KillPane(a.PaneID); err != nil {
 			return fail("closing pane", err)
@@ -186,17 +195,21 @@ func (m Model) ship(a agent.Agent) tea.Cmd {
 		if err := agent.ForgetPane(journalPath(cfg), a.PaneID); err != nil {
 			return fail("pruning journal", err)
 		}
+		if err := agent.RemoveReport(agent.ReportsDir(cfg.DataDir), strings.TrimPrefix(a.PaneID, "%")); err != nil {
+			return fail("removing report", err)
+		}
 		return shippedMsg{pane: a.PaneID}
 	}
 }
 
 func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	k := msg.String()
-	if m.shipping != "" { // y ships, any other key cancels
+	if m.shipping != "" { // y accepts, r rejects, any other key cancels
 		pane := m.shipping
 		m.shipping = ""
-		if a := m.agentByPane(pane); k == "y" && a != nil {
-			return m, m.ship(*a)
+		verdict := map[string]string{"y": agent.Accepted, "r": agent.Rejected}[k]
+		if a := m.agentByPane(pane); verdict != "" && a != nil {
+			return m, m.ship(*a, verdict)
 		}
 		return m, nil
 	}
@@ -222,32 +235,26 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		c := exec.Command(m.cfg.Shell, "-ic", m.cfg.NotesCmd)
 		return m, tea.ExecProcess(c, func(err error) tea.Msg { return notesDoneMsg{err} })
 	case "left", "h":
+		m.clearSticky()
 		m.hmove(-1)
 	case "right", "l":
+		m.clearSticky()
 		m.hmove(1)
 	case "up", "k":
 		m.vmove(-1)
 	case "down", "j":
 		m.vmove(1)
-	case "f", "b":
-		if a := m.selectedAgent(); a != nil && m.stageOf(*a) != agent.Standing {
-			d := 1
-			if msg.String() == "b" {
-				d = -1
-			}
-			if d == 1 && m.stageOf(*a) == agent.Reviewing {
-				m.shipping = a.PaneID // forward past REVIEWING ships: confirm first
-				break
-			}
-			m.setStage(a.PaneID, m.stageOf(*a).Step(d))
+	case "f": // ships a worker; orchestrators and standing agents stay
+		if a := m.selectedAgent(); a != nil && m.roleOf(*a) == agent.Worker {
+			m.shipping = a.PaneID
+		}
+	case "o":
+		if a := m.selectedAgent(); a != nil {
+			m.toggleRole(a.PaneID, agent.Orchestrator)
 		}
 	case "s":
 		if a := m.selectedAgent(); a != nil {
-			next := agent.Standing
-			if m.stageOf(*a) == agent.Standing {
-				next = agent.Executing
-			}
-			m.setStage(a.PaneID, next)
+			m.toggleRole(a.PaneID, agent.Standing)
 		}
 	case "enter":
 		if a := m.selectedAgent(); a != nil {
@@ -310,7 +317,7 @@ const (
 	freeDigit     = 9
 )
 
-// typeDigit extends the grid address. <row><stage> names a cell; when the cell
+// typeDigit extends the grid address. <row><col> names a cell; when the cell
 // holds several tasks a third digit picks one. 8<i>/9<i> name STANDING/FREE
 // items. A complete address jumps; one that names nothing is dropped.
 // ponytail: one digit per part, so only board rows 0-7 and 10 items per cell
@@ -356,17 +363,17 @@ func (m Model) projectRows() []int {
 	return slices.DeleteFunc(m.rows(), func(id int) bool { return id < 0 })
 }
 
-// cell is the agents in project row r (0-based among projectRows), stage column c.
+// cell is the agents in project row r (0-based among projectRows), column c.
 func (m Model) cell(r, c int) []agent.Agent {
 	pr := m.projectRows()
 	if r >= len(pr) || r >= standingDigit {
 		return nil
 	}
-	return slices.DeleteFunc(m.rowAgents(pr[r]), func(a agent.Agent) bool { return m.stageOf(a).Col() != c })
+	return slices.DeleteFunc(m.rowAgents(pr[r]), func(a agent.Agent) bool { return m.colOf(a) != c })
 }
 
 // hmove moves the cursor left (d=-1) or right (d=1): on FREE/STANDING it steps
-// through the flat list; on project rows it jumps to the next non-empty stage
+// through the flat list; on project rows it jumps to the next non-empty
 // column, keeping the vertical offset within stacked cells when possible.
 func (m *Model) hmove(d int) {
 	as := m.rowAgents(m.cur())
@@ -374,14 +381,14 @@ func (m *Model) hmove(d int) {
 		m.col += d
 		return
 	}
-	st := m.stageOf(as[m.col]).Col()
+	st := m.colOf(as[m.col])
 	pos := 0
-	for i := m.col - 1; i >= 0 && m.stageOf(as[i]).Col() == st; i-- {
+	for i := m.col - 1; i >= 0 && m.colOf(as[i]) == st; i-- {
 		pos++
 	}
 	target := -1
 	for _, a := range as {
-		c := m.stageOf(a).Col()
+		c := m.colOf(a)
 		if (d > 0 && c > st && (target < 0 || c < target)) ||
 			(d < 0 && c < st && (target < 0 || c > target)) {
 			target = c
@@ -392,24 +399,47 @@ func (m *Model) hmove(d int) {
 	}
 	var idxs []int
 	for i, a := range as {
-		if m.stageOf(a).Col() == target {
+		if m.colOf(a) == target {
 			idxs = append(idxs, i)
 		}
 	}
 	m.col = idxs[min(pos, len(idxs)-1)]
 }
 
+func (m *Model) clearSticky() {
+	m.hasStickyStage = false
+	m.hasStickyFlat = false
+}
+
 // vmove moves the cursor up (d=-1) or down (d=1): first through the cards
-// stacked in the same cell, then to the next row, landing in the same stage
-// column when that row has a card there, else the nearest column.
+// stacked in the same cell, then to the next row, keeping a sticky preferred
+// column (like an IDE's curswant) across rows that lack that column and across
+// FREE/STANDING flat rows.
 func (m *Model) vmove(d int) {
+	if m.cur() < 0 { // FREE/STANDING are flat lists
+		if !m.hasStickyFlat {
+			m.stickyFlat, m.hasStickyFlat = m.col, true
+		}
+		oldRow, oldCol := m.row, m.col
+		m.row += d
+		m.clamp()
+		if m.row == oldRow {
+			m.col = oldCol
+			return
+		}
+		m.landOnRow(d)
+		return
+	}
 	as := m.rowAgents(m.cur())
-	if m.cur() < 0 || m.col >= len(as) { // FREE/STANDING are flat lists
+	if m.col < 0 || m.col >= len(as) {
 		m.row += d
 		return
 	}
-	st := m.stageOf(as[m.col]).Col()
-	if n := m.col + d; n >= 0 && n < len(as) && m.stageOf(as[n]).Col() == st {
+	st := m.colOf(as[m.col])
+	if !m.hasStickyStage {
+		m.stickyStage, m.hasStickyStage = st, true
+	}
+	if n := m.col + d; n >= 0 && n < len(as) && m.colOf(as[n]) == st {
 		m.col = n
 		return
 	}
@@ -420,9 +450,26 @@ func (m *Model) vmove(d int) {
 		m.col = oldCol
 		return
 	}
-	best, bestDist := m.col, 99
+	m.landOnRow(d)
+}
+
+func (m *Model) landOnRow(d int) {
+	if m.cur() < 0 { // landed on FREE or STANDING
+		if m.hasStickyFlat {
+			m.col = m.stickyFlat
+		} else {
+			m.col = 0
+		}
+		m.clamp()
+		return
+	}
+	if !m.hasStickyStage {
+		m.col = 0
+		return
+	}
+	best, bestDist := 0, 99
 	for i, a := range m.rowAgents(m.cur()) {
-		dist := abs(m.stageOf(a).Col() - st)
+		dist := abs(m.colOf(a) - m.stickyStage)
 		// going down lands on a cell's top card, going up on its bottom one
 		if dist < bestDist || (d < 0 && dist == bestDist) {
 			best, bestDist = i, dist
@@ -433,17 +480,37 @@ func (m *Model) vmove(d int) {
 
 func abs(x int) int { return max(x, -x) }
 
-// setStage saves an agent's stage and keeps the cursor on its card, which may
-// have moved column or row.
-func (m *Model) setStage(pane string, s agent.Stage) {
-	if s == agent.Executing {
+// toggleRole gives an agent the role, or makes it a worker again if it
+// already has it.
+func (m *Model) toggleRole(pane string, r agent.Role) {
+	if a := m.agentByPane(pane); a != nil && m.roleOf(*a) == r {
+		r = agent.Worker
+	}
+	m.setRole(pane, r)
+}
+
+// setRole saves an agent's role and keeps the cursor on its card, which may
+// have moved column or row. A project has one orchestrator: a new one
+// replaces the old.
+func (m *Model) setRole(pane string, r agent.Role) {
+	m.clearSticky()
+	if r == agent.Worker {
 		delete(m.stages, pane)
 	} else {
-		m.stages[pane] = s
+		m.stages[pane] = r
+	}
+	for _, p := range m.projects {
+		if r == agent.Orchestrator && slices.ContainsFunc(p.Agents, func(a agent.Agent) bool { return a.PaneID == pane }) {
+			for _, o := range p.Agents {
+				if o.PaneID != pane && m.stages[o.PaneID] == agent.Orchestrator {
+					delete(m.stages, o.PaneID)
+				}
+			}
+		}
 	}
 	m.saveErr = nil
-	if err := agent.LogStage(journalPath(m.cfg), pane, s, time.Now()); err != nil {
-		m.saveErr = fmt.Errorf("journaling stage: %w", err)
+	if err := agent.LogStage(journalPath(m.cfg), pane, r, time.Now()); err != nil {
+		m.saveErr = fmt.Errorf("journaling role: %w", err)
 	}
 	if err := agent.SaveStages(stagesPath(m.cfg), m.stages, m.projects); err != nil {
 		m.saveErr = fmt.Errorf("saving stages: %w", err)
@@ -455,34 +522,36 @@ func (m *Model) setStage(pane string, s agent.Stage) {
 	}
 }
 
-// stageOf is where an agent shows: standing, then plan mode, then the saved stage.
-func (m Model) stageOf(a agent.Agent) agent.Stage {
-	if s := m.stages[a.PaneID]; s == agent.Standing || !a.PlanMode {
-		return s
+func (m Model) roleOf(a agent.Agent) agent.Role { return m.stages[a.PaneID] }
+
+// colOf is an agent's board column; standing agents have none (own row).
+func (m Model) colOf(a agent.Agent) int {
+	if m.roleOf(a) == agent.Orchestrator {
+		return agent.ColOrchestrator
 	}
-	return agent.Planning
+	return agent.WorkerColumn(a.State, a.Report)
 }
 
 // rowAgents is a row's agents in on-screen order. Projects: their non-standing
-// agents by stage, then scan order. STANDING: standing agents of every project.
+// agents by column, then scan order. STANDING: standing agents of every project.
 func (m Model) rowAgents(id int) []agent.Agent {
 	var as []agent.Agent
 	switch {
 	case id == standingRow:
 		for _, p := range m.projects {
 			for _, a := range p.Agents {
-				if m.stageOf(a) == agent.Standing {
+				if m.roleOf(a) == agent.Standing {
 					as = append(as, a)
 				}
 			}
 		}
 	case id >= 0 && id < len(m.projects):
 		for _, a := range m.projects[id].Agents {
-			if m.stageOf(a) != agent.Standing {
+			if m.roleOf(a) != agent.Standing {
 				as = append(as, a)
 			}
 		}
-		slices.SortStableFunc(as, func(a, b agent.Agent) int { return m.stageOf(a).Col() - m.stageOf(b).Col() })
+		slices.SortStableFunc(as, func(a, b agent.Agent) int { return m.colOf(a) - m.colOf(b) })
 	}
 	return as
 }

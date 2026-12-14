@@ -3,7 +3,7 @@
 # agent-monitor
 
 **A Kanban-style tmux dashboard for AI coding agents running across your projects.**  
-Monitor, navigate, track stages, and resume **Claude Code**, **Antigravity CLI (`agy`)**, and **Gemini CLI (`gemini`)** from a single popup.
+Monitor, navigate, track workers, and resume **Claude Code**, **Antigravity CLI (`agy`)**, and **Gemini CLI (`gemini`)** from a single popup.
 
 ![Go 1.25+](https://img.shields.io/badge/Go-1.25+-00ADD8?logo=go&logoColor=white)
 ![tmux](https://img.shields.io/badge/tmux-popup-1BB91F?logo=tmux&logoColor=white)
@@ -21,15 +21,15 @@ Monitor, navigate, track stages, and resume **Claude Code**, **Antigravity CLI (
 
 When you have 5–15 coding agents scattered across tmux sessions, it's easy to lose track of which one is still thinking, which one is blocked waiting for your answer, and which one quietly finished 20 minutes ago.
 
-`agent-monitor` pops up over tmux (`prefix + a`), lays out every tmux session as a **project row** and every agent as a **card** across `PLANNING → EXECUTING → REVIEWING`, and lets you jump straight to any pane in two keystrokes.
+`agent-monitor` pops up over tmux (`prefix + a`), lays out every tmux session as a **project row** and every agent as a **card** across `ORCHESTRATOR | WORKING | NEEDS YOU | READY`, and lets you jump straight to any pane in two keystrokes.
 
 ## Features
 
 - **Multi-agent discovery** — Automatically finds Claude Code (`claude`), Antigravity CLI (`agy`), and Gemini CLI (`gemini`) across all tmux sessions. Antigravity and Gemini cards show a subtle blue dot (`•`), and `agy` cards automatically pull real conversation titles from Antigravity's local summary DB.
 - **Live state tracking** — Shows `THINKING`, `WAITING` (questions & permission prompts), unseen `DONE`, and `IDLE` states with time-based color escalation. Works out of the box via pane-scan fallback, or instantaneously with lifecycle hooks.
-- **Kanban stages & time tracking** — Advance cards with `f` / `b`, auto-detect CLI plan mode into `PLANNING`, park always-on agents in `STANDING`, and ship (`f` on `REVIEWING`) to append per-stage durations to `~/.local/share/agent-monitor/history.md` and close the pane.
+- **Orchestrator workflow** — Each project has one orchestrator agent (`o`); it launches workers in new windows with `agent-monitor dispatch`, and they report back with `agent-monitor report`. Columns are derived from agent state and reports, never moved by hand. `f` ships a worker: you answer `y` (accepted) or `r` (rejected), it appends a row (task, type, CLI, model, rounds, verdict, working/ready/total times) to `~/.local/share/agent-monitor/scorecard.md` and closes the pane. Always-on agents go in `STANDING` (`s`).
 - **Two-keystroke jumping** — Navigate with `h/j/k/l` or type a card's grid address (`01`, `12`, `80` for standing, `90` for free sessions) to switch tmux client, window, and pane immediately.
-- **Crash recovery** — Integrates with `tmux-resurrect` so `claude --resume`, `agy --resume`, and `gemini --resume` restore your conversations, Kanban stages, and tracked times after a reboot.
+- **Crash recovery** — Integrates with `tmux-resurrect` so `claude --resume`, `agy --resume`, and `gemini --resume` restore your conversations, roles, reports, and tracked times after a reboot.
 
 ---
 
@@ -71,17 +71,39 @@ Reload tmux (`tmux source-file ~/.tmux.conf`) and press `prefix + a`.
 
 | Key | Action |
 |---|---|
-| `h` / `l` or `←` / `→` | Jump between stage columns (or step across `FREE` / `STANDING`) |
+| `h` / `l` or `←` / `→` | Jump between columns (or step across `FREE` / `STANDING`) |
 | `j` / `k` or `↑` / `↓` | Move through stacked cards in a cell, then between project rows |
-| `00`–`79` (+ 3rd digit if stacked) | Jump straight to a card by its grid address (`<row><stage>[<idx>]`) |
+| `00`–`79` (+ 3rd digit if stacked) | Jump straight to a card by its grid address (`<row><col>[<idx>]`) |
 | `80`–`89` / `90`–`99` | Jump to a `STANDING` agent (`8x`) or `FREE` session (`9x`) |
 | `Enter` | Jump to the selected agent pane (or free session) |
-| `f` / `b` | Move card forward / backward a stage (`f` on `REVIEWING` confirms & ships) |
+| `o` | Toggle the selected agent as its project's `ORCHESTRATOR` (one per project) |
+| `f` | Ship the selected worker: `y` accepted, `r` rejected, other key cancels (no-op on orchestrator / standing) |
 | `s` | Toggle `STANDING` (moves always-on agents to the `STANDING` row) |
 | `n` | Run `NOTES_CMD` in your interactive shell, resuming the dashboard on exit |
 | `r` | Refresh immediately |
 | `Esc` | Cancel a half-typed grid address, or quit |
 | `q` | Quit |
+
+---
+
+## Orchestrator workflow
+
+Talk to one agent per project (press `o` on it, or just run `dispatch` from it). It hands each planned task to a worker in its own tmux window of the same session:
+
+```bash
+# orchestrator, from its Bash tool: prompt on stdin, optional --dir (default: its cwd),
+# --cli claude|agy (default claude), --model, --type (task type for the scorecard)
+# and --mcp <server> to pre-approve a project MCP server (claude only)
+agent-monitor dispatch fix-login --dir ~/code/app --cli agy --model gemini-4-neon-low --type bugfix <<'EOF'
+Fix the login redirect loop. Acceptance: ...
+EOF
+
+# worker, when done or blocked (the dispatched prompt tells it to)
+agent-monitor report done "redirect fixed; proof in tests/login_test.go"
+agent-monitor report blocked "which auth provider should win?"
+```
+
+The report is saved for the dashboard and typed into the orchestrator pane as `[report] <window> <status>: <message>`. A worker is `WORKING` while it runs, `READY` once it reports `done`, and `NEEDS YOU` when it waits, reports `blocked`, or stops without reporting. Its report message shows under its card. For `--cli agy` in a git worktree of a repo you already trust in agy, dispatch trusts the worktree for that session only (agy otherwise asks again for every new folder; nothing is saved to its settings). Prompts are kept in `$DATA_DIR/prompts/`. Each worker's record (how it was dispatched, its latest report, and how many times it reported `done`) is in `$DATA_DIR/reports/`; on ship it becomes a `scorecard.md` row the orchestrator can use to route task types to the CLI and model that do them best.
 
 ---
 
@@ -196,7 +218,7 @@ set -g @resurrect-hook-post-save-all '/path/to/agent-monitor save'
 set -g @resurrect-hook-post-restore-all '/path/to/agent-monitor restore'
 ```
 
-Each save records the running conversation ID, working directory, agent kind, and start time for every agent pane. After a restore, each pane resumes automatically (`claude --resume`, `agy --resume`, or `gemini --resume`) while keeping its saved Kanban stage and elapsed stage time.
+Each save records the running conversation ID, working directory, agent kind, and start time for every agent pane. After a restore, each pane resumes automatically (`claude --resume`, `agy --resume`, or `gemini --resume`) while keeping its saved role, report and start time.
 
 ---
 
@@ -206,13 +228,14 @@ Each save records the running conversation ID, working directory, agent kind, an
 |---|---|---|
 | `REFRESH_INTERVAL` | `5` | Seconds between automatic refreshes |
 | `STATE_DIR` | `/tmp/claude-agent-states` | Directory for hook state files |
-| `DATA_DIR` | `~/.local/share/agent-monitor` | Stages, stage journal, resume data, and `history.md` |
-| `MIN_COL_W` | `22` | Minimum stage column width |
+| `DATA_DIR` | `~/.local/share/agent-monitor` | Roles, journal, worker records, prompts, resume data, and `scorecard.md` |
+| `MIN_COL_W` | `22` | Minimum column width |
 | `NOTES_CMD` | *(unset)* | Command run by `n` via `$SHELL -ic` |
 
 Subcommands:
 - `agent-monitor` — Launch the TUI dashboard
 - `agent-monitor scan` — Print discovered agents as JSON (handy for debugging/scripting)
+- `agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy] [--model <m>] [--type <t>] [--mcp <server>]...` / `report <done|blocked> <message>` — Orchestrator workflow (see above)
 - `agent-monitor save` / `restore` — `tmux-resurrect` crash recovery hooks
 - `agent-monitor hook` / `seen [pane_id]` — Lifecycle hook receiver and `DONE` acknowledger
 

@@ -13,10 +13,10 @@ import (
 )
 
 var (
-	titleStyle  = lipgloss.NewStyle().Bold(true)
-	dimStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
-	laneLabel   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("245"))
-	footerStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
+	titleStyle   = lipgloss.NewStyle().Bold(true)
+	dimStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
+	laneLabel    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("245"))
+	footerStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
 	errStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
 	waitingStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("214")).Bold(true)
 	doneStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("201")).Bold(true)
@@ -63,6 +63,14 @@ func (m Model) view() string {
 	}
 
 	var b strings.Builder
+	if !m.loaded && len(m.projects) == 0 {
+		spin := state.Thinking.Icon(m.frame)
+		b.WriteString("  " + titleStyle.Render("Agent Dashboard") + "   " + dimStyle.Render(spin+" scanning…") + "\n\n")
+		b.WriteString("  " + dimStyle.Render(spin+" Loading agents…") + "\n\n")
+		b.WriteString(m.footer() + "\n")
+		return b.String()
+	}
+
 	b.WriteString("  " + titleStyle.Render("Agent Dashboard") + "   " + m.countsLine() + "\n\n")
 	b.WriteString(m.freeLine())
 	b.WriteString(m.standingLine())
@@ -80,20 +88,20 @@ func (m Model) view() string {
 	nameW += 4 // 2 indent + 2 gap
 	colW := m.cfg.MinColW
 	if m.w > 0 {
-		colW = max(colW, (m.w-nameW)/len(agent.Stages))
+		colW = max(colW, (m.w-nameW)/len(agent.Columns))
 	}
 	name := lipgloss.NewStyle().Width(nameW).PaddingLeft(2)
 	cell := lipgloss.NewStyle().Width(colW)
 
 	head := []string{name.Render("")}
-	for _, s := range agent.Stages {
-		head = append(head, cell.Render(laneLabel.Render(s.String())))
+	for _, c := range agent.Columns {
+		head = append(head, cell.Render(laneLabel.Render(c)))
 	}
 	b.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, head...) + "\n")
 
 	for r, i := range m.projectRows() {
 		p := m.projects[i]
-		cells := make([][]string, len(agent.Stages))
+		cells := make([][]string, len(agent.Columns))
 		for c := range cells {
 			cell := m.cell(r, c)
 			for t, a := range cell {
@@ -105,14 +113,18 @@ func (m Model) view() string {
 				if r >= standingDigit {
 					addr = "" // rows 8/9 are reserved for STANDING/FREE
 				}
-				cells[c] = append(cells[c], m.addrLabel(addr, 4)+m.renderAgent(a, i == m.cur() && j == m.col, colW-4))
+				card := m.addrLabel(addr, 4) + m.renderAgent(a, i == m.cur() && j == m.col, colW-4)
+				if a.Report != nil && a.Report.Msg != "" && m.roleOf(a) == agent.Worker {
+					card += "\n" + strings.Repeat(" ", 4) + dimStyle.Render(truncate(a.Report.Msg, colW-6))
+				}
+				cells[c] = append(cells[c], card)
 			}
 		}
 		parts := []string{name.Render(titleStyle.Render(p.Session))}
 		for _, c := range cells {
 			parts = append(parts, cell.Render(strings.Join(c, "\n")))
 		}
-		b.WriteString(dimStyle.Render("  "+strings.Repeat("─", nameW-2+colW*len(agent.Stages))) + "\n")
+		b.WriteString(dimStyle.Render("  "+strings.Repeat("─", nameW-2+colW*len(agent.Columns))) + "\n")
 		b.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, parts...) + "\n")
 	}
 
@@ -155,47 +167,58 @@ func (m Model) renderAgent(a agent.Agent, selected bool, w int) string {
 	return out
 }
 
+// truncate cuts s to w runes, ending in "…" if it was longer.
+func truncate(s string, w int) string {
+	if r := []rune(s); len(r) > w && w > 1 {
+		return string(r[:w-1]) + "…"
+	}
+	return s
+}
+
 func (m Model) countsLine() string {
-	var total, thinking, waiting, done, idle int
+	var total, working, needs, ready int
 	for _, p := range m.projects {
 		for _, a := range p.Agents {
 			total++
-			switch a.State {
-			case state.Thinking:
-				thinking++
-			case state.Waiting:
-				waiting++
-			case state.Done:
-				done++
-			case state.Idle:
-				idle++
+			if a.State == state.Thinking {
+				working++
+			}
+			if m.roleOf(a) != agent.Worker {
+				continue
+			}
+			switch m.colOf(a) {
+			case agent.ColNeedsYou:
+				needs++
+			case agent.ColReady:
+				ready++
 			}
 		}
 	}
 	parts := []string{
 		dimStyle.Render(fmt.Sprintf("%d agents", total)),
-		dimStyle.Render(fmt.Sprintf("%d thinking", thinking)),
+		dimStyle.Render(fmt.Sprintf("%d working", working)),
 	}
-	if waiting > 0 {
-		parts = append(parts, waitingStyle.Render(fmt.Sprintf("%d waiting", waiting)))
+	if needs > 0 {
+		parts = append(parts, waitingStyle.Render(fmt.Sprintf("%d need you", needs)))
 	} else {
-		parts = append(parts, dimStyle.Render("0 waiting"))
+		parts = append(parts, dimStyle.Render("0 need you"))
 	}
-	if done > 0 {
-		parts = append(parts, doneStyle.Render(fmt.Sprintf("%d done", done)))
+	if ready > 0 {
+		parts = append(parts, doneStyle.Render(fmt.Sprintf("%d ready", ready)))
+	} else {
+		parts = append(parts, dimStyle.Render("0 ready"))
 	}
-	parts = append(parts, dimStyle.Render(fmt.Sprintf("%d idle", idle)))
 	return strings.Join(parts, dimStyle.Render("  "))
 }
 
 func (m Model) footer() string {
-	f := footerStyle.Render("  h/l ↔  j/k ↕  00-99 go to card  f/b move stage (f on REVIEWING ships)  s standing  n notes  Enter jump  r refresh  q quit")
+	f := footerStyle.Render("  h/l ↔  j/k ↕  00-99 go to card  o orchestrator  s standing  f ship worker  n notes  Enter jump  r refresh  q quit")
 	if m.digits != "" {
 		f += "  " + laneLabel.Render("go "+m.digits+"_")
 	}
 	if m.shipping != "" {
 		if a := m.agentByPane(m.shipping); a != nil {
-			f = "  " + errStyle.Render(fmt.Sprintf("Ship %q? Logs it to history and closes its pane.  y / any key to cancel", a.Title))
+			f = "  " + errStyle.Render(fmt.Sprintf("Ship %s? y accepted · r rejected · any other key cancels", shipName(*a)))
 		}
 	}
 	if m.saveErr != nil {
@@ -235,4 +258,12 @@ func (m Model) standingLine() string {
 	}
 	return "  " + laneLabel.Render(fmt.Sprintf("STANDING · %d", len(as))) + "  " +
 		strings.Join(cards, dimStyle.Render("  ·  ")) + "\n\n"
+}
+
+// shipName is the task name the scorecard will show for a.
+func shipName(a agent.Agent) string {
+	if a.Report != nil && a.Report.Task != "" {
+		return a.Report.Task
+	}
+	return a.Title
 }

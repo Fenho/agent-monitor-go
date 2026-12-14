@@ -19,41 +19,58 @@ func press(m Model, keys ...string) Model {
 	return m
 }
 
-func TestBoardNavigationAndStages(t *testing.T) {
+func TestBoardNavigationAndRoles(t *testing.T) {
 	cfg := Config{DataDir: t.TempDir()}
 	m := New(cfg)
 	m.projects = []agent.Project{
-		{Session: "p1", Agents: []agent.Agent{{PaneID: "%1"}, {PaneID: "%2", PlanMode: true}}},
+		{Session: "p1", Agents: []agent.Agent{{PaneID: "%1"}, {PaneID: "%2", State: state.Thinking}}},
 		{Session: "p2", Agents: []agent.Agent{{PaneID: "%3"}}},
 	}
 	m.free = []string{"x", "y"}
 	m.row = 1 // rows: FREE, p1, p2 -> start on p1
 
-	// plan mode puts %2 first (PLANNING column) even though it was scanned second
+	// the running agent shows in WORKING, left of the idle one scanned first
 	if a := m.selectedAgent(); a == nil || a.PaneID != "%2" {
 		t.Fatalf("start: %+v", a)
 	}
 
-	m = press(m, "l", "f") // %1: EXECUTING -> REVIEWING, cursor follows it
-	if a := m.selectedAgent(); a == nil || a.PaneID != "%1" || m.stageOf(*a) != agent.Reviewing {
-		t.Fatalf("after f: %+v", a)
-	}
-	if got := agent.LoadStages(stagesPath(cfg))["%1"]; got != agent.Reviewing {
-		t.Fatalf("stage not saved: %v", got)
-	}
-
-	m = press(m, "f") // past REVIEWING: asks to ship, doesn't move it
-	if m.shipping != "%1" || m.stageOf(*m.selectedAgent()) != agent.Reviewing {
-		t.Fatalf("f on REVIEWING: shipping=%q", m.shipping)
+	m = press(m, "l", "f") // %1 (NEEDS YOU): f asks to ship, doesn't move it
+	if m.shipping != "%1" {
+		t.Fatalf("f on a worker: shipping=%q", m.shipping)
 	}
 	next, cmd := m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")})
 	if m = next.(Model); m.shipping != "" || cmd != nil {
 		t.Fatal("any key but y should cancel the ship")
 	}
+	for _, k := range []string{"y", "r"} {
+		m = press(m, "f")
+		next, cmd = m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)})
+		if m = next.(Model); m.shipping != "" || cmd == nil {
+			t.Fatalf("%s should ship", k) // cmd is not run: it would kill a real pane
+		}
+	}
+
+	m = press(m, "o") // %1 becomes p1's orchestrator: first column, cursor follows
+	if a := m.selectedAgent(); a == nil || a.PaneID != "%1" || m.roleOf(*a) != agent.Orchestrator || m.col != 0 {
+		t.Fatalf("after o: %+v", a)
+	}
+	if got := agent.LoadStages(stagesPath(cfg))["%1"]; got != agent.Orchestrator {
+		t.Fatalf("role not saved: %v", got)
+	}
 	m = press(m, "f")
-	next, cmd = m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
-	if m = next.(Model); m.shipping != "" || cmd == nil {
-		t.Fatal("y should ship") // cmd is not run: it would kill a real pane
+	if m.shipping != "" {
+		t.Fatal("f on an orchestrator should do nothing")
+	}
+	m = press(m, "l", "o") // %2 takes over: one orchestrator per session
+	if a := m.selectedAgent(); a == nil || a.PaneID != "%2" || m.stages["%1"] != agent.Worker || m.stages["%2"] != agent.Orchestrator {
+		t.Fatalf("second orchestrator: %v", m.stages)
+	}
+	if got := agent.LoadStages(stagesPath(cfg)); len(got) != 1 || got["%2"] != agent.Orchestrator {
+		t.Fatalf("saved roles: %v", got)
+	}
+	m = press(m, "o") // toggles off
+	if m.stages["%2"] != agent.Worker {
+		t.Fatalf("o again: %v", m.stages)
 	}
 
 	m = press(m, "j") // p2 has one agent: col clamps
@@ -67,7 +84,7 @@ func TestBoardNavigationAndStages(t *testing.T) {
 	}
 
 	// mark %3 (p2's only agent) standing: STANDING row appears, p2's row goes,
-	// the cursor follows the card, and f/b leave it alone
+	// the cursor follows the card, and f leaves it alone
 	m = press(m, "j", "j", "s")
 	if m.cur() != standingRow || m.selectedAgent().PaneID != "%3" {
 		t.Fatalf("after s: row=%v rows=%v", m.cur(), m.rows())
@@ -76,20 +93,55 @@ func TestBoardNavigationAndStages(t *testing.T) {
 		t.Fatalf("rows = %v, want [FREE STANDING p1]", got)
 	}
 	m = press(m, "f")
-	if m.stageOf(*m.selectedAgent()) != agent.Standing {
-		t.Fatal("f moved a standing agent")
+	if m.shipping != "" || m.roleOf(*m.selectedAgent()) != agent.Standing {
+		t.Fatal("f acted on a standing agent")
 	}
-	m = press(m, "s") // unmark: back to EXECUTING in p2
-	if m.cur() != 1 || m.stageOf(*m.selectedAgent()) != agent.Executing {
+	m = press(m, "s") // unmark: back to p2 as a worker
+	if m.cur() != 1 || m.roleOf(*m.selectedAgent()) != agent.Worker {
 		t.Fatalf("after unmark: cur=%d", m.cur())
+	}
+}
+
+func TestRefreshReloadsRolesFromDisk(t *testing.T) {
+	cfg := Config{DataDir: t.TempDir()}
+	m := New(cfg)
+	_ = agent.WriteStages(stagesPath(cfg), map[string]agent.Role{"%1": agent.Orchestrator}) // as the CLI would
+	ps := []agent.Project{{Session: "p", Agents: []agent.Agent{{PaneID: "%1"}, {PaneID: "%2"}}}}
+	next, _ := m.Update(refreshedMsg{projects: ps})
+	if m = next.(Model); m.stages["%1"] != agent.Orchestrator || m.colOf(ps[0].Agents[0]) != agent.ColOrchestrator {
+		t.Fatalf("roles = %v", m.stages)
+	}
+}
+
+func TestBoardShowsColumnsAndReports(t *testing.T) {
+	m := New(Config{DataDir: t.TempDir(), MinColW: 22})
+	m.w, m.loaded = 140, true
+	m.stages["%1"] = agent.Orchestrator
+	m.projects = []agent.Project{{Session: "p", Agents: []agent.Agent{
+		{PaneID: "%1", Label: "orch"},
+		{PaneID: "%2", Label: "fix", State: state.Idle, Report: &agent.Report{Status: agent.StatusDone, Msg: "tests green"}},
+		{PaneID: "%3", Label: "orch-report", Report: &agent.Report{Status: agent.StatusDone, Msg: "hidden"}},
+	}}}
+	m.stages["%3"] = agent.Orchestrator // second orchestrator in the test only: no report line
+	v := m.View()
+	for _, want := range []string{"ORCHESTRATOR", "WORKING", "NEEDS YOU", "READY", "tests green"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("view missing %q:\n%s", want, v)
+		}
+	}
+	if strings.Contains(v, "hidden") {
+		t.Errorf("orchestrator card shows a report line:\n%s", v)
+	}
+	if got := truncate("abcdefgh", 5); got != "abcd…" {
+		t.Errorf("truncate = %q", got)
 	}
 }
 
 func TestVerticalMoveWalksStackedCards(t *testing.T) {
 	m := New(Config{DataDir: t.TempDir()})
 	m.projects = []agent.Project{
-		{Agents: []agent.Agent{{PaneID: "%1", PlanMode: true}, {PaneID: "%2"}, {PaneID: "%3"}}}, // PLAN | EXEC EXEC
-		{Agents: []agent.Agent{{PaneID: "%4", PlanMode: true}, {PaneID: "%5"}}},                 // PLAN | EXEC
+		{Agents: []agent.Agent{{PaneID: "%1", State: state.Thinking}, {PaneID: "%2"}, {PaneID: "%3"}}}, // PLAN | EXEC EXEC
+		{Agents: []agent.Agent{{PaneID: "%4", State: state.Thinking}, {PaneID: "%5"}}},                 // PLAN | EXEC
 	}
 	at := func(want string) {
 		t.Helper()
@@ -115,19 +167,19 @@ func TestVerticalMoveWalksStackedCards(t *testing.T) {
 
 func TestHorizontalMoveJumpsColumns(t *testing.T) {
 	m := New(Config{DataDir: t.TempDir()})
-	// PLAN: %1, %2, %3 | EXEC: %4 | REV: %5, %6
+	done := &agent.Report{Status: agent.StatusDone}
+	// ORCH: %1, %2, %3 | WORKING: %4 | READY: %5, %6
 	m.projects = []agent.Project{{
 		Agents: []agent.Agent{
-			{PaneID: "%1", PlanMode: true},
-			{PaneID: "%2", PlanMode: true},
-			{PaneID: "%3", PlanMode: true},
-			{PaneID: "%4"},
-			{PaneID: "%5"},
-			{PaneID: "%6"},
+			{PaneID: "%1"},
+			{PaneID: "%2"},
+			{PaneID: "%3"},
+			{PaneID: "%4", State: state.Thinking},
+			{PaneID: "%5", Report: done},
+			{PaneID: "%6", Report: done},
 		},
 	}}
-	m.stages["%5"] = agent.Reviewing
-	m.stages["%6"] = agent.Reviewing
+	m.stages["%1"], m.stages["%2"], m.stages["%3"] = agent.Orchestrator, agent.Orchestrator, agent.Orchestrator
 
 	at := func(want string) {
 		t.Helper()
@@ -139,41 +191,42 @@ func TestHorizontalMoveJumpsColumns(t *testing.T) {
 	at("%1")
 	m = press(m, "h") // already in leftmost column: stays
 	at("%1")
-	m = press(m, "l") // jumps straight across to EXECUTING, not down to %2
+	m = press(m, "l") // jumps straight across to WORKING, not down to %2
 	at("%4")
-	m = press(m, "l") // EXECUTING -> REVIEWING (pos 0)
+	m = press(m, "l") // WORKING -> READY (pos 0)
 	at("%5")
 	m = press(m, "l") // already in rightmost column: stays, doesn't go down to %6
 	at("%5")
-	m = press(m, "j", "h") // %6 (pos 1) -> EXECUTING (clamps to %4)
+	m = press(m, "j", "h") // %6 (pos 1) -> WORKING (clamps to %4)
 	at("%4")
-	m = press(m, "h") // EXECUTING (pos 0) -> PLANNING (%1)
+	m = press(m, "h") // WORKING (pos 0) -> ORCHESTRATOR (%1)
 	at("%1")
-	m = press(m, "j", "l") // %2 (pos 1) -> EXECUTING (%4)
+	m = press(m, "j", "l") // %2 (pos 1) -> WORKING (%4)
 	at("%4")
 
 	// Skipping an empty middle column keeps the vertical offset within stacked cells.
 	m.projects[0].Agents = append(m.projects[0].Agents[:3], m.projects[0].Agents[4:]...) // drop %4
-	m.col = 1                                                                            // %2 (PLAN, pos 1)
+	m.col = 1                                                                            // %2 (ORCH, pos 1)
 	m = press(m, "l")
-	at("%6") // REV, pos 1
+	at("%6") // READY, pos 1
 	m = press(m, "h")
-	at("%2") // PLAN, pos 1
+	at("%2") // ORCH, pos 1
 }
 
 func TestGridAddress(t *testing.T) {
 	m := New(Config{DataDir: t.TempDir()})
 	m.projects = []agent.Project{
-		{Agents: []agent.Agent{{PaneID: "%1", PlanMode: true}, {PaneID: "%2"}, {PaneID: "%3"}}}, // 00 | 010 011
-		{Agents: []agent.Agent{{PaneID: "%4"}}},                                                 // 11
+		{Agents: []agent.Agent{{PaneID: "%1"}, {PaneID: "%2"}, {PaneID: "%3"}}}, // 00 | 020 021
+		{Agents: []agent.Agent{{PaneID: "%4"}}},                                 // 12
 	}
+	m.stages["%1"] = agent.Orchestrator
 	m.free = []string{"x"} // FREE doesn't shift the row digit
 
-	if c := m.cell(0, 1); len(c) != 2 || c[1].PaneID != "%3" {
-		t.Fatalf("cell 01 = %+v", c)
+	if c := m.cell(0, 2); len(c) != 2 || c[1].PaneID != "%3" {
+		t.Fatalf("cell 02 = %+v", c)
 	}
-	if c := m.cell(1, 1); len(c) != 1 || c[0].PaneID != "%4" {
-		t.Fatalf("cell 11 = %+v", c)
+	if c := m.cell(1, 2); len(c) != 1 || c[0].PaneID != "%4" {
+		t.Fatalf("cell 12 = %+v", c)
 	}
 
 	type step struct {
@@ -192,9 +245,9 @@ func TestGridAddress(t *testing.T) {
 		}
 	}
 	run("single-task cell", step{"0", false, "0"}, step{"0", true, ""})
-	run("stacked cell waits", step{"0", false, "0"}, step{"1", false, "01"}, step{"1", true, ""})
-	run("empty cell drops", step{"0", false, "0"}, step{"2", false, ""})
-	run("task out of range drops", step{"0", false, "0"}, step{"1", false, "01"}, step{"5", false, ""})
+	run("stacked cell waits", step{"0", false, "0"}, step{"2", false, "02"}, step{"1", true, ""})
+	run("empty cell drops", step{"0", false, "0"}, step{"1", false, ""})
+	run("task out of range drops", step{"0", false, "0"}, step{"2", false, "02"}, step{"5", false, ""})
 	run("row out of range drops", step{"5", false, "5"}, step{"0", false, ""})
 	run("free session", step{"9", false, "9"}, step{"0", true, ""})
 	run("free out of range drops", step{"9", false, "9"}, step{"1", false, ""})
@@ -229,17 +282,21 @@ func TestRenderAgentBadges(t *testing.T) {
 
 func TestCountsLineAndDoneEscalation(t *testing.T) {
 	m := New(Config{DataDir: t.TempDir()})
+	m.stages["%4"] = agent.Orchestrator
 	m.projects = []agent.Project{{
 		Session: "p1",
 		Agents: []agent.Agent{
-			{PaneID: "%1", State: state.Done, StateSince: time.Now().Add(-2 * time.Minute)},
+			{PaneID: "%1", State: state.Done, Report: &agent.Report{Status: agent.StatusDone}},
 			{PaneID: "%2", State: state.Waiting, StateSince: time.Now().Add(-1 * time.Minute)},
-			{PaneID: "%3", State: state.Idle},
+			{PaneID: "%3", State: state.Thinking},
+			{PaneID: "%4", State: state.Waiting}, // orchestrator: not counted as needing you
 		},
 	}}
 	got := m.countsLine()
-	if !strings.Contains(got, "1 done") || !strings.Contains(got, "1 waiting") {
-		t.Errorf("countsLine missing done/waiting counts: %q", got)
+	for _, want := range []string{"4 agents", "1 working", "1 need you", "1 ready"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("countsLine missing %q: %q", want, got)
+		}
 	}
 	if c := stateColor(state.Done, time.Now().Add(-1*time.Minute)); c != "201" {
 		t.Errorf("fresh Done color = %q, want 201", c)
@@ -253,4 +310,65 @@ func TestCountsLineAndDoneEscalation(t *testing.T) {
 	if c := stateColor(state.Done, time.Now().Add(-40*time.Minute)); c != "196" {
 		t.Errorf("40m Done color = %q, want 196", c)
 	}
+}
+
+func TestLoadingStateBeforeFirstScan(t *testing.T) {
+	m := New(Config{DataDir: t.TempDir()})
+	if v := m.View(); !strings.Contains(v, "Loading agents") || strings.Contains(v, "No agents found") {
+		t.Errorf("before first scan expected loading message, got:\n%s", v)
+	}
+	next, _ := m.Update(refreshedMsg{projects: []agent.Project{}, free: nil})
+	m = next.(Model)
+	if v := m.View(); !strings.Contains(v, "No agents found") || strings.Contains(v, "Loading agents") {
+		t.Errorf("after empty scan expected empty message, got:\n%s", v)
+	}
+}
+
+func TestVerticalStickyColumn(t *testing.T) {
+	m := New(Config{DataDir: t.TempDir()})
+	// Mirrors the board layout: FREE, STANDING (3 items), p0 (EXEC only),
+	// p1 (PLAN only), p2 (PLAN + EXEC).
+	m.free = []string{"free0"}
+	m.projects = []agent.Project{
+		{Session: "standing-src", Agents: []agent.Agent{{PaneID: "%s0"}, {PaneID: "%s1"}, {PaneID: "%s2"}}},
+		{Session: "p0", Agents: []agent.Agent{{PaneID: "%1"}}},                                        // EXEC
+		{Session: "p1", Agents: []agent.Agent{{PaneID: "%2", State: state.Thinking}}},                 // PLAN
+		{Session: "p2", Agents: []agent.Agent{{PaneID: "%3", State: state.Thinking}, {PaneID: "%4"}}}, // PLAN | EXEC
+	}
+	m.stages["%s0"] = agent.Standing
+	m.stages["%s1"] = agent.Standing
+	m.stages["%s2"] = agent.Standing
+
+	at := func(want string) {
+		t.Helper()
+		if a := m.selectedAgent(); a == nil || a.PaneID != want {
+			t.Fatalf("at %+v (row=%d col=%d), want %s", a, m.row, m.col, want)
+		}
+	}
+
+	// Start on STANDING item 0 (%s0): j -> p0 -> j -> p1 -> k -> p0 -> k -> back to %s0 (not %s2!)
+	m.row, m.col = 1, 0 // rows: FREE(0), STANDING(1), p0(2), p1(3), p2(4)
+	at("%s0")
+	m = press(m, "j", "j", "k", "k")
+	at("%s0")
+
+	// Start on STANDING item 1 (%s1): j -> j -> k -> k returns to %s1
+	m = press(m, "l")
+	at("%s1")
+	m = press(m, "j", "j", "k", "k")
+	at("%s1")
+
+	// Sticky stage column: from p0 (EXEC) -> j across p1 (PLAN only) -> j lands on p2 EXEC (%4)
+	m = press(m, "j") // p0 (%1, EXEC)
+	at("%1")
+	m = press(m, "j") // p1 (%2, PLAN)
+	at("%2")
+	m = press(m, "j") // p2: restores EXEC (%4) instead of drifting to PLAN (%3)
+	at("%4")
+
+	// Moving horizontally to PLAN (%3) resets sticky column; k -> p1 (%2) -> j returns to %3
+	m = press(m, "h")
+	at("%3")
+	m = press(m, "k", "j")
+	at("%3")
 }

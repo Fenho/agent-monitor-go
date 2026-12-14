@@ -138,16 +138,7 @@ func TestParseAgySummaries(t *testing.T) {
 	}
 }
 
-func TestPlanModeAndTitle(t *testing.T) {
-	if !isPlanMode("foo\n-- INSERT --    plan · Gemini 4 Neon · high\n", agent.KindAntigravity) {
-		t.Error("expected Antigravity plan mode")
-	}
-	if isPlanMode("we should plan · something\nline1\nline2\nline3\nauto · Gemini 4 Neon\n", agent.KindAntigravity) {
-		t.Error("unexpected Antigravity plan mode from scrollback")
-	}
-	if !isPlanMode("footer: Plan Mode active", agent.KindGemini) {
-		t.Error("expected Gemini plan mode")
-	}
+func TestAgentTitle(t *testing.T) {
 	if got := agentTitle(agent.KindAntigravity, "agy", "whatever", "My Conv"); got != "My Conv" {
 		t.Errorf("title = %q, want My Conv", got)
 	}
@@ -257,5 +248,82 @@ func TestHandleHookClaudeAndAntigravity(t *testing.T) {
 	_, _ = handleHookWith(dir, "", strings.NewReader(`{"hookEventName":"Stop","conversationId":"agy-uuid","terminationReason":"USER_CANCELED"}`), "", hidden, now)
 	if st, _ := state.Read(dir, "agy-uuid"); st != state.Idle {
 		t.Fatalf("agy Stop USER_CANCELED = %v, want Idle", st)
+	}
+}
+
+func TestWorkerCommandAndProtocol(t *testing.T) {
+	for _, c := range []struct {
+		w    Worker
+		want string // empty: must fail
+	}{
+		{Worker{CLI: "claude"}, `claude --permission-mode auto -n 'fix-it' "$(cat '/p.md')"`},
+		{Worker{CLI: "claude", Model: "haiku"}, `claude --permission-mode auto -n 'fix-it' --model haiku "$(cat '/p.md')"`},
+		{Worker{CLI: "claude", MCP: []string{"vikunja", "db_2"}}, `claude --permission-mode auto -n 'fix-it' --settings '{"enabledMcpjsonServers":["vikunja","db_2"]}' "$(cat '/p.md')"`},
+		{Worker{CLI: "claude", Model: "opus", MCP: []string{"v"}}, `claude --permission-mode auto -n 'fix-it' --model opus --settings '{"enabledMcpjsonServers":["v"]}' "$(cat '/p.md')"`},
+		{Worker{CLI: "agy"}, `agy --mode auto -i "$(cat '/p.md')"`},
+		{Worker{CLI: "agy", Model: "gemini-4-neon-low"}, `agy --mode auto --model gemini-4-neon-low -i "$(cat '/p.md')"`},
+		{Worker{CLI: "agy", Model: "m", TrustDir: "/w/a b"}, `agy --mode auto --model m --settings '{"trustedWorkspaces":["/w/a b"]}' -i "$(cat '/p.md')"`},
+		{Worker{CLI: "agy", MCP: []string{"v"}}, ""},
+		{Worker{CLI: "codex"}, ""},
+		{Worker{CLI: "claude", MCP: []string{`x"]}' ; rm -rf ~ '`}}, ""},
+		{Worker{CLI: "claude", Model: "a b; rm"}, ""},
+		{Worker{CLI: "agy", Model: "$(x)"}, ""},
+		{Worker{CLI: "agy", Type: "a|b"}, ""},
+	} {
+		got, err := workerCommand("fix-it", "/p.md", c.w)
+		if (err != nil) != (c.want == "") || got != c.want {
+			t.Errorf("workerCommand(%+v) = %q, %v; want %q", c.w, got, err, c.want)
+		}
+	}
+	if _, err := workerCommand("x", "/data/it's/p.md", Worker{CLI: "claude"}); err == nil {
+		t.Error("single quote in the prompt path should be rejected")
+	}
+	p := workerProtocol("/bin/am", "fix-it")
+	for _, want := range []string{
+		"worker for task fix-it, launched by this project's orchestrator into tmux window fix-it.",
+		"`/bin/am report done \"<one line: what is done and where the proof is>\"`",
+		"`/bin/am report blocked \"<what you need>\"` and wait.",
+	} {
+		if !strings.Contains(p, want) {
+			t.Errorf("protocol missing %q:\n%s", want, p)
+		}
+	}
+	if strings.Contains(p, "%") {
+		t.Errorf("unfilled placeholder:\n%s", p)
+	}
+}
+
+func TestDispatchAndReportRejectBadInput(t *testing.T) {
+	for _, c := range [][3]string{{"", "w", "p"}, {"%1", " ", "p"}, {"%1", "w", " \n"}} {
+		if _, err := Dispatch(t.TempDir(), c[0], c[1], "", c[2], Worker{}); err == nil {
+			t.Errorf("Dispatch%q should fail", c)
+		}
+	}
+	for _, c := range [][3]string{{"", "done", "m"}, {"%1", "finished", "m"}, {"%1", "done", " "}} {
+		if _, err := Report(t.TempDir(), c[0], c[1], c[2]); err == nil {
+			t.Errorf("Report%q should fail", c)
+		}
+	}
+}
+
+func TestAgyTrust(t *testing.T) {
+	trusted := []string{"/Users/x/documents/app", "/Users/x/Documents/other"}
+	for _, c := range []struct {
+		name, dir, common string
+		want              bool
+	}{
+		{"worktree of trusted repo", "/Users/x/wt/a", "/Users/x/Documents/other/.git", true},
+		{"untrusted repo", "/Users/x/wt/a", "/Users/x/Documents/nope/.git", false},
+		{"dir already trusted", "/Users/x/Documents/other", "/Users/x/Documents/other/.git", false},
+		{"different case", "/Users/x/wt/a", "/Users/x/Documents/App/.git", true},
+		{"single quote", "/Users/x/wt/it's", "/Users/x/Documents/other/.git", false},
+		{"double quote", "/Users/x/wt/a\"b", "/Users/x/Documents/other/.git", false},
+		{"backslash", "/Users/x/wt/a\\b", "/Users/x/Documents/other/.git", false},
+		{"control char", "/Users/x/wt/a\nb", "/Users/x/Documents/other/.git", false},
+		{"bare repo", "/Users/x/wt/a", "/Users/x/Documents/other.git", false},
+	} {
+		if got := agyTrust(c.dir, c.common, trusted); got != c.want {
+			t.Errorf("%s: agyTrust = %v, want %v", c.name, got, c.want)
+		}
 	}
 }

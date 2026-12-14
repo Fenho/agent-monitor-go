@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -32,7 +33,7 @@ func main() {
 	// headless view of the same discovery the TUI uses (handy for debugging
 	// and scripting, and runs without a TTY).
 	if len(os.Args) > 1 && os.Args[1] == "scan" {
-		quests, _, err := tmux.Scan(cfg.StateDir)
+		quests, _, err := tmux.Scan(cfg.StateDir, cfg.DataDir)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "agent-monitor:", err)
 			os.Exit(1)
@@ -52,13 +53,25 @@ func main() {
 		if os.Args[1] == "save" {
 			n, err = tmux.Save(data("resume"), data("stage-events"))
 		} else {
-			n, err = tmux.Restore(data("resume"), data("stages"), data("stage-events"))
+			n, err = tmux.Restore(data("resume"), data("stages"), data("stage-events"), data("reports"))
 		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "agent-monitor:", err)
 			os.Exit(1)
 		}
 		fmt.Printf("agent-monitor %s: %d agents\n", os.Args[1], n)
+		return
+	}
+
+	// `dispatch` (orchestrator) and `report` (worker) are the CLI half of the
+	// orchestrator workflow; see internal/tmux/dispatch.go.
+	if len(os.Args) > 1 && (os.Args[1] == "dispatch" || os.Args[1] == "report") {
+		out, err := runWorkflow(cfg.DataDir, os.Args[1], os.Args[2:])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "agent-monitor:", err)
+			os.Exit(1)
+		}
+		fmt.Println(out)
 		return
 	}
 
@@ -95,6 +108,53 @@ func main() {
 		fmt.Fprintln(os.Stderr, "agent-monitor:", err)
 		os.Exit(1)
 	}
+}
+
+// runWorkflow runs `dispatch <name> [--dir <path>] [--cli claude|agy] [--model <m>] [--type <t>] [--mcp <server>]...` (prompt on stdin) or
+// `report <done|blocked> <message...>` as the tmux pane in $TMUX_PANE.
+func runWorkflow(dataDir, cmd string, args []string) (string, error) {
+	pane := os.Getenv("TMUX_PANE")
+	if cmd == "report" {
+		if len(args) < 2 {
+			return "", fmt.Errorf("usage: agent-monitor report <done|blocked> <message>")
+		}
+		return tmux.Report(dataDir, pane, args[0], strings.Join(args[1:], " "))
+	}
+	var name, dir string
+	var w tmux.Worker
+	for i := 0; i < len(args); i++ {
+		switch {
+		case args[i] == "--dir" && i+1 < len(args):
+			i++
+			dir = args[i]
+		case args[i] == "--mcp" && i+1 < len(args):
+			i++
+			w.MCP = append(w.MCP, args[i])
+		case args[i] == "--cli" && i+1 < len(args):
+			i++
+			w.CLI = args[i]
+		case args[i] == "--model" && i+1 < len(args):
+			i++
+			w.Model = args[i]
+		case args[i] == "--type" && i+1 < len(args):
+			i++
+			w.Type = args[i]
+		case name == "":
+			name = args[i]
+		default:
+			return "", fmt.Errorf("usage: agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy] [--model <model>] [--type <task type>] [--mcp <server>]... < prompt")
+		}
+	}
+	prompt, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		return "", err
+	}
+	if dir != "" {
+		if dir, err = filepath.Abs(dir); err != nil {
+			return "", err
+		}
+	}
+	return tmux.Dispatch(dataDir, pane, name, dir, string(prompt), w)
 }
 
 func envStr(key, def string) string {

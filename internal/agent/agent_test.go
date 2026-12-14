@@ -6,100 +6,173 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Fenho/agent-monitor-go/internal/state"
 )
 
-func TestStageStepClamps(t *testing.T) {
-	if got := Executing.Step(1); got != Reviewing {
-		t.Errorf("Executing+1 = %v", got)
-	}
-	if got := Reviewing.Step(1); got != Reviewing {
-		t.Errorf("Reviewing+1 = %v", got)
-	}
-	if got := Executing.Step(-1); got != Planning {
-		t.Errorf("Executing-1 = %v", got)
-	}
-	if got := Planning.Step(-1); got != Planning {
-		t.Errorf("Planning-1 = %v", got)
+func TestWorkerColumn(t *testing.T) {
+	done, blocked := &Report{Status: StatusDone}, &Report{Status: StatusBlocked}
+	for _, c := range []struct {
+		s    state.State
+		r    *Report
+		want int
+	}{
+		{state.Thinking, nil, ColWorking},
+		{state.Thinking, done, ColWorking}, // running overrides a report
+		{state.Waiting, done, ColNeedsYou},
+		{state.Idle, done, ColReady},
+		{state.Done, done, ColReady},
+		{state.Idle, blocked, ColNeedsYou},
+		{state.Idle, nil, ColNeedsYou},
+		{state.Idle, &Report{}, ColNeedsYou}, // dispatched, nothing reported yet
+		{state.Done, nil, ColNeedsYou},
+		{state.Unknown, nil, ColNeedsYou},
+	} {
+		if got := WorkerColumn(c.s, c.r); got != c.want {
+			t.Errorf("WorkerColumn(%v, %v) = %d, want %d", c.s, c.r, got, c.want)
+		}
 	}
 }
 
 func TestStagesRoundTripAndPrune(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sub", "stages")
-	live := []Project{{Agents: []Agent{{PaneID: "%1"}, {PaneID: "%2"}}}}
-	in := map[string]Stage{"%1": Reviewing, "%2": Standing, "%9": Reviewing}
+	live := []Project{{Agents: []Agent{{PaneID: "%1"}, {PaneID: "%2"}, {PaneID: "%3"}}}}
+	in := map[string]Role{"%1": Orchestrator, "%2": Standing, "%3": Worker, "%9": Orchestrator}
 	if err := SaveStages(path, in, live); err != nil {
 		t.Fatal(err)
 	}
 	got := LoadStages(path)
-	if len(got) != 2 || got["%1"] != Reviewing || got["%2"] != Standing {
-		t.Fatalf("got %v", got) // %9 is not live, so it must be pruned
+	if len(got) != 2 || got["%1"] != Orchestrator || got["%2"] != Standing {
+		t.Fatalf("got %v", got) // %9 is not live, %3 is a worker
+	}
+	// old stage names are ignored
+	_ = os.WriteFile(path, []byte("%1=PLANNING\n%2=REVIEWING\n%3=STANDING\n"), 0o644)
+	if got := LoadStages(path); len(got) != 1 || got["%3"] != Standing {
+		t.Fatalf("old stages: %v", got)
 	}
 }
 
-func TestStageTimesAndHistory(t *testing.T) {
+func TestMarkOrchestratorIsUniquePerSession(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stages")
+	_ = WriteStages(path, map[string]Role{"%1": Orchestrator, "%7": Orchestrator, "%8": Standing})
+	if err := MarkOrchestrator(path, "%2", []string{"%1", "%2", "%3"}); err != nil {
+		t.Fatal(err)
+	}
+	got := LoadStages(path)
+	if got["%1"] != Worker || got["%2"] != Orchestrator || got["%7"] != Orchestrator || got["%8"] != Standing {
+		t.Fatalf("got %v", got) // %7 is in another session
+	}
+	if o := OrchestratorOf(got, []string{"%1", "%2", "%3"}); o != "%2" {
+		t.Fatalf("orchestrator = %q", o)
+	}
+	if o := OrchestratorOf(got, []string{"%1", "%3"}); o != "" {
+		t.Fatalf("orchestrator = %q, want none", o)
+	}
+}
+
+func TestReportRoundTrip(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "reports")
+	r := Report{Status: StatusDone, TS: time.Unix(1_000_000, 0), Session: "p", Window: "fix", Msg: "line one\nline=two  ",
+		Task: "fix", CLI: "agy", Model: "m", Type: "t", Dispatched: 5, Rounds: 3}
+	if err := WriteReport(dir, "12", r); err != nil {
+		t.Fatal(err)
+	}
+	r.Msg = "line one line=two"
+	if got := ReadReport(dir, "12"); got == nil || *got != r {
+		t.Fatalf("got %+v, want %+v", got, r)
+	}
+	if ReadReport(dir, "99") != nil {
+		t.Fatal("missing report should be nil")
+	}
+	_ = WriteReport(dir, "13", r)
+	PruneReports(dir, []Project{{Agents: []Agent{{PaneID: "%12"}}}})
+	if ReadReport(dir, "12") == nil || ReadReport(dir, "13") != nil {
+		t.Fatal("prune should keep only live panes")
+	}
+	if err := RemoveReport(dir, "12"); err != nil || RemoveReport(dir, "12") != nil || ReadReport(dir, "12") != nil {
+		t.Fatal("remove")
+	}
+}
+
+func TestScorecard(t *testing.T) {
 	dir := t.TempDir()
-	journal := filepath.Join(dir, "stage-events")
+	hist := filepath.Join(dir, "scorecard.md")
 	t0 := time.Unix(1_000_000, 0)
 	at := func(min int) time.Time { return t0.Add(time.Duration(min) * time.Minute) }
 
-	_ = LogStage(journal, "%1", Planning, at(5))
-	_ = LogStage(journal, "%2", Reviewing, at(6)) // other pane: ignored
-	_ = LogStage(journal, "%1", Executing, at(20))
-	_ = LogStage(journal, "%1", Reviewing, at(80))
-
-	got := StageTimes(journal, "%1", t0, at(95))
-	want := map[Stage]time.Duration{Executing: 65 * time.Minute, Planning: 15 * time.Minute, Reviewing: 15 * time.Minute}
-	for s, d := range want {
-		if got[s] != d {
-			t.Errorf("%v = %v, want %v", s, got[s], d)
-		}
+	a := Agent{Kind: KindAntigravity, Session: "6 privanza", Title: "Fix | tooltip", Branch: "main",
+		Report: &Report{Status: StatusDone, TS: at(80)}}
+	_ = AppendScorecard(hist, a, Accepted, t0, at(95))
+	a.Report = &Report{Status: StatusBlocked, TS: at(80), Task: "t1", CLI: "claude", Model: "haiku", Type: "bugfix", Rounds: 2} // blocked: no ready time
+	_ = AppendScorecard(hist, a, Accepted, t0, at(95))
+	data, _ := os.ReadFile(hist)
+	s := string(data)
+	if strings.Count(s, "| Shipped |") != 1 || !strings.Contains(s, "| 1h20m | 15m | 1h35m |") ||
+		!strings.Contains(s, "| 1h35m | 0m | 1h35m |") || !strings.Contains(s, `| Fix \| tooltip |  | agy | ? | 0 | accepted | main |`) ||
+		!strings.Contains(s, "| t1 | bugfix | claude | haiku | 2 | accepted | main | 1h35m |") {
+		t.Errorf("history:\n%s", s)
 	}
 
+	// an old-layout table is left alone: a new table starts below it
+	old := filepath.Join(dir, "old.md")
+	oldTable := "# Agent history\n\n| Shipped | Session | Task | Branch | Planning | Executing | Reviewing | Total |\n|---|---|---|---|---|---|---|---|\n| x | x | x | x | 1m | 1m | 1m | 3m |\n"
+	_ = os.WriteFile(old, []byte(oldTable), 0o644)
+	_ = AppendScorecard(old, a, Rejected, t0, at(5))
+	_ = AppendScorecard(old, a, Rejected, t0, at(5))
+	data, _ = os.ReadFile(old)
+	s = string(data)
+	if !strings.HasPrefix(s, oldTable+"\n| Shipped | Session | Task | Type | CLI | Model | Rounds | Verdict | Branch | Working | Ready | Total |\n") || strings.Count(s, "| Working |") != 1 {
+		t.Errorf("old history:\n%s", s)
+	}
+}
+
+func TestStartedAndForget(t *testing.T) {
+	journal := filepath.Join(t.TempDir(), "stage-events")
+	t0 := time.Unix(1_000_000, 0)
+	_ = LogStage(journal, "%1", Orchestrator, t0.Add(5*time.Minute))
+	_ = LogStage(journal, "%2", Worker, t0)
+	if got := Started(journal, "%1", t0.Add(time.Hour)); !got.Equal(t0.Add(5 * time.Minute)) {
+		t.Errorf("journal older than process: %v", got)
+	}
+	if got := Started(journal, "%1", t0); !got.Equal(t0) {
+		t.Errorf("process older than journal: %v", got)
+	}
 	if err := ForgetPane(journal, "%1"); err != nil {
 		t.Fatal(err)
 	}
-	if got := StageTimes(journal, "%1", t0, at(10)); got[Executing] != 10*time.Minute || len(got) != 1 {
+	if got := Started(journal, "%1", t0.Add(time.Hour)); !got.Equal(t0.Add(time.Hour)) {
 		t.Errorf("after forget: %v", got)
-	}
-
-	hist := filepath.Join(dir, "history.md")
-	a := Agent{Session: "6 privanza", Title: "Fix | tooltip", Branch: "main"}
-	_ = AppendHistory(hist, a, at(95), want)
-	_ = AppendHistory(hist, a, at(95), want)
-	data, _ := os.ReadFile(hist)
-	s := string(data)
-	if strings.Count(s, "| Shipped |") != 1 || strings.Count(s, "| 15m | 1h05m | 15m | 1h35m |") != 2 || !strings.Contains(s, `Fix \| tooltip`) {
-		t.Errorf("history:\n%s", s)
 	}
 }
 
-func TestRemapKeepsTimeAcrossRestore(t *testing.T) {
+func TestRemapKeepsStartAcrossRestore(t *testing.T) {
 	dir := t.TempDir()
-	stages, journal := filepath.Join(dir, "stages"), filepath.Join(dir, "stage-events")
+	stages, journal, reports := filepath.Join(dir, "stages"), filepath.Join(dir, "stage-events"), filepath.Join(dir, "reports")
 	t0 := time.Unix(1_000_000, 0)
-	at := func(min int) time.Time { return t0.Add(time.Duration(min) * time.Minute) }
 
-	// before the crash: %5 started at t0, went to REVIEWING at 30m; %7 is unrelated
-	_ = LogStage(journal, "%5", Reviewing, at(30))
-	_ = LogStage(journal, "%7", Planning, at(1))
-	_ = SaveStages(stages, map[string]Stage{"%5": Reviewing, "%7": Planning},
-		[]Project{{Agents: []Agent{{PaneID: "%5"}, {PaneID: "%7"}}}})
+	// before the crash: %5 started at t0 and is the orchestrator; %7 is unrelated
+	_ = LogStage(journal, "%5", Orchestrator, t0)
+	_ = LogStage(journal, "%7", Standing, t0.Add(time.Minute))
+	_ = WriteStages(stages, map[string]Role{"%5": Orchestrator, "%7": Standing})
+	_ = WriteReport(reports, "5", Report{Status: StatusDone, Msg: "five"})
+	_ = WriteReport(reports, "7", Report{Status: StatusDone, Msg: "seven"})
+	_ = WriteReport(reports, "2", Report{Status: StatusBlocked, Msg: "was %2, now someone else"})
 
-	// restore: %5 came back as %2 (saved start t0); %7 wasn't saved
-	if err := RemapPanes(stages, journal, map[string]string{"%5": "%2"}); err != nil {
+	// restore: %5 came back as %2; %7 wasn't saved. Re-keying must not collide
+	// with the old report of %2.
+	if err := RemapPanes(stages, journal, reports, map[string]string{"%5": "%2"}); err != nil {
 		t.Fatal(err)
 	}
-	_ = LogStage(journal, "%2", Executing, t0) // restore records the original start
-
-	if got := LoadStages(stages); len(got) != 1 || got["%2"] != Reviewing {
+	if got := LoadStages(stages); len(got) != 1 || got["%2"] != Orchestrator {
 		t.Fatalf("stages = %v", got)
 	}
-	// the resumed process started at 60m; time still counts from t0
-	got := StageTimes(journal, "%2", at(60), at(90))
-	if got[Executing] != 30*time.Minute || got[Reviewing] != 60*time.Minute {
-		t.Fatalf("times = %v", got)
+	if got := Started(journal, "%2", t0.Add(time.Hour)); !got.Equal(t0) {
+		t.Fatalf("start = %v", got)
 	}
 	if es := events(journal, "%7"); len(es) != 0 {
 		t.Fatalf("unsaved pane kept: %v", es)
+	}
+	if r := ReadReport(reports, "2"); r == nil || r.Msg != "five" || ReadReport(reports, "5") != nil || ReadReport(reports, "7") != nil {
+		t.Fatalf("reports not re-keyed: %+v", r)
 	}
 }

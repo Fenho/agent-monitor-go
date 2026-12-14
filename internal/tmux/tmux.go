@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -236,16 +237,22 @@ func branchOf(path string, cache map[string]string) string {
 
 // Scan enumerates supported AI agents (Claude Code, Antigravity, Gemini CLI),
 // reads their state, and groups them into projects (one per tmux session).
-// stateDir is where hooks write per-pane state. free lists the sessions with no
-// agent running, sorted.
-func Scan(stateDir string) (projects []agent.Project, free []string, err error) {
-	panes, err := listPanes()
+// stateDir is where hooks write per-pane state; dataDir (may be empty) is where
+// workers' reports live. free lists the sessions with no agent running, sorted.
+func Scan(stateDir, dataDir string) (projects []agent.Project, free []string, err error) {
+	var (
+		panes []pane
+		procs procTree
+		wg0   sync.WaitGroup
+	)
+	wg0.Add(2)
+	go func() { defer wg0.Done(); panes, err = listPanes() }()
+	go func() { defer wg0.Done(); procs = snapshotProcs() }()
+	wg0.Wait()
 	if err != nil {
 		return nil, nil, err
 	}
 	perWindow := map[string]int{} // agents per session:window, to disambiguate labels
-	procs := snapshotProcs()
-	branchCache := map[string]string{}
 
 	type foundPane struct {
 		p    pane
@@ -271,17 +278,54 @@ func Scan(stateDir string) (projects []agent.Project, free []string, err error) 
 		}
 	}
 
-	var agyIDs map[string]string
-	var agyMeta map[string]agySummary
+	// Fetch pane tails, unique git branches, and Antigravity metadata concurrently.
+	tails := make([]string, len(found))
+	var uniquePaths []string
+	pathSeen := map[string]bool{}
+	for _, fp := range found {
+		if fp.p.path != "" && !pathSeen[fp.p.path] {
+			pathSeen[fp.p.path] = true
+			uniquePaths = append(uniquePaths, fp.p.path)
+		}
+	}
+	branchResults := make([]string, len(uniquePaths))
+
+	var (
+		agyIDs  map[string]string
+		agyMeta map[string]agySummary
+		wg      sync.WaitGroup
+	)
 	if len(agyPIDs) > 0 {
-		agyIDs = agyConversationIDs(agyPIDs)
-		agyMeta = agySummaries(antigravityDir())
+		wg.Add(2)
+		go func() { defer wg.Done(); agyIDs = agyConversationIDs(agyPIDs) }()
+		go func() { defer wg.Done(); agyMeta = agySummaries(antigravityDir()) }()
+	}
+	for i, fp := range found {
+		wg.Add(1)
+		go func(i int, id string) {
+			defer wg.Done()
+			out, _ := exec.Command("tmux", "capture-pane", "-p", "-t", id, "-S", "-20").Output()
+			tails[i] = string(out)
+		}(i, fp.p.id)
+	}
+	for i, path := range uniquePaths {
+		wg.Add(1)
+		go func(i int, path string) {
+			defer wg.Done()
+			branchResults[i] = branchOf(path, map[string]string{})
+		}(i, path)
+	}
+	wg.Wait()
+
+	branchCache := make(map[string]string, len(uniquePaths))
+	for i, path := range uniquePaths {
+		branchCache[path] = branchResults[i]
 	}
 
 	bySession := map[string]*agent.Project{}
 	var order []string
 
-	for _, fp := range found {
+	for i, fp := range found {
 		p := fp.p
 		perWindow[p.session+":"+p.windowIndex]++
 
@@ -294,8 +338,7 @@ func Scan(stateDir string) (projects []agent.Project, free []string, err error) 
 
 		paneKey := strings.TrimPrefix(p.id, "%")
 		st, ts := state.ReadNewest(stateDir, paneKey, sessionID)
-		tail, _ := exec.Command("tmux", "capture-pane", "-p", "-t", p.id, "-S", "-20").Output()
-		tailStr := string(tail)
+		tailStr := tails[i]
 		paneSt := state.FromPane(tailStr)
 		switch {
 		case st == state.Done:
@@ -334,9 +377,11 @@ func Scan(stateDir string) (projects []agent.Project, free []string, err error) 
 			PID:         p.pid,
 			State:       st,
 			StateSince:  ts,
-			PlanMode:    isPlanMode(tailStr, fp.kind),
 			Title:       agentTitle(fp.kind, p.title, p.windowName, summary.title),
 			AgentPID:    fp.pid,
+		}
+		if dataDir != "" {
+			a.Report = agent.ReadReport(agent.ReportsDir(dataDir), paneKey)
 		}
 		q, ok := bySession[p.session]
 		if !ok {
@@ -362,22 +407,6 @@ func Scan(stateDir string) (projects []agent.Project, free []string, err error) 
 	free = slices.DeleteFunc(free, func(s string) bool { _, ok := bySession[s]; return ok })
 	sort.Strings(free)
 	return projects, free, nil
-}
-
-func isPlanMode(tail string, kind agent.Kind) bool {
-	switch kind {
-	case agent.KindAntigravity:
-		return strings.Contains(bottomLines(tail, 3), "plan · ")
-	case agent.KindGemini:
-		return strings.Contains(strings.ToLower(bottomLines(tail, 5)), "plan mode")
-	default:
-		return strings.Contains(tail, "plan mode on") // Claude Code's footer
-	}
-}
-
-func bottomLines(s string, n int) string {
-	lines := strings.Split(strings.TrimRight(s, "\n "), "\n")
-	return strings.Join(lines[max(0, len(lines)-n):], "\n")
 }
 
 func agentTitle(kind agent.Kind, paneTitle, windowName, dbTitle string) string {

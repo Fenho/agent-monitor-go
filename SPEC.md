@@ -16,8 +16,10 @@ and the file formats this tool itself defines and owns.
 
 A Kanban-style terminal UI for monitoring and managing AI coding agents
 (Claude Code, Antigravity CLI `agy`, and Gemini CLI `gemini`) running across
-tmux sessions. One tmux session = one *project* (a board row); each agent is a
-card that moves through stage columns as its feature progresses (§4).
+tmux sessions. One tmux session = one *project* (a board row) with one
+**orchestrator** agent the user talks to; it launches task-specific **worker**
+agents in new windows of the same session, and they report back (§4b). Each
+agent is a card; a worker's column is derived from its state and report (§4).
 Antigravity and Gemini cards display a subtle blue dot (`•`).
 
 Runs as a tmux popup. macOS first (uses `afplay` for sound). Shells out to
@@ -70,35 +72,52 @@ This project defines the format; it is plain `key=value` lines, e.g.
 `state=thinking` / `ts=<unix>`. The hook and the dashboard are the only
 readers/writers.
 
-## 4. Board: projects × stages
+## 4. Board: projects × columns
 
-One tmux session = one *project* (a board row); each agent in it works on one
-feature or fix (a card). Columns are stages: PLANNING → EXECUTING → REVIEWING.
+One tmux session = one *project* (a board row). Columns, left to right:
+ORCHESTRATOR | WORKING | NEEDS YOU | READY. Nothing is moved by hand.
 
-- New agents start in EXECUTING. `f` advances a card one stage, `b` moves it
-  back; both clamp at the ends. Moves persist in `$DATA_DIR/stages`
-  (`<pane id>=<STAGE>` lines, only non-EXECUTING agents, dead panes pruned).
-- `f` on a REVIEWING card *ships* it after a `y` confirmation: a row is
-  appended to `$DATA_DIR/history.md` (date, session, Claude's conversation
-  title, branch, time in each stage, total), then the pane is killed. The
-  history row is written first; if that fails the pane is left alone.
-- Stage time comes from `$DATA_DIR/stage-events`, a journal of
-  `<unix> <pane id> <STAGE>` lines written on every move. The clock starts at
-  the Claude process's start time, in EXECUTING. Plan-mode time is not
-  journaled (it's only seen while the dashboard is open) and counts toward the
-  saved stage.
-- An agent in plan mode (Claude's `plan mode on`, Antigravity's `plan · `
-  status bar, or Gemini's `plan mode` footer) is shown in PLANNING regardless
-  of its saved stage, and returns to it on leaving.
+- Roles persist in `$DATA_DIR/stages` (`<pane id>=<ROLE>` lines, `ORCHESTRATOR`
+  or `STANDING` only; absent = worker; dead panes pruned; old `PLANNING` /
+  `REVIEWING` lines are ignored). `o` toggles ORCHESTRATOR on the selected
+  agent; a project has at most one, so setting one clears the previous. The
+  dashboard reloads the file on every refresh, since the CLI (§4b) writes it
+  too.
+- The orchestrator is the ORCHESTRATOR column. A worker (any other
+  non-standing agent) is placed by, in order: state THINKING → WORKING; state
+  WAITING → NEEDS YOU; latest report `done` → READY; latest report `blocked`
+  → NEEDS YOU; anything else (idle, unseen DONE, unknown, no report) → NEEDS
+  YOU, since a worker that stopped without reporting is waiting on a human. A
+  running agent overrides any report. A resumed worker that stops without
+  reporting again still shows its old `done`.
+- A worker card has a second, dim line with its report message (only when
+  there is one: a freshly dispatched worker has a record but no report).
+- `f` on a worker asks `Ship <task>? y accepted · r rejected · any other key
+  cancels` and *ships* it: a row with that verdict is appended to
+  `$DATA_DIR/scorecard.md` (see below), the pane is killed and its record
+  deleted. The row is written first; if that fails the pane is left alone.
+  `f` does nothing on orchestrators and standing agents.
+- Scorecard rows are `| Shipped | Session | Task | Type | CLI | Model | Rounds
+  | Verdict | Branch | Working | Ready | Total |`, so the orchestrator can
+  route task types to the CLI/model that does them best. Task, CLI, Model,
+  Type and Rounds come from the worker's record (§4b); without one, Task is the
+  agent title, CLI comes from its kind (`claude`, `agy`, `gemini`), Model is
+  `?`, Type empty, Rounds 0. (`history.md` is an archive, no longer written.) Total is ship time minus the task's start; Ready is ship time minus
+  the report time when the report is `done`, else 0; Working is the rest. The
+  start is the Claude process's start, or the oldest line of
+  `$DATA_DIR/stage-events` for the pane if older (that journal, `<unix> <pane
+  id> <ROLE>` per role change, backdates agents resumed after a crash). If
+  `scorecard.md` has a table with a different header, a new table is started
+  below it.
 - `s` toggles STANDING: an always-on agent (e.g. a trainer) that never
   advances. Standing agents leave their project row and are listed, from every
-  session, in a STANDING row under FREE. `f`/`b` are no-ops on them.
+  session, in a STANDING row under FREE.
 - A FREE row on top lists sessions with no agent; `Enter` there jumps to the
   session's first window, top-left pane.
 - Rows are FREE, STANDING (each only when non-empty), then every project with a
   non-standing agent. `j/k` move between rows, `h/l` within one.
-- Typing a card's address jumps to it: `<row><stage>` (row 0-7 among project
-  rows, stage 0-2), plus a third digit for the task when the cell holds several.
+- Typing a card's address jumps to it: `<row><col>` (row 0-7 among project
+  rows, column 0-3), plus a third digit for the task when the cell holds several.
   `8<i>` is the i-th STANDING agent, `9<i>` the i-th FREE session. `Esc`
   cancels a half-typed address.
 
@@ -117,9 +136,44 @@ conversations in them.
 - **restore** finds each saved position among the restored panes and, unless an
   agent already runs there, types `cd <cwd> && claude --resume <id>`,
   `agy --resume <id>` (or `agy --continue`), or `gemini --resume [<id>]`. It
-  then re-keys `stages` and `stage-events` to the new pane ids (dropping
-  unsaved ones) and journals each task's original start, so shipped time still
-  counts from before the crash.
+  then re-keys `stages`, `stage-events` and `reports/` to the new pane ids
+  (dropping unsaved ones) and journals each task's original start, so shipped
+  time still counts from before the crash.
+
+## 4b. Orchestrator workflow (dispatch / report)
+
+- `agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy] [--model <model>] [--type <task type>] [--mcp <server>]...`, prompt on stdin, is run by
+  the orchestrator from its Bash tool (so `$TMUX_PANE` is its pane). It marks
+  the caller as its session's orchestrator, fails if the session already has a
+  window called `<name>`, writes `$DATA_DIR/prompts/<session>-<name>-<unix>.md`
+  (the prompt plus the worker protocol: work in the window, ask the user for
+  their decisions, verify with a fresh subagent, then `report done|blocked`),
+  and opens a new window `<name>` in that session (`--dir`, default the
+  caller's cwd) running `claude --permission-mode auto -n <name> [--model <m>]
+  "<prompt>"` (`--cli claude`, the default) or `agy --mode auto [--model <m>]
+  -i "<prompt>"` (`--cli agy`; `-i` takes the next token, so the prompt stays
+  last, and agy has no `-n`). `--model` and `--type` match
+  `^[A-Za-z0-9._:-]+$`. Each `--mcp` pre-approves one of the project's `.mcp.json` servers through
+  `--settings '{"enabledMcpjsonServers":[...]}'`: a new worktree is a new path,
+  so Claude would stop to ask again, and it ignores approvals written in the
+  project's own settings files; it is an error with `--cli agy`, which uses
+  its own `agy mcp` config. agy trusts exact folders only, so for `--cli agy`
+  in a git worktree whose main checkout is in agy's `trustedWorkspaces`
+  (`~/.gemini/antigravity-cli/settings.json`; case-insensitive), dispatch adds
+  `--settings '{"trustedWorkspaces":["<dir>"]}'` before `-i`: trust for that
+  session only, never saved. Any other case gets no flag.
+- The worker's record is the report file `$DATA_DIR/reports/<pane id without
+  %>`. Dispatch creates it with `task`, `cli`, `model`, `type`, `dispatched`
+  (unix), `session`, `window` and an empty `status`; an empty status counts as
+  no report.
+- `agent-monitor report <done|blocked> <message...>` is run by a worker from
+  its pane. It updates the record (`status`, `ts`, `session`, `window`, `msg`:
+  key=value lines, `msg` on one line), keeps the other keys, adds 1 to
+  `rounds` when the status is `done`, and types
+  `[report] <window> <status>: <msg>` plus Enter into the session's
+  orchestrator pane, if there is one besides the caller.
+- Reports of panes that are no longer live are deleted after a refresh; the
+  scan JSON shows each agent's latest report.
 
 ## 5. Time tracking
 
@@ -158,7 +212,7 @@ an `> assigned: <pane_id>` line. Enter on an IN_PROGRESS task jumps to its agent
 ## 9. Key bindings (dashboard)
 
 Built: `h/l/←/→` within a row · `j/k/↑/↓` between rows · `Enter` jump ·
-`f/b` stage · `s` standing · `n` notes (`NOTES_CMD`) · `r` refresh · `q` quit.
+`o` orchestrator · `s` standing · `f` ship worker (confirms) · `n` notes (`NOTES_CMD`) · `r` refresh · `q` quit.
 
 Not yet built (keys to be reassigned where they clash): `x` block · `L` link ·
 send · `H` history · `t` tracker.
@@ -169,8 +223,8 @@ send · `H` history · `t` tracker.
 |--------------------|--------------------------------------|-------------------------------|
 | `REFRESH_INTERVAL` | `5`                                  | seconds between auto-refresh  |
 | `STATE_DIR`        | `/tmp/claude-agent-states`           | per-session hook state files  |
-| `DATA_DIR`         | `$HOME/.local/share/agent-monitor`   | stages, tracker, notes, logs  |
-| `MIN_COL_W`        | `22`                                 | min stage column width        |
+| `DATA_DIR`         | `$HOME/.local/share/agent-monitor`   | stages, reports, prompts, tracker, notes, logs |
+| `MIN_COL_W`        | `22`                                 | min column width              |
 | `NOTES_CMD`        | (unset)                              | run by `n` via `$SHELL -ic`, so shell aliases work; the dashboard resumes when it exits |
 
 ## 11. Build phases

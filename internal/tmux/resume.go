@@ -46,7 +46,7 @@ func claudeDir() string {
 // Save records every running agent's conversation in the resume file. It
 // returns how many were saved.
 func Save(resumePath, journalPath string) (int, error) {
-	projects, _, err := Scan("")
+	projects, _, err := Scan("", "")
 	if err != nil {
 		return 0, err
 	}
@@ -126,9 +126,9 @@ func loadResume(path string) ([]resumeEntry, error) {
 }
 
 // Restore resumes each saved conversation in its restored pane, unless that
-// pane already runs Claude, and moves stages and stage times to the new pane
+// pane already runs Claude, and moves roles, the journal and reports to the new pane
 // ids. It returns how many conversations it resumed.
-func Restore(resumePath, stagesPath, journalPath string) (int, error) {
+func Restore(resumePath, stagesPath, journalPath, reportsDir string) (int, error) {
 	entries, err := loadResume(resumePath)
 	if err != nil {
 		return 0, err
@@ -160,13 +160,13 @@ func Restore(resumePath, stagesPath, journalPath string) (int, error) {
 		}
 		resumed++
 	}
-	if err := agent.RemapPanes(stagesPath, journalPath, ids); err != nil {
+	if err := agent.RemapPanes(stagesPath, journalPath, reportsDir, ids); err != nil {
 		return resumed, err
 	}
 	for _, e := range entries {
 		if nu, ok := ids[e.paneID]; ok && e.start > 0 {
-			// keep the task's original start (StageTimes uses the oldest entry)
-			if err := agent.LogStage(journalPath, nu, agent.Executing, time.Unix(e.start, 0)); err != nil {
+			// keep the task's original start (Started uses the oldest entry)
+			if err := agent.LogStage(journalPath, nu, agent.Worker, time.Unix(e.start, 0)); err != nil {
 				return resumed, err
 			}
 		}

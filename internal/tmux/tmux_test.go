@@ -55,6 +55,10 @@ func TestClassifyCmd(t *testing.T) {
 		{"/opt/homebrew/bin/gemini --resume", agent.KindGemini},
 		{"node /opt/homebrew/bin/gemini --yolo", agent.KindGemini},
 		{"node /Users/x/node_modules/@google/gemini-cli/dist/index.js", agent.KindGemini},
+		// Dispatched workers carry their prompt, which names agent-monitor.
+		{"claude --permission-mode auto -n VEN-10 /full-auto VEN-10\\012- Done: run `/x/agent-monitor report done`", agent.KindClaude},
+		{"agy --mode auto -i do it, then run /x/agent-monitor report done", agent.KindAntigravity},
+		{"node /x/agent-monitor.js", ""},
 		// Non-agents and management subcommands
 		{"node server.js", ""},
 		{"pnpm dev", ""},

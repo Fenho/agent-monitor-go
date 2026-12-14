@@ -133,16 +133,23 @@ func classifyCmd(cmd string) agent.Kind {
 	if len(fields) == 0 {
 		return ""
 	}
-	lc := strings.ToLower(cmd)
-	for _, ex := range notAnAgent {
-		if strings.Contains(lc, ex) {
-			return ""
-		}
-	}
-
 	rawExe := strings.ToLower(fields[0])
 	exe := strings.ToLower(filepath.Base(fields[0]))
 	args := fields[1:]
+
+	// Only the program (and a JS runtime's script) can make it a non-agent: a
+	// dispatched worker's prompt is on its command line and names agent-monitor.
+	prog := rawExe
+	if isJSRuntime(exe) {
+		if script, _ := firstNonFlagArg(args); script != "" {
+			prog += " " + strings.ToLower(script)
+		}
+	}
+	for _, ex := range notAnAgent {
+		if strings.Contains(prog, ex) {
+			return ""
+		}
+	}
 
 	// Antigravity CLI (`agy` / `antigravity`).
 	if exe == "agy" || exe == "antigravity" {

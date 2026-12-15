@@ -244,6 +244,20 @@ func FromPane(tail string) State {
 	}
 }
 
+// FromCodexPane recognizes the Codex turn timer and approval dialog.
+func FromCodexPane(tail string) State {
+	lines := strings.Split(strings.TrimRight(tail, "\n "), "\n")
+	bottom := strings.Join(lines[max(0, len(lines)-20):], "\n")
+	if strings.Contains(bottom, "Would you like to run the following command?") ||
+		strings.Contains(bottom, "Would you like to make the following edits?") {
+		return Waiting
+	}
+	if strings.Contains(bottom, "esc to interrupt") {
+		return Thinking
+	}
+	return FromPane(tail)
+}
+
 func hasWaitingPrompt(bottom, modalFooter string) bool {
 	if waitingChoice.MatchString(bottom) || waitingHeader.MatchString(bottom) {
 		return true

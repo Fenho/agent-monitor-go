@@ -6,6 +6,8 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
 
 	"github.com/Fenho/agent-monitor-go/internal/agent"
 	"github.com/Fenho/agent-monitor-go/internal/state"
@@ -277,6 +279,29 @@ func TestRenderAgentBadges(t *testing.T) {
 	}
 	if !strings.Contains(gem, "•") {
 		t.Errorf("gemini card missing dot badge: %q", gem)
+	}
+}
+
+func TestRenderCodexBadgeColor(t *testing.T) {
+	profile := lipgloss.ColorProfile()
+	t.Cleanup(func() { lipgloss.SetColorProfile(profile) })
+	lipgloss.SetColorProfile(termenv.ANSI256)
+
+	m := New(Config{DataDir: t.TempDir()})
+	for _, tc := range []struct {
+		kind     agent.Kind
+		selected bool
+		color    string
+	}{
+		{agent.KindCodex, false, "38;5;177"},
+		{agent.KindCodex, true, "48;5;177"},
+		{agent.KindGemini, false, "38;5;39"},
+		{agent.KindGemini, true, "48;5;39"},
+	} {
+		card := m.renderAgent(agent.Agent{Kind: tc.kind, Label: "work"}, tc.selected, 22)
+		if !strings.Contains(card, tc.color) || !strings.Contains(card, "•") {
+			t.Errorf("%s card (selected=%t) missing colored dot: %q", tc.kind, tc.selected, card)
+		}
 	}
 }
 

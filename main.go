@@ -1,5 +1,5 @@
 // Command agent-monitor is a Kanban-style TUI for monitoring AI coding agents
-// (Claude Code, Antigravity, Gemini CLI) across tmux sessions. See SPEC.md for
+// (Claude Code, Antigravity, Gemini CLI, Codex) across tmux sessions. See SPEC.md for
 // the behavioral specification.
 package main
 
@@ -75,9 +75,9 @@ func main() {
 		return
 	}
 
-	// `hook` handles Claude Code and Antigravity lifecycle hooks on stdin,
-	// writing per-pane/conversation state into STATE_DIR. Always prints `{}`
-	// and exits 0 so hook failures never block an agent turn.
+	// `hook` handles Claude Code, Antigravity, and Codex lifecycle hooks on stdin,
+	// writing per-pane/conversation state into STATE_DIR. It exits 0 so hook
+	// failures never block an agent turn.
 	if len(os.Args) > 1 && os.Args[1] == "hook" {
 		argState := ""
 		if len(os.Args) > 2 {
@@ -88,7 +88,9 @@ func main() {
 			stdin = os.Stdin
 		}
 		resp, _ := tmux.HandleHook(cfg.StateDir, argState, stdin, os.Getenv("TMUX_PANE"))
-		fmt.Println(resp)
+		if resp != "" {
+			fmt.Println(resp)
+		}
 		return
 	}
 
@@ -110,7 +112,7 @@ func main() {
 	}
 }
 
-// runWorkflow runs `dispatch <name> [--dir <path>] [--cli claude|agy] [--model <m>] [--type <t>] [--mcp <server>]...` (prompt on stdin) or
+// runWorkflow runs `dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <m>] [--type <t>] [--mcp <server>]...` (prompt on stdin) or
 // `report <done|blocked> <message...>` as the tmux pane in $TMUX_PANE.
 func runWorkflow(dataDir, cmd string, args []string) (string, error) {
 	pane := os.Getenv("TMUX_PANE")
@@ -142,7 +144,7 @@ func runWorkflow(dataDir, cmd string, args []string) (string, error) {
 		case name == "":
 			name = args[i]
 		default:
-			return "", fmt.Errorf("usage: agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy] [--model <model>] [--type <task type>] [--mcp <server>]... < prompt")
+			return "", fmt.Errorf("usage: agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <model>] [--type <task type>] [--mcp <server>]... < prompt")
 		}
 	}
 	prompt, err := io.ReadAll(os.Stdin)

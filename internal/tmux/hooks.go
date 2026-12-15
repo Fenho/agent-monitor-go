@@ -12,10 +12,10 @@ import (
 	"github.com/Fenho/agent-monitor-go/internal/state"
 )
 
-// hookPayload covers both Claude Code (snake_case) and Antigravity (camelCase)
-// lifecycle hook JSON payloads delivered on stdin.
+// hookPayload covers lifecycle hook JSON delivered on stdin by Claude Code,
+// Codex (snake_case), and Antigravity (camelCase).
 type hookPayload struct {
-	// Claude Code
+	// Claude Code and Codex
 	HookEventNameSnake string `json:"hook_event_name"`
 	SessionID          string `json:"session_id"`
 	NotificationType   string `json:"notification_type"`
@@ -43,7 +43,7 @@ func PaneVisible(paneID string) bool {
 	return len(f) == 2 && f[0] != "" && f[0] != "0" && f[1] == "1"
 }
 
-// HandleHook processes a Claude Code or Antigravity lifecycle hook event,
+// HandleHook processes a Claude Code, Antigravity, or Codex lifecycle event,
 // updates the corresponding state file(s) in stateDir, and returns the JSON
 // response body to print on stdout.
 func HandleHook(stateDir, argState string, stdin io.Reader, paneID string) (string, error) {
@@ -59,9 +59,21 @@ func handleHookWith(stateDir, argState string, stdin io.Reader, paneID string, i
 	}
 
 	resp := "{}"
+	var firstErr error
 	// Antigravity PreToolUse requires an explicit decision field.
 	if p.HookEventNameCamel == "PreToolUse" {
 		resp = `{"decision":"allow"}`
+	}
+
+	if argState == "codex" {
+		if paneID == "" {
+			return "", nil
+		}
+		if p.HookEventNameSnake == "SessionStart" && p.SessionID != "" {
+			firstErr = rememberCodexSession(paneID, p.SessionID)
+		}
+		resp = ""
+		argState = ""
 	}
 
 	st := classifyHookState(argState, p)
@@ -84,13 +96,27 @@ func handleHookWith(stateDir, argState string, stdin io.Reader, paneID string, i
 	}
 
 	at := now()
-	var firstErr error
 	for _, k := range keys {
 		if err := state.Write(stateDir, k, st, at); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
 	return resp, firstErr
+}
+
+// Bind the session to the detected CLI process so restarting Codex in the
+// same pane cannot reuse a previous process's conversation.
+func rememberCodexSession(paneID, sessionID string) error {
+	panePID, err := tmuxOut("display-message", "-p", "-t", paneID, "#{pane_pid}")
+	if err != nil {
+		return err
+	}
+	pid, kind := snapshotProcs().agentPID(panePID)
+	if kind != agent.KindCodex {
+		return nil
+	}
+	_, err = tmuxOut("set-option", "-p", "-t", paneID, "@agent-monitor-codex-session", pid+" "+sessionID)
+	return err
 }
 
 func classifyHookState(argState string, p hookPayload) state.State {
@@ -119,8 +145,10 @@ func classifyHookState(argState string, p hookPayload) state.State {
 	}
 
 	switch event {
+	case "PermissionRequest":
+		return state.Waiting
 	case "PreToolUse":
-		if tool == "askuserquestion" || tool == "ask_question" || tool == "ask_user_question" {
+		if tool == "askuserquestion" || tool == "ask_question" || tool == "ask_user_question" || tool == "request_user_input" {
 			return state.Waiting
 		}
 		return state.Thinking
@@ -132,6 +160,8 @@ func classifyHookState(argState string, p hookPayload) state.State {
 			return state.Unknown
 		}
 		return state.Waiting
+	case "SessionStart", "SessionEnd", "Interrupt":
+		return state.Idle
 	case "Stop":
 		if p.TerminationReason == "USER_CANCELED" {
 			return state.Idle

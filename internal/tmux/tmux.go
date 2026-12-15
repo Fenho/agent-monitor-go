@@ -1,5 +1,5 @@
 // Package tmux is the integration surface with tmux: enumerate panes, decide
-// which ones are AI coding agents (Claude Code, Antigravity, Gemini CLI) by
+// which ones are AI coding agents (Claude Code, Antigravity, Gemini CLI, Codex) by
 // walking each pane's process tree, resolve git branches, and jump to a pane.
 package tmux
 
@@ -21,19 +21,20 @@ import (
 
 // pane is one row of `tmux list-panes -a`.
 type pane struct {
-	id          string
-	pid         string
-	session     string
-	windowIndex string
-	windowName  string
-	paneIndex   string
-	title       string
-	command     string
-	path        string
-	visible     bool // session is attached and window is active
+	id           string
+	pid          string
+	session      string
+	windowIndex  string
+	windowName   string
+	paneIndex    string
+	title        string
+	command      string
+	path         string
+	codexSession string
+	visible      bool // session is attached and window is active
 }
 
-const paneFormat = "#{pane_id}\t#{pane_pid}\t#{session_name}\t#{window_index}\t#{window_name}\t#{pane_current_command}\t#{pane_current_path}\t#{pane_index}\t#{pane_title}\t#{session_attached}\t#{window_active}"
+const paneFormat = "#{pane_id}\t#{pane_pid}\t#{session_name}\t#{window_index}\t#{window_name}\t#{pane_current_command}\t#{pane_current_path}\t#{pane_index}\t#{pane_title}\t#{session_attached}\t#{window_active}\t#{@agent-monitor-codex-session}"
 
 // processes the dashboard's own helper binaries should never be mistaken for an
 // agent even though their names contain "claude".
@@ -49,6 +50,15 @@ var agyNonAgentSubcmds = map[string]bool{
 
 var geminiNonAgentSubcmds = map[string]bool{
 	"mcp": true, "extensions": true, "hooks": true, "help": true,
+}
+
+var codexNonAgentSubcmds = map[string]bool{
+	"agents": true, "app": true, "app-server": true, "archive": true, "cloud": true,
+	"completion": true, "debug": true, "delete": true, "doctor": true, "e": true,
+	"exec": true, "exec-server": true, "features": true, "help": true, "login": true,
+	"logout": true, "mcp": true, "mcp-server": true, "migrate-nfs-db": true,
+	"migrate-rollouts": true, "plugin": true, "queue": true, "remote-control": true,
+	"review": true, "sandbox": true, "unarchive": true, "update": true,
 }
 
 var claudeNonAgentSubcmds = map[string]bool{
@@ -74,6 +84,9 @@ func listPanes() ([]pane, error) {
 			windowIndex: f[3], windowName: f[4], command: f[5], path: f[6], paneIndex: f[7], title: f[8],
 			visible: f[9] != "" && f[9] != "0" && f[10] == "1",
 		})
+		if len(f) > 11 {
+			panes[len(panes)-1].codexSession = f[11]
+		}
 	}
 	return panes, nil
 }
@@ -159,6 +172,11 @@ func classifyCmd(cmd string) agent.Kind {
 		return agent.KindAntigravity
 	}
 
+	if exe == "codex" || exe == "codex-aarch64-apple-darwin" || exe == "codex-x86_64-apple-darwin" ||
+		exe == "codex-aarch64-unknown-linux-musl" || exe == "codex-x86_64-unknown-linux-musl" {
+		return classifyCodex(args)
+	}
+
 	// Gemini CLI (`gemini` or `node .../gemini-cli/...`).
 	if exe == "gemini" {
 		if isNonAgentArgs(args, geminiNonAgentSubcmds) {
@@ -170,6 +188,9 @@ func classifyCmd(cmd string) agent.Kind {
 		if script, rest := firstNonFlagArg(args); script != "" {
 			s := strings.ToLower(script)
 			sb := filepath.Base(s)
+			if sb == "codex" || (sb == "codex.js" && strings.Contains(s, "/@openai/codex/")) {
+				return classifyCodex(rest)
+			}
 			if sb == "gemini" || sb == "gemini.js" || strings.Contains(s, "@google/gemini-cli") || strings.Contains(s, "/gemini-cli/") {
 				if isNonAgentArgs(rest, geminiNonAgentSubcmds) {
 					return ""
@@ -194,6 +215,31 @@ func classifyCmd(cmd string) agent.Kind {
 	}
 
 	return ""
+}
+
+// Codex options with values may precede a subcommand. A bare -- ends option
+// parsing and makes the next token an interactive prompt.
+func classifyCodex(args []string) agent.Kind {
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; a {
+		case "--":
+			return agent.KindCodex
+		case "-h", "--help", "-V", "--version":
+			return ""
+		case "-c", "--config", "--enable", "--disable", "--remote", "--remote-auth-token-env",
+			"--env", "-i", "--image", "-m", "--model", "--local-provider", "-p", "--profile",
+			"-s", "--sandbox", "-C", "--cd", "--add-dir", "-a", "--ask-for-approval":
+			i++
+		default:
+			if !strings.HasPrefix(a, "-") {
+				if codexNonAgentSubcmds[a] {
+					return ""
+				}
+				return agent.KindCodex
+			}
+		}
+	}
+	return agent.KindCodex
 }
 
 func isJSRuntime(exe string) bool {
@@ -242,7 +288,7 @@ func branchOf(path string, cache map[string]string) string {
 	return b
 }
 
-// Scan enumerates supported AI agents (Claude Code, Antigravity, Gemini CLI),
+// Scan enumerates supported AI agents (Claude Code, Antigravity, Gemini CLI, Codex),
 // reads their state, and groups them into projects (one per tmux session).
 // stateDir is where hooks write per-pane state; dataDir (may be empty) is where
 // workers' reports live. free lists the sessions with no agent running, sorted.
@@ -336,17 +382,26 @@ func Scan(stateDir, dataDir string) (projects []agent.Project, free []string, er
 		p := fp.p
 		perWindow[p.session+":"+p.windowIndex]++
 
-		var sessionID string
+		var sessionID, conversationKey string
 		var summary agySummary
 		if fp.kind == agent.KindAntigravity {
 			sessionID = agyIDs[fp.pid]
+			conversationKey = sessionID
 			summary = agyMeta[sessionID]
+		} else if fp.kind == agent.KindCodex {
+			pid, id, _ := strings.Cut(p.codexSession, " ")
+			if pid == fp.pid {
+				sessionID = id
+			}
 		}
 
 		paneKey := strings.TrimPrefix(p.id, "%")
-		st, ts := state.ReadNewest(stateDir, paneKey, sessionID)
+		st, ts := state.ReadNewest(stateDir, paneKey, conversationKey)
 		tailStr := tails[i]
 		paneSt := state.FromPane(tailStr)
+		if fp.kind == agent.KindCodex {
+			paneSt = state.FromCodexPane(tailStr)
+		}
 		switch {
 		case st == state.Done:
 			// If the agent started working/waiting again without a hook firing,
@@ -354,7 +409,7 @@ func Scan(stateDir, dataDir string) (projects []agent.Project, free []string, er
 			if paneSt == state.Thinking || paneSt == state.Waiting {
 				st, ts = paneSt, time.Time{}
 			} else if p.visible {
-				_ = state.ClearDone(stateDir, paneKey, sessionID)
+				_ = state.ClearDone(stateDir, paneKey, conversationKey)
 				st, ts = state.Idle, time.Time{}
 			}
 		case st == state.Thinking && paneSt == state.Waiting:
@@ -424,7 +479,7 @@ func agentTitle(kind agent.Kind, paneTitle, windowName, dbTitle string) string {
 	clean := strings.TrimLeftFunc(paneTitle, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
 	if kind != agent.KindClaude {
 		lc := strings.ToLower(strings.TrimSpace(clean))
-		if lc == "" || lc == "agy" || lc == "antigravity" || lc == "gemini" {
+		if lc == "" || lc == "agy" || lc == "antigravity" || lc == "gemini" || lc == "codex" {
 			return windowName
 		}
 	}

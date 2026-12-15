@@ -15,12 +15,12 @@ and the file formats this tool itself defines and owns.
 ## 1. Concept
 
 A Kanban-style terminal UI for monitoring and managing AI coding agents
-(Claude Code, Antigravity CLI `agy`, and Gemini CLI `gemini`) running across
+(Claude Code, Antigravity CLI `agy`, Gemini CLI `gemini`, and Codex CLI `codex`) running across
 tmux sessions. One tmux session = one *project* (a board row) with one
 **orchestrator** agent the user talks to; it launches task-specific **worker**
 agents in new windows of the same session, and they report back (§4b). Each
 agent is a card; a worker's column is derived from its state and report (§4).
-Antigravity and Gemini cards display a subtle blue dot (`•`).
+Antigravity and Gemini cards display blue dots, and Codex cards display purple dots.
 
 Runs as a tmux popup. macOS first (uses `afplay` for sound). Shells out to
 `tmux`, and optionally `gh` (PR resolution) and `terminal-notifier`.
@@ -30,7 +30,7 @@ Runs as a tmux popup. macOS first (uses `afplay` for sound). Shells out to
 - Enumerate panes across all sessions (`tmux list-panes -a`).
 - A pane is an **agent** when its process tree contains a supported interactive
   agent CLI: Claude Code (`claude`), Antigravity CLI (`agy` / `antigravity`),
-  or Gemini CLI (`gemini`). Management subcommands and helper binaries are
+  Gemini CLI (`gemini`), or Codex CLI (`codex`). Management subcommands and helper binaries are
   excluded.
 - Other long-running foreground processes (dev servers, build tools) render as
   **apps** (⚡) under their window, but are not agents.
@@ -60,6 +60,8 @@ currently visible.
 State is resolved two ways:
 1. **Hooks** — a companion hook writes a per-session state file on Claude Code
    lifecycle events (prompt submit, post-tool-use, stop, notification).
+   Codex writes pane state via `hook codex`, and its `SessionStart` event
+   associates the conversation ID with the pane for crash recovery.
 2. **Pane-scan fallback** — on each refresh, for any agent whose hook state is
    idle/unknown or whose `thinking` is >60s stale, capture the pane tail: a
    spinner glyph ⇒ THINKING; a permission prompt (`❯ 1. Yes`) ⇒ WAITING;
@@ -101,7 +103,7 @@ ORCHESTRATOR | WORKING | NEEDS YOU | READY. Nothing is moved by hand.
   | Verdict | Branch | Working | Ready | Total |`, so the orchestrator can
   route task types to the CLI/model that does them best. Task, CLI, Model,
   Type and Rounds come from the worker's record (§4b); without one, Task is the
-  agent title, CLI comes from its kind (`claude`, `agy`, `gemini`), Model is
+  agent title, CLI comes from its kind (`claude`, `agy`, `gemini`, `codex`), Model is
   `?`, Type empty, Rounds 0. (`history.md` is an archive, no longer written.) Total is ship time minus the task's start; Ready is ship time minus
   the report time when the report is `done`, else 0; Working is the rest. The
   start is the Claude process's start, or the oldest line of
@@ -125,24 +127,25 @@ ORCHESTRATOR | WORKING | NEEDS YOU | READY. Nothing is moved by hand.
 
 `agent-monitor save` and `agent-monitor restore` run as tmux-resurrect's
 `@resurrect-hook-post-save-all` / `@resurrect-hook-post-restore-all` hooks.
-Resurrect brings back sessions, windows and panes; these bring back the Claude
-conversations in them.
+Resurrect brings back sessions, windows and panes. These hooks resume the
+agent conversations in those panes.
 
 - **save** writes `$DATA_DIR/resume`: per agent, its position (session, window
   index, pane index), old pane id, session/conversation id (from
-  `~/.claude/sessions/<pid>.json` for Claude, or open conversation DB for
-  Antigravity), cwd, task start, and agent kind. A save that finds no agents
-  keeps the previous file (nothing runs yet right after a crash).
+  `~/.claude/sessions/<pid>.json` for Claude, the open conversation DB for
+  Antigravity, or the `SessionStart` hook for Codex), cwd, task start, and
+  agent kind. Codex panes without a recorded session ID are skipped. A save
+  with no recoverable agents keeps the previous file.
 - **restore** finds each saved position among the restored panes and, unless an
   agent already runs there, types `cd <cwd> && claude --resume <id>`,
-  `agy --resume <id>` (or `agy --continue`), or `gemini --resume [<id>]`. It
+  `agy --resume <id>` (or `agy --continue`), `gemini --resume [<id>]`, or `codex resume -- <id>`. It
   then re-keys `stages`, `stage-events` and `reports/` to the new pane ids
   (dropping unsaved ones) and journals each task's original start, so shipped
   time still counts from before the crash.
 
 ## 4b. Orchestrator workflow (dispatch / report)
 
-- `agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy] [--model <model>] [--type <task type>] [--mcp <server>]...`, prompt on stdin, is run by
+- `agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <model>] [--type <task type>] [--mcp <server>]...`, prompt on stdin, is run by
   the orchestrator from its Bash tool (so `$TMUX_PANE` is its pane). It marks
   the caller as its session's orchestrator, fails if the session already has a
   window called `<name>`, writes `$DATA_DIR/prompts/<session>-<name>-<unix>.md`
@@ -150,14 +153,15 @@ conversations in them.
   their decisions, verify with a fresh subagent, then `report done|blocked`),
   and opens a new window `<name>` in that session (`--dir`, default the
   caller's cwd) running `claude --permission-mode auto -n <name> [--model <m>]
-  "<prompt>"` (`--cli claude`, the default) or `agy --mode auto [--model <m>]
-  -i "<prompt>"` (`--cli agy`; `-i` takes the next token, so the prompt stays
-  last, and agy has no `-n`). `--model` and `--type` match
+  "<prompt>"` (`--cli claude`) or `agy --mode auto [--model <m>]
+  -i "<prompt>"` (`--cli agy`, the default; `-i` takes the next token, so the prompt stays
+  last, and agy has no `-n`), or `codex [--model <m>] -- "<prompt>"`
+  (`--cli codex`, using its configured permissions). `--model` and `--type` match
   `^[A-Za-z0-9._:-]+$`. Each `--mcp` pre-approves one of the project's `.mcp.json` servers through
   `--settings '{"enabledMcpjsonServers":[...]}'`: a new worktree is a new path,
   so Claude would stop to ask again, and it ignores approvals written in the
-  project's own settings files; it is an error with `--cli agy`, which uses
-  its own `agy mcp` config. agy trusts exact folders only, so for `--cli agy`
+  project's own settings files; it is an error with `--cli codex` or
+  `--cli agy`. agy uses its own `agy mcp` config. agy trusts exact folders only, so for `--cli agy`
   in a git worktree whose main checkout is in agy's `trustedWorkspaces`
   (`~/.gemini/antigravity-cli/settings.json`; case-insensitive), dispatch adds
   `--settings '{"trustedWorkspaces":["<dir>"]}'` before `-i`: trust for that

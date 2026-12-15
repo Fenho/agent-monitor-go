@@ -25,7 +25,7 @@ type Report struct {
 	Msg     string // one line
 
 	Task       string // dispatch name
-	CLI        string // claude or agy
+	CLI        string // claude, agy or codex
 	Model      string // may be empty
 	Type       string // task type, may be empty
 	Dispatched int64  // unix seconds

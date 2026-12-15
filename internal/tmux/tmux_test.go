@@ -55,6 +55,13 @@ func TestClassifyCmd(t *testing.T) {
 		{"/opt/homebrew/bin/gemini --resume", agent.KindGemini},
 		{"node /opt/homebrew/bin/gemini --yolo", agent.KindGemini},
 		{"node /Users/x/node_modules/@google/gemini-cli/dist/index.js", agent.KindGemini},
+		{"codex resume session-id", agent.KindCodex},
+		{"/opt/codex-aarch64-apple-darwin", agent.KindCodex},
+		{"node /opt/node_modules/@openai/codex/bin/codex.js --model gpt -- exec prompt", agent.KindCodex},
+		{"codex -c profile=work mcp list", ""},
+		{"codex app-server", ""},
+		{"codex exec", ""},
+		{"codex -V", ""},
 		// Dispatched workers carry their prompt, which names agent-monitor.
 		{"claude --permission-mode auto -n VEN-10 /full-auto VEN-10\\012- Done: run `/x/agent-monitor report done`", agent.KindClaude},
 		{"agy --mode auto -i do it, then run /x/agent-monitor report done", agent.KindAntigravity},
@@ -176,6 +183,12 @@ func TestResumeLoadAndCommands(t *testing.T) {
 	if got := resumeCommand(agent.KindGemini, "/tmp/c", ""); got != "cd '/tmp/c' && gemini --resume" {
 		t.Errorf("gemini resume = %q", got)
 	}
+	if got := resumeCommand(agent.KindCodex, "/tmp/a b", "codex-session"); got != "cd '/tmp/a b' && codex resume -- 'codex-session'" {
+		t.Errorf("codex resume = %q", got)
+	}
+	if got := resumeCommand(agent.KindCodex, "/tmp/a", ""); got != "" {
+		t.Errorf("codex resume without an ID = %q", got)
+	}
 	if got := resumeCommand(agent.KindClaude, "/tmp/a", "sess-1"); got != "cd '/tmp/a' && claude --resume 'sess-1'" {
 		t.Errorf("claude resume = %q", got)
 	}
@@ -269,7 +282,9 @@ func TestWorkerCommandAndProtocol(t *testing.T) {
 		{Worker{CLI: "agy", Model: "gemini-4-neon-low"}, `agy --mode auto --model gemini-4-neon-low -i "$(cat '/p.md')"`},
 		{Worker{CLI: "agy", Model: "m", TrustDir: "/w/a b"}, `agy --mode auto --model m --settings '{"trustedWorkspaces":["/w/a b"]}' -i "$(cat '/p.md')"`},
 		{Worker{CLI: "agy", MCP: []string{"v"}}, ""},
-		{Worker{CLI: "codex"}, ""},
+		{Worker{CLI: "codex"}, `codex -- "$(cat '/p.md')"`},
+		{Worker{CLI: "codex", Model: "gpt-5"}, `codex --model gpt-5 -- "$(cat '/p.md')"`},
+		{Worker{CLI: "codex", MCP: []string{"v"}}, ""},
 		{Worker{CLI: "claude", MCP: []string{`x"]}' ; rm -rf ~ '`}}, ""},
 		{Worker{CLI: "claude", Model: "a b; rm"}, ""},
 		{Worker{CLI: "agy", Model: "$(x)"}, ""},
@@ -329,6 +344,28 @@ func TestAgyTrust(t *testing.T) {
 	} {
 		if got := agyTrust(c.dir, c.common, trusted); got != c.want {
 			t.Errorf("%s: agyTrust = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestCodexHookTransitions(t *testing.T) {
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		payload string
+		want    state.State
+	}{
+		{`{"hook_event_name":"UserPromptSubmit"}`, state.Thinking},
+		{`{"hook_event_name":"PermissionRequest"}`, state.Waiting},
+		{`{"hook_event_name":"PostToolUse"}`, state.Thinking},
+		{`{"hook_event_name":"Stop"}`, state.Done},
+		{`{"hook_event_name":"Interrupt"}`, state.Idle},
+	} {
+		resp, err := handleHookWith(dir, "codex", strings.NewReader(tc.payload), "%42", func(string) bool { return false }, time.Now)
+		if resp != "" || err != nil {
+			t.Fatalf("hook %s returned %q, %v", tc.payload, resp, err)
+		}
+		if got, _ := state.Read(dir, "42"); got != tc.want {
+			t.Errorf("hook %s set state %v, want %v", tc.payload, got, tc.want)
 		}
 	}
 }

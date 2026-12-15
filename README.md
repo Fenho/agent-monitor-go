@@ -3,7 +3,7 @@
 # agent-monitor
 
 **A Kanban-style tmux dashboard for AI coding agents running across your projects.**  
-Monitor, navigate, track workers, and resume **Claude Code**, **Antigravity CLI (`agy`)**, and **Gemini CLI (`gemini`)** from a single popup.
+Monitor, navigate, track workers, and resume **Claude Code**, **Antigravity CLI (`agy`)**, **Gemini CLI (`gemini`)**, and **OpenAI Codex CLI (`codex`)** from a single popup.
 
 ![Go 1.25+](https://img.shields.io/badge/Go-1.25+-00ADD8?logo=go&logoColor=white)
 ![tmux](https://img.shields.io/badge/tmux-popup-1BB91F?logo=tmux&logoColor=white)
@@ -25,11 +25,11 @@ When you have 5–15 coding agents scattered across tmux sessions, it's easy to 
 
 ## Features
 
-- **Multi-agent discovery** — Automatically finds Claude Code (`claude`), Antigravity CLI (`agy`), and Gemini CLI (`gemini`) across all tmux sessions. Antigravity and Gemini cards show a subtle blue dot (`•`), and `agy` cards automatically pull real conversation titles from Antigravity's local summary DB.
+- **Multi-agent discovery** — Automatically finds Claude Code (`claude`), Antigravity CLI (`agy`), Gemini CLI (`gemini`), and Codex CLI (`codex`) across all tmux sessions. Antigravity and Gemini cards have blue dots, and Codex cards have purple dots. `agy` cards pull conversation titles from Antigravity's local summary DB.
 - **Live state tracking** — Shows `THINKING`, `WAITING` (questions & permission prompts), unseen `DONE`, and `IDLE` states with time-based color escalation. Works out of the box via pane-scan fallback, or instantaneously with lifecycle hooks.
 - **Orchestrator workflow** — Each project has one orchestrator agent (`o`); it launches workers in new windows with `agent-monitor dispatch`, and they report back with `agent-monitor report`. Columns are derived from agent state and reports, never moved by hand. `f` ships a worker: you answer `y` (accepted) or `r` (rejected), it appends a row (task, type, CLI, model, rounds, verdict, working/ready/total times) to `~/.local/share/agent-monitor/scorecard.md` and closes the pane. Always-on agents go in `STANDING` (`s`).
 - **Two-keystroke jumping** — Navigate with `h/j/k/l` or type a card's grid address (`01`, `12`, `80` for standing, `90` for free sessions) to switch tmux client, window, and pane immediately.
-- **Crash recovery** — Integrates with `tmux-resurrect` so `claude --resume`, `agy --resume`, and `gemini --resume` restore your conversations, roles, reports, and tracked times after a reboot.
+- **Crash recovery** — Integrates with `tmux-resurrect` so `claude --resume`, `agy --resume`, `gemini --resume`, and `codex resume` restore your conversations, roles, reports, and tracked times after a reboot.
 
 ---
 
@@ -39,7 +39,7 @@ When you have 5–15 coding agents scattered across tmux sessions, it's easy to 
 
 - **Go 1.25+** (to build)
 - **tmux**
-- At least one of: **Claude Code** (`claude`), **Antigravity CLI** (`agy`), or **Gemini CLI** (`gemini`)
+- At least one of: **Claude Code** (`claude`), **Antigravity CLI** (`agy`), **Gemini CLI** (`gemini`), or **Codex CLI** (`codex`)
 
 ### Build
 
@@ -92,9 +92,9 @@ Talk to one agent per project (press `o` on it, or just run `dispatch` from it).
 
 ```bash
 # orchestrator, from its Bash tool: prompt on stdin, optional --dir (default: its cwd),
-# --cli claude|agy (default claude), --model, --type (task type for the scorecard)
+# --cli claude|agy|codex (default agy), --model, --type (task type for the scorecard)
 # and --mcp <server> to pre-approve a project MCP server (claude only)
-agent-monitor dispatch fix-login --dir ~/code/app --cli agy --model gemini-4-neon-low --type bugfix <<'EOF'
+agent-monitor dispatch fix-login --dir ~/code/app --cli codex --type bugfix <<'EOF'
 Fix the login redirect loop. Acceptance: ...
 EOF
 
@@ -197,6 +197,34 @@ Without hooks, `agent-monitor` still detects `THINKING`, `WAITING`, and `IDLE` b
 </details>
 
 <details>
+<summary><strong>OpenAI Codex CLI</strong> (<code>~/.codex/hooks.json</code>)</summary>
+
+Merge these entries into your user-level `hooks.json` under
+`${CODEX_HOME:-~/.codex}`. Replace `/path/to/agent-monitor` with the absolute
+path to the installed binary. Open `/hooks` in Codex to review and trust the
+hooks, then start or resume a session in tmux. The `SessionStart` hook
+records the session ID for crash recovery.
+
+```json
+{
+  "hooks": {
+    "SessionStart":     [{"hooks": [{"type": "command", "command": "/path/to/agent-monitor hook codex"}]}],
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "/path/to/agent-monitor hook codex"}]}],
+    "PreToolUse":       [{"hooks": [{"type": "command", "command": "/path/to/agent-monitor hook codex"}]}],
+    "PermissionRequest":[{"hooks": [{"type": "command", "command": "/path/to/agent-monitor hook codex"}]}],
+    "PostToolUse":      [{"hooks": [{"type": "command", "command": "/path/to/agent-monitor hook codex"}]}],
+    "Stop":             [{"hooks": [{"type": "command", "command": "/path/to/agent-monitor hook codex"}]}],
+    "Interrupt":        [{"hooks": [{"type": "command", "command": "/path/to/agent-monitor hook codex"}]}],
+    "SessionEnd":       [{"hooks": [{"type": "command", "command": "/path/to/agent-monitor hook codex"}]}]
+  }
+}
+```
+
+See the [Codex hooks reference](https://learn.chatgpt.com/docs/hooks).
+
+</details>
+
+<details>
 <summary><strong>tmux</strong> — auto-clear <code>DONE</code> when switching panes directly (<code>~/.tmux.conf</code>)</summary>
 
 ```tmux
@@ -218,7 +246,7 @@ set -g @resurrect-hook-post-save-all '/path/to/agent-monitor save'
 set -g @resurrect-hook-post-restore-all '/path/to/agent-monitor restore'
 ```
 
-Each save records the running conversation ID, working directory, agent kind, and start time for every agent pane. After a restore, each pane resumes automatically (`claude --resume`, `agy --resume`, or `gemini --resume`) while keeping its saved role, report and start time.
+Each save records the running conversation ID, working directory, agent kind, and start time for every agent pane. After a restore, each pane resumes automatically (`claude --resume`, `agy --resume`, `gemini --resume`, or `codex resume`) while keeping its saved role, report and start time.
 
 ---
 
@@ -235,7 +263,7 @@ Each save records the running conversation ID, working directory, agent kind, an
 Subcommands:
 - `agent-monitor` — Launch the TUI dashboard
 - `agent-monitor scan` — Print discovered agents as JSON (handy for debugging/scripting)
-- `agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy] [--model <m>] [--type <t>] [--mcp <server>]...` / `report <done|blocked> <message>` — Orchestrator workflow (see above)
+- `agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <m>] [--type <t>] [--mcp <server>]...` / `report <done|blocked> <message>` — Orchestrator workflow (see above)
 - `agent-monitor save` / `restore` — `tmux-resurrect` crash recovery hooks
 - `agent-monitor hook` / `seen [pane_id]` — Lifecycle hook receiver and `DONE` acknowledger
 

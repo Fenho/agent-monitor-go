@@ -20,7 +20,8 @@ var (
 	errStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
 	waitingStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("214")).Bold(true)
 	doneStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("201")).Bold(true)
-	badgeStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("39"))
+	badgeColor   = lipgloss.Color("39")
+	codexColor   = lipgloss.Color("177")
 	selRow       = lipgloss.NewStyle().Reverse(true)
 )
 
@@ -141,8 +142,7 @@ func (m Model) addrLabel(addr string, w int) string {
 	return st.Render(fmt.Sprintf("%-*s", w, addr))
 }
 
-// renderAgent is one card line: state icon + label (+ blue dot for
-// Antigravity/Gemini agents), truncated to the column.
+// renderAgent shows the state icon, label, and optional CLI badge.
 func (m Model) renderAgent(a agent.Agent, selected bool, w int) string {
 	badge := a.Kind.Badge()
 	badgeW := 0
@@ -154,15 +154,22 @@ func (m Model) renderAgent(a agent.Agent, selected bool, w int) string {
 		label = append(label[:lim-1], '…')
 	}
 	line := a.State.Icon(m.frame) + " " + string(label)
+	lineStyle := lipgloss.NewStyle().Foreground(stateColor(a.State, a.StateSince))
 	if selected {
-		if badge != "" {
-			line += " " + badge
-		}
-		return selRow.Render(line)
+		lineStyle = selRow
 	}
-	out := lipgloss.NewStyle().Foreground(stateColor(a.State, a.StateSince)).Render(line)
+	out := lineStyle.Render(line)
 	if badge != "" {
-		out += badgeStyle.Render(" " + badge)
+		color := badgeColor
+		if a.Kind == agent.KindCodex {
+			color = codexColor
+		}
+		dotStyle := lipgloss.NewStyle().Foreground(color)
+		if selected {
+			// Reverse video swaps foreground and background.
+			dotStyle = selRow.Background(color)
+		}
+		out += dotStyle.Render(" " + badge)
 	}
 	return out
 }

@@ -17,7 +17,7 @@ import (
 // reboot). tmux-resurrect restores sessions, windows and panes; these run as
 // its post-save / post-restore hooks and add the part it can't: which
 // conversation each pane had, resumed with `claude --resume`, `agy --resume`,
-// or `gemini --resume`.
+// `gemini --resume`, or `codex resume`.
 //
 // The resume file has one tab-separated line per agent:
 // session, window index, pane index, pane id, session id, cwd, start (unix), kind.
@@ -69,9 +69,9 @@ func Save(resumePath, journalPath string) (int, error) {
 					continue // not a Claude Code version that writes session files
 				}
 				sid, cwd, procStart = cs.SessionID, cs.Cwd, time.UnixMilli(cs.StartedAt)
-			case agent.KindAntigravity, agent.KindGemini:
+			case agent.KindAntigravity, agent.KindGemini, agent.KindCodex:
 				sid, cwd = a.SessionID, a.Path
-				if cwd == "" {
+				if cwd == "" || (kind == agent.KindCodex && sid == "") {
 					continue
 				}
 				ps, err := ProcessStart(a.AgentPID)
@@ -155,6 +155,9 @@ func Restore(resumePath, stagesPath, journalPath, reportsDir string) (int, error
 			continue // already running (restore ran twice, or tmux never died)
 		}
 		cmd := resumeCommand(e.kind, e.cwd, e.agentSession)
+		if cmd == "" {
+			continue
+		}
 		if err := exec.Command("tmux", "send-keys", "-t", p.id, cmd, "Enter").Run(); err != nil {
 			return resumed, fmt.Errorf("resuming in %s: %w", p.id, err)
 		}
@@ -182,6 +185,11 @@ func resumeCommand(kind agent.Kind, cwd, sessionID string) string {
 			return cd + "agy --resume " + shellQuote(sessionID)
 		}
 		return cd + "agy --continue"
+	case agent.KindCodex:
+		if sessionID == "" {
+			return ""
+		}
+		return cd + "codex resume -- " + shellQuote(sessionID)
 	case agent.KindGemini:
 		if sessionID != "" {
 			return cd + "gemini --resume " + shellQuote(sessionID)

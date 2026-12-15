@@ -69,12 +69,13 @@ const (
 	KindClaude      Kind = "claude"
 	KindAntigravity Kind = "antigravity"
 	KindGemini      Kind = "gemini"
+	KindCodex       Kind = "codex"
 )
 
 // Badge returns a subtle marker for non-Claude agents (empty for Claude/unset).
 func (k Kind) Badge() string {
 	switch k {
-	case KindAntigravity, KindGemini:
+	case KindAntigravity, KindGemini, KindCodex:
 		return "•"
 	default:
 		return ""
@@ -83,7 +84,7 @@ func (k Kind) Badge() string {
 
 // Agent is a single AI coding agent running in a tmux pane.
 type Agent struct {
-	Kind        Kind   // which CLI backs this agent (claude, antigravity, gemini)
+	Kind        Kind   // which CLI backs this agent
 	PaneID      string // tmux pane id, e.g. "%12"
 	SessionID   string // agent conversation/session id, may be empty
 	Session     string // tmux session name

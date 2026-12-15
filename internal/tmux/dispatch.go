@@ -48,7 +48,7 @@ You are the worker for task %[2]s, launched by this project's orchestrator into 
 `, exe, name)
 }
 
-// Worker is what dispatch launches: the CLI (agy or claude, default agy),
+// Worker is what dispatch launches: the CLI (agy, claude or codex, default agy),
 // an optional model, an optional task type for the scorecard, and project MCP
 // servers (.mcp.json) the user approved for a claude worker: a new worktree is
 // a new path, so Claude would otherwise stop and ask again, and it ignores
@@ -91,9 +91,14 @@ func workerCommand(name, promptFile string, w Worker) (string, error) {
 		}
 		// -i takes the next token as its value, so the prompt must follow it directly.
 		return fmt.Sprintf(`agy --mode auto%s%s -i "$(cat '%s')"`, model, trust, promptFile), nil
+	case "codex":
+		if len(w.MCP) > 0 {
+			return "", fmt.Errorf("--mcp only applies to claude workers")
+		}
+		return fmt.Sprintf(`codex%s -- "$(cat '%s')"`, model, promptFile), nil
 	case "claude":
 	default:
-		return "", fmt.Errorf("--cli %q: use claude or agy", w.CLI)
+		return "", fmt.Errorf("--cli %q: use claude, agy or codex", w.CLI)
 	}
 	settings := ""
 	if len(w.MCP) > 0 {
@@ -162,7 +167,7 @@ func Dispatch(dataDir, callerPane, name, dir, prompt string, w Worker) (string, 
 	case callerPane == "":
 		return "", fmt.Errorf("$TMUX_PANE is not set: run dispatch from a tmux pane")
 	case strings.TrimSpace(name) == "":
-		return "", fmt.Errorf("usage: agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy] [--model <model>] [--type <task type>] [--mcp <server>]... < prompt")
+		return "", fmt.Errorf("usage: agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <model>] [--type <task type>] [--mcp <server>]... < prompt")
 	case strings.TrimSpace(prompt) == "":
 		return "", fmt.Errorf("empty prompt: pipe the task prompt on stdin")
 	}

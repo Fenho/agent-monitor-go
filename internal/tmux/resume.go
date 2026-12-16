@@ -182,9 +182,9 @@ func resumeCommand(kind agent.Kind, cwd, sessionID string) string {
 	switch kind {
 	case agent.KindAntigravity:
 		if sessionID != "" {
-			return cd + "agy --resume " + shellQuote(sessionID)
+			return cd + "agy --remote-control --resume " + shellQuote(sessionID)
 		}
-		return cd + "agy --continue"
+		return cd + "agy --remote-control --continue"
 	case agent.KindCodex:
 		if sessionID == "" {
 			return ""

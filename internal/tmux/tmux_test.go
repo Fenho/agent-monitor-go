@@ -174,10 +174,10 @@ func TestResumeLoadAndCommands(t *testing.T) {
 	if es[0].kind != agent.KindClaude || es[1].kind != agent.KindAntigravity || es[2].kind != agent.KindGemini {
 		t.Fatalf("kinds = %v %v %v", es[0].kind, es[1].kind, es[2].kind)
 	}
-	if got := resumeCommand(agent.KindAntigravity, "/tmp/b", "sess-2"); got != "cd '/tmp/b' && agy --resume 'sess-2'" {
+	if got := resumeCommand(agent.KindAntigravity, "/tmp/b", "sess-2"); got != "cd '/tmp/b' && agy --remote-control --resume 'sess-2'" {
 		t.Errorf("agy resume = %q", got)
 	}
-	if got := resumeCommand(agent.KindAntigravity, "/tmp/b", ""); got != "cd '/tmp/b' && agy --continue" {
+	if got := resumeCommand(agent.KindAntigravity, "/tmp/b", ""); got != "cd '/tmp/b' && agy --remote-control --continue" {
 		t.Errorf("agy continue = %q", got)
 	}
 	if got := resumeCommand(agent.KindGemini, "/tmp/c", ""); got != "cd '/tmp/c' && gemini --resume" {
@@ -277,10 +277,10 @@ func TestWorkerCommandAndProtocol(t *testing.T) {
 		{Worker{CLI: "claude", Model: "haiku"}, `claude --permission-mode auto -n 'fix-it' --model haiku "$(cat '/p.md')"`},
 		{Worker{CLI: "claude", MCP: []string{"vikunja", "db_2"}}, `claude --permission-mode auto -n 'fix-it' --settings '{"enabledMcpjsonServers":["vikunja","db_2"]}' "$(cat '/p.md')"`},
 		{Worker{CLI: "claude", Model: "opus", MCP: []string{"v"}}, `claude --permission-mode auto -n 'fix-it' --model opus --settings '{"enabledMcpjsonServers":["v"]}' "$(cat '/p.md')"`},
-		{Worker{}, `agy --mode auto -i "$(cat '/p.md')"`},
-		{Worker{CLI: "agy"}, `agy --mode auto -i "$(cat '/p.md')"`},
-		{Worker{CLI: "agy", Model: "gemini-4-neon-low"}, `agy --mode auto --model gemini-4-neon-low -i "$(cat '/p.md')"`},
-		{Worker{CLI: "agy", Model: "m", TrustDir: "/w/a b"}, `agy --mode auto --model m --settings '{"trustedWorkspaces":["/w/a b"]}' -i "$(cat '/p.md')"`},
+		{Worker{}, `agy --mode auto --remote-control -i "$(cat '/p.md')"`},
+		{Worker{CLI: "agy"}, `agy --mode auto --remote-control -i "$(cat '/p.md')"`},
+		{Worker{CLI: "agy", Model: "gemini-4-neon-low"}, `agy --mode auto --remote-control --model gemini-4-neon-low -i "$(cat '/p.md')"`},
+		{Worker{CLI: "agy", Model: "m", TrustDir: "/w/a b"}, `agy --mode auto --remote-control --model m --settings '{"trustedWorkspaces":["/w/a b"]}' -i "$(cat '/p.md')"`},
 		{Worker{CLI: "agy", MCP: []string{"v"}}, ""},
 		{Worker{CLI: "codex"}, `codex -- "$(cat '/p.md')"`},
 		{Worker{CLI: "codex", Model: "gpt-5"}, `codex --model gpt-5 -- "$(cat '/p.md')"`},

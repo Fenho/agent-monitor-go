@@ -90,7 +90,7 @@ func workerCommand(name, promptFile string, w Worker) (string, error) {
 			trust = fmt.Sprintf(` --settings '{"trustedWorkspaces":["%s"]}'`, w.TrustDir)
 		}
 		// -i takes the next token as its value, so the prompt must follow it directly.
-		return fmt.Sprintf(`agy --mode auto%s%s -i "$(cat '%s')"`, model, trust, promptFile), nil
+		return fmt.Sprintf(`agy --mode auto --remote-control%s%s -i "$(cat '%s')"`, model, trust, promptFile), nil
 	case "codex":
 		if len(w.MCP) > 0 {
 			return "", fmt.Errorf("--mcp only applies to claude workers")

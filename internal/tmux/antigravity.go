@@ -20,16 +20,17 @@ func antigravityDir() string {
 }
 
 // agyConversationIDs maps each running Antigravity CLI pid to its active
-// conversation id by inspecting the conversation DB / lock file it holds open.
-func agyConversationIDs(pids []string) map[string]string {
+// conversation id by inspecting the conversation DB / lock file it holds open,
+// and to the log file it writes.
+func agyConversationIDs(pids []string) (ids, logs map[string]string) {
 	if len(pids) == 0 {
-		return nil
+		return nil, nil
 	}
 	out, err := exec.Command("lsof", "-Fn", "-p", strings.Join(pids, ",")).Output()
 	if err != nil && len(out) == 0 {
-		return nil
+		return nil, nil
 	}
-	return parseLsofConversations(string(out))
+	return parseLsofConversations(string(out)), parseLsofLogs(string(out))
 }
 
 // parseLsofConversations parses `lsof -Fn` output into pid -> conversation id.

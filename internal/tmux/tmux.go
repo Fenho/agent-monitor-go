@@ -345,12 +345,13 @@ func Scan(stateDir, dataDir string) (projects []agent.Project, free []string, er
 
 	var (
 		agyIDs  map[string]string
+		agyLogs map[string]string
 		agyMeta map[string]agySummary
 		wg      sync.WaitGroup
 	)
 	if len(agyPIDs) > 0 {
 		wg.Add(2)
-		go func() { defer wg.Done(); agyIDs = agyConversationIDs(agyPIDs) }()
+		go func() { defer wg.Done(); agyIDs, agyLogs = agyConversationIDs(agyPIDs) }()
 		go func() { defer wg.Done(); agyMeta = agySummaries(antigravityDir()) }()
 	}
 	for i, fp := range found {
@@ -441,6 +442,7 @@ func Scan(stateDir, dataDir string) (projects []agent.Project, free []string, er
 			StateSince:  ts,
 			Title:       agentTitle(fp.kind, p.title, p.windowName, summary.title),
 			AgentPID:    fp.pid,
+			Effort:      effortOf(fp.kind, fp.pid, p.title, procs.cmd[fp.pid], sessionID, agyLogs[fp.pid]),
 		}
 		if dataDir != "" {
 			a.Report = agent.ReadReport(agent.ReportsDir(dataDir), paneKey)

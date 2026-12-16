@@ -39,6 +39,20 @@ Runs as a tmux popup. macOS first (uses `afplay` for sound). Shells out to
   For Antigravity agents, the active conversation id is resolved from the
   process's open conversation DB/lock and its title/status from
   `~/.gemini/antigravity-cli/conversation_summaries.db` when available.
+- Each agent's **reasoning effort** is read during the scan and shown on its
+  card after the label (`low`, `med`, `high`, `xhigh`, `max`; unknown shows
+  nothing; Gemini CLI is not read). The dashboard never changes it.
+  - Claude Code: the session id from `~/.claude/sessions/<pid>.json`
+    (`CLAUDE_CONFIG_DIR`), then `effort.level` in
+    `~/.cache/agent-usage/claude-sessions/<session id>.json`, the status line
+    input, which the user's status line script must save there.
+  - Codex: `effort` of the last `turn_context` record in the thread's rollout
+    file under `~/.codex/sessions` (`CODEX_HOME`; the thread id comes from the
+    hook or the pane title), else `model_reasoning_effort` in `config.toml`.
+  - Antigravity: the suffix of the model last selected in the process's own log
+    (`Gemini 4 Neon (High)`), else its `--effort` flag.
+  - Rollouts and logs are read incrementally, only the lines added since the
+    previous scan.
 - A session whose name contains `reviewing` (case-insensitive) belongs to
   **Review** mode; all others to **Main** mode.
 

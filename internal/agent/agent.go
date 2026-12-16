@@ -97,6 +97,7 @@ type Agent struct {
 	PID         string
 	Title       string // conversation title, e.g. "Fix tooltip"
 	AgentPID    string // the agent process, for its start time
+	Effort      string `json:",omitempty"` // reasoning effort, e.g. "high"; "" if unknown
 
 	State      state.State
 	StateSince time.Time

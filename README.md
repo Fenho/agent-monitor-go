@@ -26,6 +26,7 @@ When you have 5–15 coding agents scattered across tmux sessions, it's easy to 
 ## Features
 
 - **Multi-agent discovery** — Automatically finds Claude Code (`claude`), Antigravity CLI (`agy`), Gemini CLI (`gemini`), and Codex CLI (`codex`) across all tmux sessions. Antigravity and Gemini cards have blue dots, and Codex cards have purple dots. `agy` cards pull conversation titles from Antigravity's local summary DB.
+- **Reasoning effort** — Each card shows the effort its agent runs at (`low`, `med`, `high`, `xhigh`, `max`). Codex and `agy` need no setup; Claude Code needs [a status line line](#optional-claude-codes-effort).
 - **Live state tracking** — Shows `THINKING`, `WAITING` (questions & permission prompts), unseen `DONE`, and `IDLE` states with time-based color escalation. Works out of the box via pane-scan fallback, or instantaneously with lifecycle hooks.
 - **Orchestrator workflow** — Each project has one orchestrator agent (`o`); it launches workers in new windows with `agent-monitor dispatch`, and they report back with `agent-monitor report`. Columns are derived from agent state and reports, never moved by hand. `f` ships a worker: you answer `y` (accepted) or `r` (rejected), it appends a row (task, type, CLI, model, rounds, verdict, working/ready/total times) to `~/.local/share/agent-monitor/scorecard.md` and closes the pane. Always-on agents go in `STANDING` (`s`).
 - **Two-keystroke jumping** — Navigate with `h/j/k/l` or type a card's grid address (`01`, `12`, `80` for standing, `90` for free sessions) to switch tmux client, window, and pane immediately.
@@ -134,6 +135,22 @@ The report is saved for the dashboard and typed into the orchestrator pane as `[
 | **WAITING** | `◆` | Yellow → Orange → Red | Needs your answer (question or permission prompt) |
 | **DONE** | `✓` | Magenta → Yellow → Orange → Red | Finished in a background window — unseen by you |
 | **IDLE** | `○` | Dim | Idle / already seen |
+
+---
+
+## Optional: Claude Code's effort
+
+Claude Code only tells its status line the effort, so have your [status line script](https://code.claude.com/docs/en/statusline) save its input per session, and show the effort while it's at it:
+
+```bash
+input=$(cat)
+sid=$(echo "$input" | jq -r '.session_id // empty')
+mkdir -p ~/.cache/agent-usage/claude-sessions
+[ -n "$sid" ] && printf '%s' "$input" > ~/.cache/agent-usage/claude-sessions/"$sid".json
+echo "$input" | jq -r '.model.display_name + (if .effort.level then " · " + .effort.level else "" end)'
+```
+
+Codex and `agy` already show the effort in their own status lines.
 
 ---
 

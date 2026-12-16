@@ -149,6 +149,13 @@ func (m Model) renderAgent(a agent.Agent, selected bool, w int) string {
 	if badge != "" {
 		badgeW = lipgloss.Width(badge) + 1
 	}
+	effort := a.Effort
+	if effort == "medium" {
+		effort = "med"
+	}
+	if effort != "" {
+		badgeW += lipgloss.Width(effort) + 1
+	}
 	label := []rune(a.Label)
 	if lim := w - 4 - badgeW; len(label) > lim && lim > 1 {
 		label = append(label[:lim-1], '…')
@@ -170,6 +177,9 @@ func (m Model) renderAgent(a agent.Agent, selected bool, w int) string {
 			dotStyle = selRow.Background(color)
 		}
 		out += dotStyle.Render(" " + badge)
+	}
+	if effort != "" {
+		out += dimStyle.Render(" " + effort)
 	}
 	return out
 }

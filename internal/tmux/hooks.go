@@ -269,7 +269,8 @@ func MarkWindowSeen(stateDir, paneID string) error {
 		return nil
 	}
 	var convKeys []string
-	for _, id := range agyConversationIDs(agyPIDs) {
+	ids, _ := agyConversationIDs(agyPIDs)
+	for _, id := range ids {
 		convKeys = append(convKeys, id)
 	}
 	return state.ClearDone(stateDir, convKeys...)

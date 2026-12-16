@@ -57,6 +57,9 @@ func Save(resumePath, journalPath string) (int, error) {
 	n := 0
 	for _, p := range projects {
 		for _, a := range p.Agents {
+			if a.PaneID == "" {
+				continue
+			}
 			kind := a.Kind
 			if kind == "" {
 				kind = agent.KindClaude
@@ -66,6 +69,14 @@ func Save(resumePath, journalPath string) (int, error) {
 
 			switch kind {
 			case agent.KindClaude:
+				if a.Background {
+					sid, cwd = a.SessionID, a.Path
+					procStart, _ = ProcessStart(a.AgentPID)
+					if procStart.IsZero() {
+						procStart = time.Now()
+					}
+					break
+				}
 				data, err := os.ReadFile(filepath.Join(claudeDir(), "sessions", a.AgentPID+".json"))
 				var cs claudeSession
 				if err != nil || json.Unmarshal(data, &cs) != nil || cs.SessionID == "" {

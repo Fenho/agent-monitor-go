@@ -42,6 +42,11 @@ When you have 5–15 coding agents scattered across tmux sessions, it's easy to 
 - **tmux**
 - At least one of: **Claude Code** (`claude`), **Antigravity CLI** (`agy`), **Gemini CLI** (`gemini`), or **Codex CLI** (`codex`)
 
+Claude Code sessions from Agent View have a `bg` label. Attached sessions
+appear in their current tmux session. Detached sessions appear when their
+working directory matches a single tmux session. Press **Enter** on a
+detached card to attach in a new window.
+
 ### Build
 
 ```bash

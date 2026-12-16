@@ -56,6 +56,7 @@ type (
 	spinnerTickMsg struct{}
 	refreshTickMsg struct{}
 	notesDoneMsg   struct{ err error }
+	jumpFailedMsg  struct{ err error }
 	shippedMsg     struct {
 		pane string
 		err  error
@@ -114,6 +115,15 @@ func (m Model) jumpAgent(a agent.Agent) tea.Cmd {
 	sessionID := a.SessionID
 	paneID := a.PaneID
 	return func() tea.Msg {
+		if paneID == "" && a.Background {
+			opened, err := tmux.OpenClaudeBackground(a)
+			if err != nil {
+				return jumpFailedMsg{err}
+			}
+			_ = state.ClearDone(stateDir, sessionID)
+			tmux.RememberPane(opened)
+			return tea.Quit()
+		}
 		_ = state.ClearDone(stateDir, paneKey, sessionID)
 		if tmux.Jump(paneID) == nil {
 			tmux.RememberPane(paneID)
@@ -167,6 +177,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.saveErr = fmt.Errorf("notes: %w", msg.err)
 		}
+		return m, m.refresh()
+
+	case jumpFailedMsg:
+		m.saveErr = fmt.Errorf("opening background session: %w", msg.err)
 		return m, m.refresh()
 
 	case shippedMsg:
@@ -257,15 +271,15 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "down", "j":
 		m.vmove(1)
 	case "f": // ships a worker; orchestrators and standing agents stay
-		if a := m.selectedAgent(); a != nil && m.roleOf(*a) == agent.Worker {
+		if a := m.selectedAgent(); a != nil && !a.Background && m.roleOf(*a) == agent.Worker {
 			m.shipping = a.PaneID
 		}
 	case "o":
-		if a := m.selectedAgent(); a != nil {
+		if a := m.selectedAgent(); a != nil && a.PaneID != "" {
 			m.toggleRole(a.PaneID, agent.Orchestrator)
 		}
 	case "s":
-		if a := m.selectedAgent(); a != nil {
+		if a := m.selectedAgent(); a != nil && a.PaneID != "" {
 			m.toggleRole(a.PaneID, agent.Standing)
 		}
 	case "enter":

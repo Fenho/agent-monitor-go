@@ -62,7 +62,7 @@ var codexNonAgentSubcmds = map[string]bool{
 }
 
 var claudeNonAgentSubcmds = map[string]bool{
-	"daemon": true, "bg-pty-host": true, "bg-spare": true, "mcp": true, "update": true,
+	"agents": true, "daemon": true, "bg-pty-host": true, "bg-spare": true, "mcp": true, "update": true,
 }
 
 func listPanes() ([]pane, error) {
@@ -294,13 +294,15 @@ func branchOf(path string, cache map[string]string) string {
 // workers' reports live. free lists the sessions with no agent running, sorted.
 func Scan(stateDir, dataDir string) (projects []agent.Project, free []string, err error) {
 	var (
-		panes []pane
-		procs procTree
-		wg0   sync.WaitGroup
+		panes      []pane
+		procs      procTree
+		wg0        sync.WaitGroup
+		claudeJobs []claudeBackground
 	)
-	wg0.Add(2)
+	wg0.Add(3)
 	go func() { defer wg0.Done(); panes, err = listPanes() }()
 	go func() { defer wg0.Done(); procs = snapshotProcs() }()
+	go func() { defer wg0.Done(); claudeJobs = claudeBackgroundSessions() }()
 	wg0.Wait()
 	if err != nil {
 		return nil, nil, err
@@ -315,6 +317,7 @@ func Scan(stateDir, dataDir string) (projects []agent.Project, free []string, er
 	var found []foundPane
 	var agyPIDs []string
 	agentSessions := map[string]bool{}
+	claudeClients := map[string]string{}
 
 	for _, p := range panes {
 		apid, kind := procs.agentPID(p.pid)
@@ -328,8 +331,11 @@ func Scan(stateDir, dataDir string) (projects []agent.Project, free []string, er
 		found = append(found, foundPane{p: p, pid: apid, kind: kind})
 		if kind == agent.KindAntigravity {
 			agyPIDs = append(agyPIDs, apid)
+		} else if kind == agent.KindClaude {
+			claudeClients[p.id] = claudeAttachment(procs.cmd[apid])
 		}
 	}
+	attached, detached := placeClaudeBackgrounds(claudeJobs, panes, claudeClients)
 
 	// Fetch pane tails, unique git branches, and Antigravity metadata concurrently.
 	tails := make([]string, len(found))
@@ -378,6 +384,15 @@ func Scan(stateDir, dataDir string) (projects []agent.Project, free []string, er
 
 	bySession := map[string]*agent.Project{}
 	var order []string
+	addAgent := func(a agent.Agent) {
+		q, ok := bySession[a.Session]
+		if !ok {
+			q = &agent.Project{Session: a.Session}
+			bySession[a.Session] = q
+			order = append(order, a.Session)
+		}
+		q.Agents = append(q.Agents, a)
+	}
 
 	for i, fp := range found {
 		p := fp.p
@@ -385,6 +400,7 @@ func Scan(stateDir, dataDir string) (projects []agent.Project, free []string, er
 
 		var sessionID, conversationKey string
 		var summary agySummary
+		job, background := attached[p.id]
 		if fp.kind == agent.KindAntigravity {
 			sessionID = agyIDs[fp.pid]
 			conversationKey = sessionID
@@ -394,6 +410,8 @@ func Scan(stateDir, dataDir string) (projects []agent.Project, free []string, er
 			if pid == fp.pid {
 				sessionID = id
 			}
+		} else if background {
+			sessionID, conversationKey = job.SessionID, job.SessionID
 		}
 
 		paneKey := strings.TrimPrefix(p.id, "%")
@@ -444,19 +462,25 @@ func Scan(stateDir, dataDir string) (projects []agent.Project, free []string, er
 			AgentPID:    fp.pid,
 			Effort:      effortOf(fp.kind, fp.pid, p.title, procs.cmd[fp.pid], sessionID, agyLogs[fp.pid]),
 		}
+		if background {
+			job.apply(&a)
+			if st == state.Done || paneSt == state.Waiting || paneSt == state.Thinking {
+				a.State = st
+			}
+		}
 		if dataDir != "" {
 			a.Report = agent.ReadReport(agent.ReportsDir(dataDir), paneKey)
 		}
 		if a.Report != nil && st != state.Thinking {
 			a.OutOfUsage = usageLimitLine(tailStr)
 		}
-		q, ok := bySession[p.session]
-		if !ok {
-			q = &agent.Project{Session: p.session}
-			bySession[p.session] = q
-			order = append(order, p.session)
+		addAgent(a)
+	}
+	for _, a := range detached {
+		if st, ts := state.Read(stateDir, a.SessionID); a.State == state.Idle && st == state.Done {
+			a.State, a.StateSince = st, ts
 		}
-		q.Agents = append(q.Agents, a)
+		addAgent(a)
 	}
 
 	sort.Strings(order)
@@ -464,7 +488,7 @@ func Scan(stateDir, dataDir string) (projects []agent.Project, free []string, er
 	for _, s := range order {
 		q := *bySession[s]
 		for i, a := range q.Agents {
-			if perWindow[a.Session+":"+a.WindowIndex] == 1 {
+			if !a.Background && perWindow[a.Session+":"+a.WindowIndex] == 1 {
 				q.Agents[i].Label = a.WindowName // alone in its window: no pane suffix
 			}
 		}

@@ -82,10 +82,11 @@ func (k Kind) Badge() string {
 	}
 }
 
-// Agent is a single AI coding agent running in a tmux pane.
+// Agent is a coding session running in a tmux pane or in Claude's background.
 type Agent struct {
 	Kind        Kind   // which CLI backs this agent
-	PaneID      string // tmux pane id, e.g. "%12"
+	Background  bool   `json:",omitempty"`
+	PaneID      string // tmux pane id, empty for a detached session
 	SessionID   string // agent conversation/session id, may be empty
 	Session     string // tmux session name
 	WindowIndex string

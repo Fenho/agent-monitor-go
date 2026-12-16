@@ -65,6 +65,11 @@ bind a display-popup -E -w 90% -h 80% -e NOTES_CMD=notes /path/to/agent-monitor
 
 Reload tmux (`tmux source-file ~/.tmux.conf`) and press `prefix + a`.
 
+The dashboard opens on the agent in your current pane, or the most recently
+visited agent that is still running. Opening the dashboard and jumping to an
+agent both record visits. The optional `seen` hooks below also record visits
+when you navigate directly in tmux.
+
 ---
 
 ## Keybindings
@@ -225,7 +230,7 @@ See the [Codex hooks reference](https://learn.chatgpt.com/docs/hooks).
 </details>
 
 <details>
-<summary><strong>tmux</strong> — auto-clear <code>DONE</code> when switching panes directly (<code>~/.tmux.conf</code>)</summary>
+<summary><strong>tmux</strong> — remember the last agent and clear <code>DONE</code> when switching panes directly (<code>~/.tmux.conf</code>)</summary>
 
 ```tmux
 set-hook -g after-select-pane 'run-shell -b "/path/to/agent-monitor seen #{pane_id}"'

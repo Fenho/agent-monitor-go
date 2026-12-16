@@ -94,13 +94,14 @@ func main() {
 		return
 	}
 
-	// `seen [pane_id]` clears DONE for all panes in the given pane's window
+	// `seen [pane_id]` records focus and clears DONE in the pane's window
 	// (wired to tmux pane/window/session switch hooks).
 	if len(os.Args) > 1 && os.Args[1] == "seen" {
 		paneID := ""
 		if len(os.Args) > 2 {
 			paneID = os.Args[2]
 		}
+		tmux.RememberPane(paneID)
 		_ = tmux.MarkWindowSeen(cfg.StateDir, paneID)
 		return
 	}

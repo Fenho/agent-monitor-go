@@ -63,6 +63,7 @@ type (
 	refreshedMsg struct {
 		projects []agent.Project
 		free     []string
+		focus    []string
 		err      error
 	}
 )
@@ -87,7 +88,11 @@ func (m Model) refresh() tea.Cmd {
 		if err == nil && len(p) > 0 {
 			agent.PruneReports(agent.ReportsDir(data), p)
 		}
-		return refreshedMsg{projects: p, free: free, err: err}
+		var focus []string
+		if err == nil && !m.loaded && len(p) > 0 {
+			focus = tmux.FocusHistory()
+		}
+		return refreshedMsg{projects: p, free: free, focus: focus, err: err}
 	}
 }
 
@@ -110,7 +115,9 @@ func (m Model) jumpAgent(a agent.Agent) tea.Cmd {
 	paneID := a.PaneID
 	return func() tea.Msg {
 		_ = state.ClearDone(stateDir, paneKey, sessionID)
-		_ = tmux.Jump(paneID)
+		if tmux.Jump(paneID) == nil {
+			tmux.RememberPane(paneID)
+		}
 		return tea.Quit()
 	}
 }
@@ -143,8 +150,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.loaded = true
 			m.projects = msg.projects
 			m.free = msg.free
-			if first { // open on the first project, not FREE/STANDING
+			if first {
 				m.row = slices.IndexFunc(m.rows(), func(id int) bool { return id >= 0 })
+				for _, pane := range msg.focus {
+					if m.selectPane(pane) {
+						break
+					}
+				}
 			}
 			m.clamp()
 		}
@@ -515,11 +527,17 @@ func (m *Model) setRole(pane string, r agent.Role) {
 	if err := agent.SaveStages(stagesPath(m.cfg), m.stages, m.projects); err != nil {
 		m.saveErr = fmt.Errorf("saving stages: %w", err)
 	}
+	m.selectPane(pane)
+}
+
+func (m *Model) selectPane(pane string) bool {
 	for ri, id := range m.rows() {
 		if ci := slices.IndexFunc(m.rowAgents(id), func(a agent.Agent) bool { return a.PaneID == pane }); ci >= 0 {
 			m.row, m.col = ri, ci
+			return true
 		}
 	}
+	return false
 }
 
 func (m Model) roleOf(a agent.Agent) agent.Role { return m.stages[a.PaneID] }

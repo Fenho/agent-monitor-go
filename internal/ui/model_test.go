@@ -349,6 +349,39 @@ func TestLoadingStateBeforeFirstScan(t *testing.T) {
 	}
 }
 
+func TestInitialSelectionUsesPaneFocus(t *testing.T) {
+	projects := []agent.Project{
+		{Session: "alpha", Agents: []agent.Agent{{PaneID: "%1"}, {PaneID: "%2"}}},
+		{Session: "beta", Agents: []agent.Agent{{PaneID: "%3"}}},
+	}
+	for _, tc := range []struct {
+		name  string
+		focus []string
+		want  string
+	}{
+		{"current agent", []string{"%2", "%3"}, "%2"},
+		{"recent standing agent", []string{"%90", "%91", "%3", "%2"}, "%3"},
+		{"no live match", []string{"%90", "%91"}, "%1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := New(Config{DataDir: t.TempDir()})
+			if err := agent.WriteStages(stagesPath(m.cfg), map[string]agent.Role{"%3": agent.Standing}); err != nil {
+				t.Fatal(err)
+			}
+			msg := refreshedMsg{projects: projects, free: []string{"free"}, focus: tc.focus}
+			next, _ := m.Update(msg)
+			if a := next.(Model).selectedAgent(); a == nil || a.PaneID != tc.want {
+				t.Fatalf("selected %v, want %s", a, tc.want)
+			}
+			msg.focus = []string{"%1", "%2", "%3"}
+			next, _ = next.Update(msg)
+			if a := next.(Model).selectedAgent(); a == nil || a.PaneID != tc.want {
+				t.Fatalf("refresh selected %v, want %s", a, tc.want)
+			}
+		})
+	}
+}
+
 func TestVerticalStickyColumn(t *testing.T) {
 	m := New(Config{DataDir: t.TempDir()})
 	// Mirrors the board layout: FREE, STANDING (3 items), p0 (EXEC only),

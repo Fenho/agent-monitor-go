@@ -118,6 +118,10 @@ ORCHESTRATOR | WORKING | NEEDS YOU | READY. Nothing is moved by hand.
   session's first window, top-left pane.
 - Rows are FREE, STANDING (each only when non-empty), then every project with a
   non-standing agent. `j/k` move between rows, `h/l` within one.
+- On open, select the current tmux pane's agent, then the most recently
+  visited live agent if the current pane has no card. With no matching visit,
+  open on the first project. Dashboard opens, jumps and `seen` hooks record
+  visits.
 - Typing a card's address jumps to it: `<row><col>` (row 0-7 among project
   rows, column 0-3), plus a third digit for the task when the cell holds several.
   `8<i>` is the i-th STANDING agent, `9<i>` the i-th FREE session. `Esc`

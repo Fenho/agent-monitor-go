@@ -103,13 +103,13 @@ func TestScorecard(t *testing.T) {
 	a := Agent{Kind: KindAntigravity, Session: "6 privanza", Title: "Fix | tooltip", Branch: "main",
 		Report: &Report{Status: StatusDone, TS: at(80)}}
 	_ = AppendScorecard(hist, a, Accepted, t0, at(95))
-	a.Report = &Report{Status: StatusBlocked, TS: at(80), Task: "t1", CLI: "claude", Model: "haiku", Type: "bugfix", Rounds: 2, Waited: 600} // blocked: no ready time; 10m waiting
+	a.Report = &Report{Status: StatusBlocked, TS: at(80), Task: "t1", CLI: "claude", Model: "haiku", Type: "bugfix", Rounds: 2, Blocked: 1, Waited: 600} // blocked: no ready time; 10m waiting
 	_ = AppendScorecard(hist, a, Accepted, t0, at(95))
 	data, _ := os.ReadFile(hist)
 	s := string(data)
 	if strings.Count(s, "| Shipped |") != 1 || !strings.Contains(s, "| 1h20m | 0m | 15m | 1h35m |") ||
-		!strings.Contains(s, "| 1h25m | 10m | 0m | 1h35m |") || !strings.Contains(s, `| Fix \| tooltip |  | agy | ? | 0 | accepted | main |`) ||
-		!strings.Contains(s, "| t1 | bugfix | claude | haiku | 2 | accepted | main | 1h25m |") {
+		!strings.Contains(s, "| 1h25m | 10m | 0m | 1h35m |") || !strings.Contains(s, `| Fix \| tooltip |  | agy | ? | 0 | 0 | accepted | main |`) ||
+		!strings.Contains(s, "| t1 | bugfix | claude | haiku | 2 | 1 | accepted | main | 1h25m |") {
 		t.Errorf("history:\n%s", s)
 	}
 
@@ -121,7 +121,7 @@ func TestScorecard(t *testing.T) {
 	_ = AppendScorecard(old, a, Rejected, t0, at(5))
 	data, _ = os.ReadFile(old)
 	s = string(data)
-	if !strings.HasPrefix(s, oldTable+"\n| Shipped | Session | Task | Type | CLI | Model | Rounds | Verdict | Branch | Working | Waited | Ready | Total |\n") || strings.Count(s, "| Working |") != 1 {
+	if !strings.HasPrefix(s, oldTable+"\n| Shipped | Session | Task | Type | CLI | Model | Rounds | Blocked | Verdict | Branch | Working | Waited | Ready | Total |\n") || strings.Count(s, "| Working |") != 1 {
 		t.Errorf("old history:\n%s", s)
 	}
 }

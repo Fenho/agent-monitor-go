@@ -100,11 +100,11 @@ ORCHESTRATOR | WORKING | NEEDS YOU | READY. Nothing is moved by hand.
   deleted. The row is written first; if that fails the pane is left alone.
   `f` does nothing on orchestrators and standing agents.
 - Scorecard rows are `| Shipped | Session | Task | Type | CLI | Model | Rounds
-  | Verdict | Branch | Working | Ready | Total |`, so the orchestrator can
+  | Blocked | Verdict | Branch | Working | Waited | Ready | Total |`, so the orchestrator can
   route task types to the CLI/model that does them best. Task, CLI, Model,
-  Type and Rounds come from the worker's record (§4b); without one, Task is the
+  Type, Rounds and Blocked come from the worker's record (§4b); without one, Task is the
   agent title, CLI comes from its kind (`claude`, `agy`, `gemini`, `codex`), Model is
-  `?`, Type empty, Rounds 0. (`history.md` is an archive, no longer written.) Total is ship time minus the task's start; Ready is ship time minus
+  `?`, Type empty, Rounds and Blocked 0. (`history.md` is an archive, no longer written.) Total is ship time minus the task's start; Ready is ship time minus
   the report time when the report is `done`, else 0; Waited is the record's `waited` (seconds a hook saw the worker out of work before its first `done`, from dispatch on; Codex has no hooks); Working is the rest. The
   start is the Claude process's start, or the oldest line of
   `$DATA_DIR/stage-events` for the pane if older (that journal, `<unix> <pane
@@ -179,7 +179,7 @@ agent conversations in those panes.
 - `agent-monitor report <done|blocked> <message...>` is run by a worker from
   its pane. It updates the record (`status`, `ts`, `session`, `window`, `msg`:
   key=value lines, `msg` on one line), keeps the other keys, adds 1 to
-  `rounds` when the status is `done`, and types
+  `rounds` when the status is `done` or to `blocked` when it is `blocked`, and types
   `[report] <window> <status>: <msg>` plus Enter into the session's
   orchestrator pane, if there is one besides the caller.
 - Reports of panes that are no longer live are deleted after a refresh; the

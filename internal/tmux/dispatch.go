@@ -400,6 +400,8 @@ func Report(dataDir, pane, status, msg string) (string, error) {
 	r.Status, r.TS, r.Session, r.Window, r.Msg = status, time.Now(), session, window, msg
 	if status == agent.StatusDone {
 		r.Rounds++
+	} else {
+		r.Blocked++
 	}
 	if err := agent.WriteReport(agent.ReportsDir(dataDir), key, r); err != nil {
 		return "", err

@@ -30,6 +30,7 @@ type Report struct {
 	Type       string // task type, may be empty
 	Dispatched int64  // unix seconds
 	Rounds     int    // `done` reports so far
+	Blocked    int    // `blocked` reports so far: times it needed the user to get unstuck
 	Waited     int64  // seconds spent waiting on the user before the first done report (from hooks)
 }
 
@@ -47,7 +48,7 @@ func WriteReport(dir, key string, r Report) error {
 	return writeFile(filepath.Join(dir, key), "status="+r.Status+"\nts="+strconv.FormatInt(ts, 10)+
 		"\nsession="+r.Session+"\nwindow="+r.Window+"\nmsg="+msg+
 		"\ntask="+one(r.Task)+"\ncli="+r.CLI+"\nmodel="+r.Model+"\ntype="+r.Type+
-		"\ndispatched="+strconv.FormatInt(r.Dispatched, 10)+"\nrounds="+strconv.Itoa(r.Rounds)+"\nwaited="+strconv.FormatInt(r.Waited, 10)+"\n")
+		"\ndispatched="+strconv.FormatInt(r.Dispatched, 10)+"\nrounds="+strconv.Itoa(r.Rounds)+"\nblocked="+strconv.Itoa(r.Blocked)+"\nwaited="+strconv.FormatInt(r.Waited, 10)+"\n")
 }
 
 // ReadReport loads a pane's report, or nil if it has none.
@@ -83,6 +84,8 @@ func ReadReport(dir, key string) *Report {
 			r.Dispatched, _ = strconv.ParseInt(v, 10, 64)
 		case "rounds":
 			r.Rounds, _ = strconv.Atoi(v)
+		case "blocked":
+			r.Blocked, _ = strconv.Atoi(v)
 		case "waited":
 			r.Waited, _ = strconv.ParseInt(v, 10, 64)
 		}

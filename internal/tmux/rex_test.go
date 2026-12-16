@@ -15,9 +15,9 @@ import (
 // 1.0.1 (testdata/rex): a session "proj" with Claude in its first window and
 // Codex in window "cx".
 const (
-	rexSess = "session:01a28121-9620-7b42-9dea-e812e11e7e6d"
-	rexClaude  = "block:01a28121-9622-71a1-819e-588549664eac"
-	rexCodex   = "block:01a28122-3aad-722a-b99f-2b35f7235ec7"
+	rexSess   = "session:01a28121-9620-7b42-9dea-e812e11e7e6d"
+	rexClaude = "block:01a28121-9622-71a1-819e-588549664eac"
+	rexCodex  = "block:01a28122-3aad-722a-b99f-2b35f7235ec7"
 )
 
 func newRexFake(t *testing.T, from, client string) (*fake, string) {

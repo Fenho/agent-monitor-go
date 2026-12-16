@@ -40,7 +40,7 @@ type Mux interface {
 	panePID(id string) (string, error)
 	setOpt(id, opt, val string) error
 	opts(opt string) ([][2]string, error) // pane id, value; in pane order
-	current() string                       // the pane this command runs from, or ""
+	current() string                      // the pane this command runs from, or ""
 	alive() bool
 }
 

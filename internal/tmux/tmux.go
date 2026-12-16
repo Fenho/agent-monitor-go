@@ -518,7 +518,9 @@ func Scan(stateDir, dataDir string) (projects, free []agent.Project, live []stri
 		}
 		projects = append(projects, q)
 	}
-	byName := func(a, b agent.Project) int { return cmp.Or(cmp.Compare(a.Session, b.Session), cmp.Compare(a.SessionKey, b.SessionKey)) }
+	byName := func(a, b agent.Project) int {
+		return cmp.Or(cmp.Compare(a.Session, b.Session), cmp.Compare(a.SessionKey, b.SessionKey))
+	}
 	slices.SortFunc(projects, byName)
 	for key, name := range names {
 		if _, ok := bySession[key]; !ok {

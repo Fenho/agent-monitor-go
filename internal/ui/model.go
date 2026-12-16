@@ -79,8 +79,8 @@ func New(cfg Config) Model {
 	return Model{cfg: cfg, stages: agent.LoadStages(stagesPath(cfg))}
 }
 
-func stagesPath(cfg Config) string    { return filepath.Join(cfg.DataDir, "stages") }
-func journalPath(cfg Config) string   { return filepath.Join(cfg.DataDir, "stage-events") }
+func stagesPath(cfg Config) string  { return filepath.Join(cfg.DataDir, "stages") }
+func journalPath(cfg Config) string { return filepath.Join(cfg.DataDir, "stage-events") }
 func scorecardPath(cfg Config) string {
 	if cfg.ScorecardPath != "" {
 		return cfg.ScorecardPath

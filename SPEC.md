@@ -105,7 +105,7 @@ ORCHESTRATOR | WORKING | NEEDS YOU | READY. Nothing is moved by hand.
   Type and Rounds come from the worker's record (§4b); without one, Task is the
   agent title, CLI comes from its kind (`claude`, `agy`, `gemini`, `codex`), Model is
   `?`, Type empty, Rounds 0. (`history.md` is an archive, no longer written.) Total is ship time minus the task's start; Ready is ship time minus
-  the report time when the report is `done`, else 0; Working is the rest. The
+  the report time when the report is `done`, else 0; Waited is the record's `waited` (seconds a hook saw the worker out of work before its first `done`, from dispatch on; Codex has no hooks); Working is the rest. The
   start is the Claude process's start, or the oldest line of
   `$DATA_DIR/stage-events` for the pane if older (that journal, `<unix> <pane
   id> <ROLE>` per role change, backdates agents resumed after a crash). If

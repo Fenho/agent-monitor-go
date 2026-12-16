@@ -46,8 +46,35 @@ func PaneVisible(paneID string) bool {
 // HandleHook processes a Claude Code, Antigravity, or Codex lifecycle event,
 // updates the corresponding state file(s) in stateDir, and returns the JSON
 // response body to print on stdout.
-func HandleHook(stateDir, argState string, stdin io.Reader, paneID string) (string, error) {
-	return handleHookWith(stateDir, argState, stdin, paneID, PaneVisible, time.Now)
+// When the event moves a dispatched worker from waiting back to working, the
+// wait is added to its record (see addWait).
+func HandleHook(stateDir, dataDir, argState string, stdin io.Reader, paneID string) (string, error) {
+	key := strings.TrimPrefix(paneID, "%")
+	prev, since := state.Read(stateDir, key)
+	resp, err := handleHookWith(stateDir, argState, stdin, paneID, PaneVisible, time.Now)
+	if cur, at := state.Read(stateDir, key); prev != state.Thinking && prev != state.Unknown && cur == state.Thinking {
+		addWait(dataDir, key, since, at)
+	}
+	return resp, err
+}
+
+// addWait adds a worker's time out of work (asking the user, or stopped until
+// they answer) to its record, so the scorecard can tell working time from
+// waiting. Only before its first done report: after that the scorecard counts
+// Ready instead. Codex has no hooks installed here, so its waits aren't seen.
+func addWait(dataDir, key string, from, to time.Time) {
+	dir := agent.ReportsDir(dataDir)
+	r := agent.ReadReport(dir, key)
+	if dataDir == "" || r == nil || r.Status == agent.StatusDone {
+		return
+	}
+	if d := time.Unix(r.Dispatched, 0); from.Before(d) {
+		from = d
+	}
+	if w := to.Sub(from); w > 0 {
+		r.Waited += int64(w.Seconds())
+		_ = agent.WriteReport(dir, key, *r)
+	}
 }
 
 func handleHookWith(stateDir, argState string, stdin io.Reader, paneID string, isVisible func(string) bool, now func() time.Time) (string, error) {

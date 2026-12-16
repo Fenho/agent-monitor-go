@@ -413,3 +413,18 @@ func TestTakeoverPrompt(t *testing.T) {
 		t.Errorf("handedOff same = %q", got)
 	}
 }
+
+func TestAddWait(t *testing.T) {
+	dir := t.TempDir()
+	t0 := time.Unix(1_000_000, 0)
+	_ = agent.WriteReport(agent.ReportsDir(dir), "5", agent.Report{Task: "T", Dispatched: t0.Unix()})
+	addWait(dir, "5", t0.Add(-time.Hour), t0.Add(10*time.Minute)) // a wait from before dispatch counts from dispatch
+	if r := agent.ReadReport(agent.ReportsDir(dir), "5"); r.Waited != 600 {
+		t.Fatalf("waited = %d, want 600", r.Waited)
+	}
+	_ = agent.WriteReport(agent.ReportsDir(dir), "5", agent.Report{Task: "T", Dispatched: t0.Unix(), Status: agent.StatusDone, Waited: 600})
+	addWait(dir, "5", t0, t0.Add(time.Hour)) // after done, Ready counts instead
+	if r := agent.ReadReport(agent.ReportsDir(dir), "5"); r.Waited != 600 {
+		t.Fatalf("waited after done = %d, want 600", r.Waited)
+	}
+}

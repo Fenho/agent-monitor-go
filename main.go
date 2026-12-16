@@ -87,7 +87,7 @@ func main() {
 		if fi, err := os.Stdin.Stat(); err == nil && (fi.Mode()&os.ModeCharDevice) == 0 {
 			stdin = os.Stdin
 		}
-		resp, _ := tmux.HandleHook(cfg.StateDir, argState, stdin, os.Getenv("TMUX_PANE"))
+		resp, _ := tmux.HandleHook(cfg.StateDir, cfg.DataDir, argState, stdin, os.Getenv("TMUX_PANE"))
 		if resp != "" {
 			fmt.Println(resp)
 		}

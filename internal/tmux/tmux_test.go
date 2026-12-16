@@ -380,3 +380,18 @@ func TestPaneForThread(t *testing.T) {
 		t.Errorf("paneForThread matched %q, want none", got)
 	}
 }
+
+func TestRole(t *testing.T) {
+	dir := t.TempDir()
+	if err := agent.WriteStages(filepath.Join(dir, "stages"), map[string]agent.Role{"%1": agent.Orchestrator, "%2": agent.Standing}); err != nil {
+		t.Fatal(err)
+	}
+	if err := agent.WriteReport(agent.ReportsDir(dir), "3", agent.Report{Task: "T-1"}); err != nil {
+		t.Fatal(err)
+	}
+	for pane, want := range map[string]string{"%1": "orchestrator", "%2": "standing", "%3": "worker", "%4": "none"} {
+		if got, err := Role(dir, pane); err != nil || got != want {
+			t.Errorf("Role(%s) = %q, %v; want %q", pane, got, err, want)
+		}
+	}
+}

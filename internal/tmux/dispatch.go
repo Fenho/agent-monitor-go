@@ -227,6 +227,25 @@ func Dispatch(dataDir, callerPane, name, dir, prompt string, w Worker) (string, 
 
 func safeName(s string) string { return strings.ReplaceAll(s, "/", "_") }
 
+// Role is the calling pane's role, so an agent can tell whether to plan and
+// dispatch or do the work itself: orchestrator or standing (marked on the
+// dashboard or by dispatch), worker (it has a dispatch record), or none.
+func Role(dataDir, pane string) (string, error) {
+	if pane == "" {
+		return "", fmt.Errorf("$TMUX_PANE is not set: run role from a tmux pane")
+	}
+	switch agent.LoadStages(filepath.Join(dataDir, "stages"))[pane] {
+	case agent.Orchestrator:
+		return "orchestrator", nil
+	case agent.Standing:
+		return "standing", nil
+	}
+	if agent.ReadReport(agent.ReportsDir(dataDir), strings.TrimPrefix(pane, "%")) != nil {
+		return "worker", nil
+	}
+	return "none", nil
+}
+
 // CallerPane is the tmux pane this command was run from. Codex runs every
 // session's commands in one shared daemon, whose $TMUX_PANE is wherever the
 // daemon started, so under Codex it is the pane whose title starts with the

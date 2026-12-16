@@ -63,9 +63,9 @@ func main() {
 		return
 	}
 
-	// `dispatch` (orchestrator) and `report` (worker) are the CLI half of the
-	// orchestrator workflow; see internal/tmux/dispatch.go.
-	if len(os.Args) > 1 && (os.Args[1] == "dispatch" || os.Args[1] == "report") {
+	// `dispatch` (orchestrator), `report` (worker) and `role` (either) are the
+	// CLI half of the orchestrator workflow; see internal/tmux/dispatch.go.
+	if len(os.Args) > 1 && (os.Args[1] == "dispatch" || os.Args[1] == "report" || os.Args[1] == "role") {
 		out, err := runWorkflow(cfg.DataDir, os.Args[1], os.Args[2:])
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "agent-monitor:", err)
@@ -114,11 +114,14 @@ func main() {
 }
 
 // runWorkflow runs `dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <m>] [--type <t>] [--mcp <server>]... [--prompt-file <path>]` (prompt from the file, else stdin) or
-// `report <done|blocked> <message...>` as the tmux pane in $TMUX_PANE.
+// `report <done|blocked> <message...>` or `role` as the calling tmux pane.
 func runWorkflow(dataDir, cmd string, args []string) (string, error) {
 	pane, err := tmux.CallerPane()
 	if err != nil {
 		return "", err
+	}
+	if cmd == "role" {
+		return tmux.Role(dataDir, pane)
 	}
 	if cmd == "report" {
 		if len(args) < 2 {

@@ -445,6 +445,9 @@ func Scan(stateDir, dataDir string) (projects []agent.Project, free []string, er
 		if dataDir != "" {
 			a.Report = agent.ReadReport(agent.ReportsDir(dataDir), paneKey)
 		}
+		if a.Report != nil && st != state.Thinking {
+			a.OutOfUsage = usageLimitLine(tailStr)
+		}
 		q, ok := bySession[p.session]
 		if !ok {
 			q = &agent.Project{Session: p.session}

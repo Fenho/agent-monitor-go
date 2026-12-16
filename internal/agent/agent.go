@@ -101,6 +101,7 @@ type Agent struct {
 	State      state.State
 	StateSince time.Time
 	Report     *Report `json:",omitempty"` // latest worker report, if any
+	OutOfUsage string  `json:",omitempty"` // a worker's usage-limit message, while on screen
 }
 
 // Project is all agents in one tmux session: one board row.

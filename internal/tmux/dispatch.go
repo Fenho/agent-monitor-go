@@ -406,25 +406,36 @@ func Report(dataDir, pane, status, msg string) (string, error) {
 	if err := agent.WriteReport(agent.ReportsDir(dataDir), key, r); err != nil {
 		return "", err
 	}
+	orch, err := tellOrchestrator(dataDir, session, pane, fmt.Sprintf("[report] %s %s: %s", window, status, msg))
+	if err != nil {
+		return "", err
+	}
+	if orch == "" {
+		return fmt.Sprintf("no orchestrator in %s: report saved for the dashboard", session), nil
+	}
+	return fmt.Sprintf("reported %s to the orchestrator (%s)", status, orch), nil
+}
+
+// tellOrchestrator types line into session's orchestrator pane and submits it.
+// orch is "" when the session has none besides pane.
+func tellOrchestrator(dataDir, session, pane, line string) (orch string, err error) {
 	panes, err := sessionPanes(session)
 	if err != nil {
 		return "", err
 	}
-	orch := agent.OrchestratorOf(agent.LoadStages(filepath.Join(dataDir, "stages")), panes)
+	orch = agent.OrchestratorOf(agent.LoadStages(filepath.Join(dataDir, "stages")), panes)
 	if orch == "" || orch == pane {
-		return fmt.Sprintf("no orchestrator in %s: report saved for the dashboard", session), nil
+		return "", nil
 	}
 	// ponytail: typing into the orchestrator pane can mix with text the user is
 	// typing there at that moment.
-	if _, err := tmuxOut("send-keys", "-t", orch, "-l", fmt.Sprintf("[report] %s %s: %s", window, status, msg)); err != nil {
+	if _, err := tmuxOut("send-keys", "-t", orch, "-l", line); err != nil {
 		return "", err
 	}
 	// Claude Code and Codex read an Enter that arrives soon after the typed
 	// burst as part of a paste and don't submit. Checked live: Claude Code
 	// submits 300ms apart, Codex needs longer (1.5s submits).
 	time.Sleep(1500 * time.Millisecond)
-	if _, err := tmuxOut("send-keys", "-t", orch, "Enter"); err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("reported %s to the orchestrator (%s)", status, orch), nil
+	_, err = tmuxOut("send-keys", "-t", orch, "Enter")
+	return orch, err
 }

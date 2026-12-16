@@ -428,3 +428,62 @@ func TestAddWait(t *testing.T) {
 		t.Fatalf("waited after done = %d, want 600", r.Waited)
 	}
 }
+
+func TestUsageLimit(t *testing.T) {
+	footer := "\n╭──────╮\n│ >    │\n╰──────╯\n  ? for shortcuts\n\n\n"
+	for _, msg := range []string{
+		"You've hit your 5-hour limit · resets 2:50pm (America/Santiago)",
+		"You've hit your weekly limit · resets Dec 20 at 9am (America/Santiago)",
+		"You've hit your usage limit.",
+		"You've hit your usage limit for gpt-6.3-astra.",
+		"■ You've hit your usage limit. Upgrade to Plus to continue using Codex.",
+		"■ You've hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits",
+		"error: Third-party quota reached. Please switch to Gemini models to continue.",
+		"RESOURCE_EXHAUSTED (code 429): quota exceeded",
+	} {
+		if got := usageLimitLine("● working\n  ⎿  " + msg + footer); !strings.HasSuffix(got, msg) {
+			t.Errorf("usageLimitLine(%q) = %q", msg, got)
+		}
+	}
+	for name, tail := range map[string]string{
+		"codex warning":  "⚠ Heads up, you have less than 5% of your 5h limit left" + footer,
+		"claude warning": "You've used 90% of your weekly limit · resets 9am" + footer,
+		"further up":     "You've hit your usage limit.\n" + strings.Repeat("output\n\n", 20),
+	} {
+		if got := usageLimitLine(tail); got != "" {
+			t.Errorf("%s: got %q, want none", name, got)
+		}
+	}
+}
+
+// No tmux server is reachable here, so tellOrchestrator fails: an error from the
+// first call means it tried to notify, none from the second means it didn't.
+func TestNotifyOutOfUsage(t *testing.T) {
+	t.Setenv("TMUX", "")
+	t.Setenv("TMUX_TMPDIR", t.TempDir())
+	dir := t.TempDir()
+	reports := agent.ReportsDir(dir)
+	if err := agent.WriteReport(reports, "7", agent.Report{Session: "s", Window: "w", CLI: "claude", Blocked: 2}); err != nil {
+		t.Fatal(err)
+	}
+	scan := func() []agent.Project {
+		return []agent.Project{{Session: "s", Agents: []agent.Agent{{
+			PaneID: "%7", Session: "s", WindowName: "w",
+			Report: agent.ReadReport(reports, "7"), OutOfUsage: "You've hit your usage limit.",
+		}}}}
+	}
+	if err := NotifyOutOfUsage(dir, scan()); err == nil {
+		t.Error("first call did not try to notify")
+	}
+	r := agent.ReadReport(reports, "7")
+	if r.Status != agent.StatusBlocked || r.Msg != "out of usage: You've hit your usage limit." || r.Blocked != 2 {
+		t.Errorf("record = %+v", r)
+	}
+	before, _ := os.ReadFile(filepath.Join(reports, "7"))
+	if err := NotifyOutOfUsage(dir, scan()); err != nil {
+		t.Errorf("second call notified again: %v", err)
+	}
+	if after, _ := os.ReadFile(filepath.Join(reports, "7")); string(after) != string(before) {
+		t.Errorf("record rewritten:\n%s", after)
+	}
+}

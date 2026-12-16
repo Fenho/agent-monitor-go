@@ -5,6 +5,7 @@ package main
 
 import (
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -72,6 +73,19 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Println(out)
+		return
+	}
+
+	// `watch` tells orchestrators about workers out of usage; started from
+	// ~/.tmux.conf, it lives as long as the tmux server.
+	if len(os.Args) > 1 && os.Args[1] == "watch" {
+		fs := flag.NewFlagSet("watch", flag.ExitOnError)
+		interval := fs.Duration("interval", 30*time.Second, "time between scans")
+		_ = fs.Parse(os.Args[2:])
+		if err := tmux.Watch(cfg.StateDir, cfg.DataDir, max(*interval, time.Second)); err != nil {
+			fmt.Fprintln(os.Stderr, "agent-monitor:", err)
+			os.Exit(1)
+		}
 		return
 	}
 

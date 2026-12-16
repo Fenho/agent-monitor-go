@@ -65,12 +65,9 @@ func NotifyOutOfUsage(dataDir string, projects []agent.Project) error {
 			}
 			// A handed-off record reads "claude→codex": the last one is running.
 			cli, model := lastOf(u.CLI), lastOf(u.Model)
-			flags := " --cli " + cli
-			if model != "" {
-				flags += " --model " + model
-			}
-			line := fmt.Sprintf(`[report] %s blocked: its CLI (%s) is out of usage: %q. Check its pane, then hand it off: %s handoff %s%s`,
-				a.WindowName, strings.TrimSpace(cli+" "+model), a.OutOfUsage, exe, a.WindowName, flags)
+			// <cli> <model> stay blank: the orchestrator picks one with quota left.
+			line := fmt.Sprintf(`[report] %s blocked: its CLI (%s) is out of usage: %q. Check its pane, then hand it off: %s handoff %s --cli <cli> --model <model>`,
+				a.WindowName, strings.TrimSpace(cli+" "+model), a.OutOfUsage, exe, a.WindowName)
 			if _, err := tellOrchestrator(dataDir, a.Session, a.PaneID, line); err != nil {
 				errs = append(errs, err)
 			}

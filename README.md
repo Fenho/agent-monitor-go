@@ -116,6 +116,12 @@ agent-monitor role
 agent-monitor handoff fix-login --cli codex --model gpt-6.3-astra
 ```
 
+A CLI stopped on a usage limit can't report, so `agent-monitor watch` does it: every 30s (`--interval` to change) it looks at the bottom of each dispatched worker's pane, and on a usage-limit message from Claude Code, Codex or agy it marks the worker `blocked` (`out of usage: …`, not counted in the scorecard's Blocked) and types one `[report]` line into the orchestrator pane. Only one runs at a time, and it exits with the tmux server. Start it from `~/.tmux.conf`:
+
+```tmux
+run-shell -b '/path/to/agent-monitor watch'
+```
+
 The report is saved for the dashboard and typed into the orchestrator pane as `[report] <window> <status>: <message>`. A worker is `WORKING` while it runs, `READY` once it reports `done`, and `NEEDS YOU` when it waits, reports `blocked`, or stops without reporting. Its report message shows under its card. For `--cli agy` in a git worktree of a repo you already trust in agy, dispatch trusts the worktree for that session only (agy otherwise asks again for every new folder; nothing is saved to its settings). Codex runs every session's commands in its shared background server, whose `$TMUX_PANE` is wherever that server started, so under Codex `dispatch` and `report` find their pane by the thread id in its title instead. Put it first in `~/.codex/config.toml`: `[tui] terminal_title = ["thread-id", "thread-name", "project-name"]`. Prompts are kept in `$DATA_DIR/prompts/`. Each worker's record (how it was dispatched, its latest report, and how many times it reported `done`) is in `$DATA_DIR/reports/`; on ship it becomes a `scorecard.md` row the orchestrator can use to route task types to the CLI and model that do them best.
 
 ---
@@ -277,6 +283,7 @@ Subcommands:
 - `agent-monitor` — Launch the TUI dashboard
 - `agent-monitor scan` — Print discovered agents as JSON (handy for debugging/scripting)
 - `agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <m>] [--type <t>] [--mcp <server>]... [--prompt-file <path>]` / `report <done|blocked> <message>` / `role` / `handoff <name> [--cli] [--model]` — Orchestrator workflow (see above)
+- `agent-monitor watch [--interval 30s]` — Report workers that ran out of usage to their orchestrator (see above)
 - `agent-monitor save` / `restore` — `tmux-resurrect` crash recovery hooks
 - `agent-monitor hook` / `seen [pane_id]` — Lifecycle hook receiver and `DONE` acknowledger
 

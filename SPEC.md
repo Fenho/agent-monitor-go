@@ -199,6 +199,22 @@ agent conversations in those panes.
   and `git diff`, plus the worker protocol. The record's status and message are
   cleared, and `cli`/`model` become `old→new`. The worker protocol has workers
   commit each step and keep the plan's `## Progress` section current for this.
+- `agent-monitor watch [--interval 30s]` reports workers whose CLI stopped on a
+  usage limit, since they can't. `~/.tmux.conf` starts it (`run-shell -b
+  '.../agent-monitor watch'`); the dashboard is a popup, so it can't be the
+  trigger. It holds a `flock` on `$DATA_DIR/watch.lock` (a second one exits 0
+  at once), and every interval scans and notifies until `tmux list-sessions`
+  fails. A scan sets an agent's `OutOfUsage` (also in the scan JSON) when it has
+  a worker record, is not thinking, and one of the last 15 non-empty lines of
+  its captured pane matches, ignoring case, `hit your (word )?limit`, `usage
+  limit reached`, `quota reached` or `RESOURCE_EXHAUSTED` (not the "less than
+  5% left" warnings); the value is that line, whitespace squeezed. For each one
+  not already told, the record gets `status=blocked` and `msg=out of usage:
+  <line>` (the `blocked` count is unchanged), and the orchestrator pane gets
+  `[report] <window> blocked: its CLI (<cli> <model>) is out of usage: "<line>".
+  Check its pane, then hand it off: <agent-monitor> handoff <window> --cli <cli>
+  --model <model>`. `handoff` clears the status, so a later run-out is reported
+  again. An orchestrator that runs out itself is not reported.
 ## 5. Time tracking
 
 - Every lane transition is journaled (append-only) to the lane-events log.

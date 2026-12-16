@@ -416,16 +416,25 @@ func Report(dataDir, pane, status, msg string) (string, error) {
 	return fmt.Sprintf("reported %s to the orchestrator (%s)", status, orch), nil
 }
 
-// tellOrchestrator types line into session's orchestrator pane and submits it.
-// orch is "" when the session has none besides pane.
-func tellOrchestrator(dataDir, session, pane, line string) (orch string, err error) {
+// orchestratorOf is session's orchestrator pane, or "" when it has none besides pane.
+func orchestratorOf(dataDir, session, pane string) (string, error) {
 	panes, err := sessionPanes(session)
 	if err != nil {
 		return "", err
 	}
-	orch = agent.OrchestratorOf(agent.LoadStages(filepath.Join(dataDir, "stages")), panes)
-	if orch == "" || orch == pane {
+	orch := agent.OrchestratorOf(agent.LoadStages(filepath.Join(dataDir, "stages")), panes)
+	if orch == pane {
 		return "", nil
+	}
+	return orch, nil
+}
+
+// tellOrchestrator types line into session's orchestrator pane and submits it.
+// orch is "" when the session has none besides pane.
+func tellOrchestrator(dataDir, session, pane, line string) (orch string, err error) {
+	orch, err = orchestratorOf(dataDir, session, pane)
+	if err != nil || orch == "" {
+		return "", err
 	}
 	// ponytail: typing into the orchestrator pane can mix with text the user is
 	// typing there at that moment.

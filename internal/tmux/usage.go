@@ -11,14 +11,20 @@ import (
 	"time"
 
 	"github.com/Fenho/agent-monitor-go/internal/agent"
+	"github.com/Fenho/agent-monitor-go/internal/state"
 )
 
 // A worker whose CLI stops on a usage limit can't report it, so `watch` spots
 // the message on its screen and tells the orchestrator.
 
 // usageLimit matches the message a CLI stops on (Claude Code, Codex, agy), not
-// its earlier "less than 5% of your limit left" warnings.
-var usageLimit = regexp.MustCompile(`(?i)hit your (\S+ )?limit|usage limit reached|quota reached|RESOURCE_EXHAUSTED`)
+// its earlier "you have less than 5% left" warnings. It must open the line (after
+// glyphs like ⎿ or ■), so a worker writing about limits mostly doesn't count.
+var usageLimit = regexp.MustCompile(`(?i)^\W*(error: )?(` +
+	`you.ve (hit|reached) your [^.·]{0,40}?(limit|quota)|you hit your spend cap|` +
+	`you.re out of (extra usage|usage credits|credits)|your organization is out of usage credits|` +
+	`you have exhausted your quota|(claude )?usage limit reached|(third-party )?quota (limit )?(reached|exceeded)` +
+	`)|RESOURCE_EXHAUSTED \(code 429\)`)
 
 // usageLimitLine is the usage-limit message among the last 15 non-empty lines
 // of a pane, whitespace squeezed, or "". Higher up it is the worker's own
@@ -30,7 +36,8 @@ func usageLimitLine(tail string) string {
 		if l == "" {
 			continue
 		}
-		if usageLimit.MatchString(l) {
+		// Claude's "fast limit" only pauses fast mode.
+		if usageLimit.MatchString(l) && !strings.Contains(l, "fast limit") {
 			return l
 		}
 		n++
@@ -42,24 +49,52 @@ const outOfUsage = "out of usage: "
 
 // NotifyOutOfUsage tells each session's orchestrator, once, about a dispatched
 // worker showing a usage-limit message. The record's blocked status is what
-// remembers it was told; Handoff clears it. The Blocked count is not touched:
-// the model didn't get stuck.
+// remembers it was told; Handoff, or the worker running again, clears it. The
+// Blocked count is not touched: the model didn't get stuck.
 // Two scans at once may both send it; rare and harmless.
 func NotifyOutOfUsage(dataDir string, projects []agent.Project) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
+	dir := agent.ReportsDir(dataDir)
 	var errs []error
 	for _, p := range projects {
 		for _, a := range p.Agents {
-			r := a.Report
-			if a.OutOfUsage == "" || r == nil || (r.Status == agent.StatusBlocked && strings.HasPrefix(r.Msg, outOfUsage)) {
+			if a.Report == nil {
 				continue
 			}
+			key := strings.TrimPrefix(a.PaneID, "%")
+			// Read again: an earlier send took seconds, and the worker may have reported since.
+			r := agent.ReadReport(dir, key)
+			if r == nil {
+				continue
+			}
+			told := r.Status == agent.StatusBlocked && strings.HasPrefix(r.Msg, outOfUsage)
 			u := *r
+			switch {
+			case told && a.State == state.Thinking: // resumed without a handoff: report the next run-out too
+				u.Status, u.Msg, u.TS = "", "", time.Time{}
+				errs = append(errs, agent.WriteReport(dir, key, u))
+				continue
+			case told || a.OutOfUsage == "":
+				continue
+			}
+			orch, err := orchestratorOf(dataDir, a.Session, a.PaneID)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			if orch != "" {
+				// Keys sent to a scrolled-up pane run copy-mode commands, and can
+				// hang on a prompt: try again next time.
+				if mode, err := tmuxOut("display-message", "-p", "-t", orch, "#{pane_in_mode}"); err != nil || mode != "0" {
+					errs = append(errs, err)
+					continue
+				}
+			}
 			u.Status, u.TS, u.Msg = agent.StatusBlocked, time.Now(), outOfUsage+a.OutOfUsage
-			if err := agent.WriteReport(agent.ReportsDir(dataDir), strings.TrimPrefix(a.PaneID, "%"), u); err != nil {
+			if err := agent.WriteReport(dir, key, u); err != nil {
 				errs = append(errs, err)
 				continue
 			}
@@ -69,7 +104,8 @@ func NotifyOutOfUsage(dataDir string, projects []agent.Project) error {
 			line := fmt.Sprintf(`[report] %s blocked: its CLI (%s) is out of usage: %q. Check its pane, then hand it off: %s handoff %s --cli <cli> --model <model>`,
 				a.WindowName, strings.TrimSpace(cli+" "+model), a.OutOfUsage, exe, a.WindowName)
 			if _, err := tellOrchestrator(dataDir, a.Session, a.PaneID, line); err != nil {
-				errs = append(errs, err)
+				// Not told: put the record back so the next scan tries again.
+				errs = append(errs, err, agent.WriteReport(dir, key, *r))
 			}
 		}
 	}

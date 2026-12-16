@@ -206,15 +206,20 @@ agent conversations in those panes.
   at once), and every interval scans and notifies until `tmux list-sessions`
   fails. A scan sets an agent's `OutOfUsage` (also in the scan JSON) when it has
   a worker record, is not thinking, and one of the last 15 non-empty lines of
-  its captured pane matches, ignoring case, `hit your (word )?limit`, `usage
-  limit reached`, `quota reached` or `RESOURCE_EXHAUSTED` (not the "less than
-  5% left" warnings); the value is that line, whitespace squeezed. For each one
-  not already told, the record gets `status=blocked` and `msg=out of usage:
-  <line>` (the `blocked` count is unchanged), and the orchestrator pane gets
+  its captured pane opens (after glyphs) with a limit message such as "You've
+  hit your … limit", "usage limit reached", "quota reached/exceeded" or "out of
+  usage credits", or holds `RESOURCE_EXHAUSTED (code 429)` (not the "less than
+  5% left" warnings, nor Claude's "fast limit"); the value is that line,
+  whitespace squeezed. For each one not already told, the record gets
+  `status=blocked` and `msg=out of usage: <line>` (the `blocked` count is
+  unchanged), even over an earlier `done`, and the orchestrator pane gets
   `[report] <window> blocked: its CLI (<cli> <model>) is out of usage: "<line>".
   Check its pane, then hand it off: <agent-monitor> handoff <window> --cli <cli>
-  --model <model>`. `handoff` clears the status, so a later run-out is reported
-  again. An orchestrator that runs out itself is not reported.
+  --model <model>`. While the orchestrator pane is in copy mode, or if typing
+  fails, the record is left as it was and the next scan tries again. `handoff`,
+  or a scan seeing that worker thinking, clears the status, so a later run-out
+  is reported again. An orchestrator that runs out itself is not reported.
+
 ## 5. Time tracking
 
 - Every lane transition is journaled (append-only) to the lane-events log.

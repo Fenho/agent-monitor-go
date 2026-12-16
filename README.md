@@ -116,7 +116,7 @@ agent-monitor role
 agent-monitor handoff fix-login --cli codex --model gpt-6.3-astra
 ```
 
-A CLI stopped on a usage limit can't report, so `agent-monitor watch` does it: every 30s (`--interval` to change) it looks at the bottom of each dispatched worker's pane, and on a usage-limit message from Claude Code, Codex or agy it marks the worker `blocked` (`out of usage: …`, not counted in the scorecard's Blocked) and types one `[report]` line into the orchestrator pane. Only one runs at a time, and it exits with the tmux server. Start it from `~/.tmux.conf`:
+A CLI stopped on a usage limit can't report, so `agent-monitor watch` does it: every 30s (`--interval` to change) it looks at the bottom of each dispatched worker's pane, and on a usage-limit message from Claude Code, Codex or agy it marks the worker `blocked` (`out of usage: …`, not counted in the scorecard's Blocked) and types one `[report]` line into the orchestrator pane. Only one runs at a time (per data dir, watching one tmux server), and it exits with the tmux server; after rebuilding, stop the old one (`pkill -f 'agent-monitor watch'`) and start it again. Start it from `~/.tmux.conf`:
 
 ```tmux
 run-shell -b '/path/to/agent-monitor watch'

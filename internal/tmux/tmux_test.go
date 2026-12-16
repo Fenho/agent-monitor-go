@@ -2,6 +2,7 @@ package tmux
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -440,6 +441,12 @@ func TestUsageLimit(t *testing.T) {
 		"■ You've hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits",
 		"error: Third-party quota reached. Please switch to Gemini models to continue.",
 		"RESOURCE_EXHAUSTED (code 429): quota exceeded",
+		"You've hit your channel's monthly spend limit",
+		"You've reached your Fable limit for this week",
+		"You're out of extra usage",
+		"You've reached your usage limit. Increase your limits to continue.",
+		"Quota exceeded. Check your plan and billing details.",
+		"You have exhausted your quota on this model.",
 	} {
 		if got := usageLimitLine("● working\n  ⎿  " + msg + footer); !strings.HasSuffix(got, msg) {
 			t.Errorf("usageLimitLine(%q) = %q", msg, got)
@@ -449,6 +456,8 @@ func TestUsageLimit(t *testing.T) {
 		"codex warning":  "⚠ Heads up, you have less than 5% of your 5h limit left" + footer,
 		"claude warning": "You've used 90% of your weekly limit · resets 9am" + footer,
 		"further up":     "You've hit your usage limit.\n" + strings.Repeat("output\n\n", 20),
+		"worker's prose": `● Done. watch now matches "usage limit reached" and RESOURCE_EXHAUSTED.` + footer,
+		"fast mode":      "You've hit your fast limit" + footer,
 	} {
 		if got := usageLimitLine(tail); got != "" {
 			t.Errorf("%s: got %q, want none", name, got)
@@ -456,34 +465,70 @@ func TestUsageLimit(t *testing.T) {
 	}
 }
 
-// No tmux server is reachable here, so tellOrchestrator fails: an error from the
-// first call means it tried to notify, none from the second means it didn't.
+// A private tmux server: the orchestrator pane runs cat, so what is typed shows.
 func TestNotifyOutOfUsage(t *testing.T) {
-	t.Setenv("TMUX", "")
-	t.Setenv("TMUX_TMPDIR", t.TempDir())
-	dir := t.TempDir()
-	reports := agent.ReportsDir(dir)
-	if err := agent.WriteReport(reports, "7", agent.Report{Session: "s", Window: "w", CLI: "claude", Blocked: 2}); err != nil {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("no tmux")
+	}
+	sock, err := os.MkdirTemp("/tmp", "am") // short: socket paths are limited
+	if err != nil {
 		t.Fatal(err)
 	}
-	scan := func() []agent.Project {
-		return []agent.Project{{Session: "s", Agents: []agent.Agent{{
-			PaneID: "%7", Session: "s", WindowName: "w",
-			Report: agent.ReadReport(reports, "7"), OutOfUsage: "You've hit your usage limit.",
-		}}}}
+	t.Setenv("TMUX", "")
+	t.Setenv("TMUX_TMPDIR", sock)
+	t.Cleanup(func() { _, _ = tmuxOut("kill-server"); os.RemoveAll(sock) })
+	tm := func(args ...string) string {
+		out, err := tmuxOut(args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
 	}
-	if err := NotifyOutOfUsage(dir, scan()); err == nil {
-		t.Error("first call did not try to notify")
+	orch := tm("-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "s", "-x", "400", "stty -echo; exec cat")
+	worker := tm("split-window", "-d", "-P", "-F", "#{pane_id}", "-t", orch, "exec sleep 60")
+	time.Sleep(500 * time.Millisecond) // let stty run
+
+	dir := t.TempDir()
+	reports, key := agent.ReportsDir(dir), strings.TrimPrefix(worker, "%")
+	if err := agent.WriteStages(filepath.Join(dir, "stages"), map[string]agent.Role{orch: agent.Orchestrator}); err != nil {
+		t.Fatal(err)
 	}
-	r := agent.ReadReport(reports, "7")
-	if r.Status != agent.StatusBlocked || r.Msg != "out of usage: You've hit your usage limit." || r.Blocked != 2 {
-		t.Errorf("record = %+v", r)
+	if err := agent.WriteReport(reports, key, agent.Report{Session: "s", Window: "w", CLI: "claude", Blocked: 2}); err != nil {
+		t.Fatal(err)
 	}
-	before, _ := os.ReadFile(filepath.Join(reports, "7"))
-	if err := NotifyOutOfUsage(dir, scan()); err != nil {
-		t.Errorf("second call notified again: %v", err)
+	notify := func(st state.State, line string) *agent.Report {
+		err := NotifyOutOfUsage(dir, []agent.Project{{Session: "s", Agents: []agent.Agent{{
+			PaneID: worker, Session: "s", WindowName: "w", State: st,
+			Report: agent.ReadReport(reports, key), OutOfUsage: line,
+		}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(200 * time.Millisecond)
+		return agent.ReadReport(reports, key)
 	}
-	if after, _ := os.ReadFile(filepath.Join(reports, "7")); string(after) != string(before) {
-		t.Errorf("record rewritten:\n%s", after)
+	typed := func() int { return strings.Count(tm("capture-pane", "-p", "-J", "-t", orch, "-S", "-"), "[report]") }
+	const limit = "You've hit your usage limit."
+
+	tm("copy-mode", "-t", orch)
+	if r := notify(state.Idle, limit); r.Status != "" {
+		t.Errorf("scrolled-up orchestrator: record = %+v, want untouched", r)
+	}
+	tm("send-keys", "-t", orch, "-X", "cancel")
+
+	r := notify(state.Idle, limit)
+	if r.Status != agent.StatusBlocked || r.Msg != "out of usage: "+limit || r.Blocked != 2 || typed() != 1 {
+		t.Errorf("first call: typed %d, record = %+v", typed(), r)
+	}
+	before, _ := os.ReadFile(filepath.Join(reports, key))
+	notify(state.Idle, limit)
+	if after, _ := os.ReadFile(filepath.Join(reports, key)); string(after) != string(before) || typed() != 1 {
+		t.Errorf("second call: typed %d, record:\n%s", typed(), after)
+	}
+	if r := notify(state.Thinking, ""); r.Status != "" || r.Blocked != 2 {
+		t.Errorf("running again: record = %+v, want cleared", r)
+	}
+	if notify(state.Idle, limit); typed() != 2 {
+		t.Errorf("second run-out: typed %d, want 2", typed())
 	}
 }

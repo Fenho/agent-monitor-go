@@ -433,8 +433,8 @@ func TestAddWait(t *testing.T) {
 func TestUsageLimit(t *testing.T) {
 	footer := "\n╭──────╮\n│ >    │\n╰──────╯\n  ? for shortcuts\n\n\n"
 	for _, msg := range []string{
-		"You've hit your 5-hour limit · resets 2:50pm (America/Santiago)",
-		"You've hit your weekly limit · resets Dec 20 at 9am (America/Santiago)",
+		"You've hit your 5-hour limit · resets 2:50pm (Europe/Lisbon)",
+		"You've hit your weekly limit · resets Dec 20 at 9am (Europe/Lisbon)",
 		"You've hit your usage limit.",
 		"You've hit your usage limit for gpt-6.3-astra.",
 		"■ You've hit your usage limit. Upgrade to Plus to continue using Codex.",

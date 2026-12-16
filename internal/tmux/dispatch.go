@@ -315,6 +315,9 @@ func Handoff(dataDir, callerPane, name string, w Worker) (string, error) {
 	return fmt.Sprintf("handed %s from %s to %s in %s:%s (%s)", name, from, strings.TrimSpace(w.CLI+" "+w.Model), session, name, pane), nil
 }
 
+// submitDelay is the pause between typing a line and pressing Enter (see tellOrchestrator).
+var submitDelay = 1500 * time.Millisecond
+
 const takeoverMark = "The task, as first given:\n\n"
 
 // takeoverPrompt turns a saved worker prompt into the prompt for the agent
@@ -472,7 +475,7 @@ func tellOrchestrator(dataDir, session, pane, line string) (orch string, err err
 	// Claude Code and Codex read an Enter that arrives soon after the typed
 	// burst as part of a paste and don't submit. Checked live: Claude Code
 	// submits 300ms apart, Codex needs longer (1.5s submits).
-	time.Sleep(1500 * time.Millisecond)
+	time.Sleep(submitDelay)
 	_, err = tmuxOut("send-keys", "-t", orch, "Enter")
 	return orch, err
 }

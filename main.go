@@ -113,20 +113,28 @@ func main() {
 	}
 }
 
-// runWorkflow runs `dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <m>] [--type <t>] [--mcp <server>]...` (prompt on stdin) or
+// runWorkflow runs `dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <m>] [--type <t>] [--mcp <server>]... [--prompt-file <path>]` (prompt from the file, else stdin) or
 // `report <done|blocked> <message...>` as the tmux pane in $TMUX_PANE.
 func runWorkflow(dataDir, cmd string, args []string) (string, error) {
-	pane := os.Getenv("TMUX_PANE")
+	pane, err := tmux.CallerPane()
+	if err != nil {
+		return "", err
+	}
 	if cmd == "report" {
 		if len(args) < 2 {
 			return "", fmt.Errorf("usage: agent-monitor report <done|blocked> <message>")
 		}
 		return tmux.Report(dataDir, pane, args[0], strings.Join(args[1:], " "))
 	}
-	var name, dir string
+	var name, dir, promptFile string
 	var w tmux.Worker
 	for i := 0; i < len(args); i++ {
 		switch {
+		case args[i] == "--prompt-file" && i+1 < len(args):
+			// A file, not stdin, keeps the command one plain line that Codex's
+			// and agy's allow rules can match.
+			i++
+			promptFile = args[i]
 		case args[i] == "--dir" && i+1 < len(args):
 			i++
 			dir = args[i]
@@ -145,10 +153,15 @@ func runWorkflow(dataDir, cmd string, args []string) (string, error) {
 		case name == "":
 			name = args[i]
 		default:
-			return "", fmt.Errorf("usage: agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <model>] [--type <task type>] [--mcp <server>]... < prompt")
+			return "", fmt.Errorf("usage: agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <model>] [--type <task type>] [--mcp <server>]... [--prompt-file <path> | < prompt]")
 		}
 	}
-	prompt, err := io.ReadAll(os.Stdin)
+	var prompt []byte
+	if promptFile != "" {
+		prompt, err = os.ReadFile(promptFile)
+	} else {
+		prompt, err = io.ReadAll(os.Stdin)
+	}
 	if err != nil {
 		return "", err
 	}

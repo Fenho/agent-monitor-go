@@ -369,3 +369,14 @@ func TestCodexHookTransitions(t *testing.T) {
 		}
 	}
 }
+
+func TestPaneForThread(t *testing.T) {
+	id := "01a27aff-8b41-7c52-8cfb-26b0ad2192bf"
+	listing := "%1\tzsh\n%2\t01a27aff-1111-7c52-8cfb-26b0a... | other | agendalo\n%3\t01a27aff-8b41-7c52-8cfb-26b0a... | Checking ... | agendalo\n%4\t01a2"
+	if got := paneForThread(listing, id); got != "%3" {
+		t.Errorf("paneForThread = %q, want %%3", got)
+	}
+	if got := paneForThread("%4\t01a2 | short\n%5\tRun test setup | agendalo", id); got != "" {
+		t.Errorf("paneForThread matched %q, want none", got)
+	}
+}

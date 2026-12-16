@@ -142,22 +142,24 @@ agent conversations in those panes.
   with no recoverable agents keeps the previous file.
 - **restore** finds each saved position among the restored panes and, unless an
   agent already runs there, types `cd <cwd> && claude --resume <id>`,
-  `agy --resume <id>` (or `agy --continue`), `gemini --resume [<id>]`, or `codex resume -- <id>`. It
+  `agy --remote-control --resume <id>` (or `agy --remote-control --continue`), `gemini --resume [<id>]`, or `codex resume -- <id>`. It
   then re-keys `stages`, `stage-events` and `reports/` to the new pane ids
   (dropping unsaved ones) and journals each task's original start, so shipped
   time still counts from before the crash.
 
 ## 4b. Orchestrator workflow (dispatch / report)
 
-- `agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <model>] [--type <task type>] [--mcp <server>]...`, prompt on stdin, is run by
-  the orchestrator from its Bash tool (so `$TMUX_PANE` is its pane). It marks
+- `agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <model>] [--type <task type>] [--mcp <server>]...`, prompt on stdin or from `--prompt-file <path>`, is run by
+  the orchestrator from its Bash tool (so `$TMUX_PANE` is its pane; under Codex,
+  whose shared daemon has another pane's `$TMUX_PANE`, the pane whose title starts
+  with `$CODEX_THREAD_ID`, shortened to 29 characters plus "..."). It marks
   the caller as its session's orchestrator, fails if the session already has a
   window called `<name>`, writes `$DATA_DIR/prompts/<session>-<name>-<unix>.md`
   (the prompt plus the worker protocol: work in the window, ask the user for
   their decisions, verify with a fresh subagent, then `report done|blocked`),
   and opens a new window `<name>` in that session (`--dir`, default the
   caller's cwd) running `claude --permission-mode auto -n <name> [--model <m>]
-  "<prompt>"` (`--cli claude`) or `agy --mode auto [--model <m>]
+  "<prompt>"` (`--cli claude`) or `agy --mode auto --remote-control [--model <m>]
   -i "<prompt>"` (`--cli agy`, the default; `-i` takes the next token, so the prompt stays
   last, and agy has no `-n`), or `codex [--model <m>] -- "<prompt>"`
   (`--cli codex`, using its configured permissions). `--model` and `--type` match

@@ -96,7 +96,8 @@ when you navigate directly in tmux.
 Talk to one agent per project (press `o` on it, or just run `dispatch` from it). It hands each planned task to a worker in its own tmux window of the same session:
 
 ```bash
-# orchestrator, from its Bash tool: prompt on stdin, optional --dir (default: its cwd),
+# orchestrator, from its Bash tool: prompt on stdin or --prompt-file <path> (a plain
+# one-line command that Codex's and agy's allow rules can match), optional --dir (default: its cwd),
 # --cli claude|agy|codex (default agy), --model, --type (task type for the scorecard)
 # and --mcp <server> to pre-approve a project MCP server (claude only)
 agent-monitor dispatch fix-login --dir ~/code/app --cli codex --type bugfix <<'EOF'
@@ -108,7 +109,7 @@ agent-monitor report done "redirect fixed; proof in tests/login_test.go"
 agent-monitor report blocked "which auth provider should win?"
 ```
 
-The report is saved for the dashboard and typed into the orchestrator pane as `[report] <window> <status>: <message>`. A worker is `WORKING` while it runs, `READY` once it reports `done`, and `NEEDS YOU` when it waits, reports `blocked`, or stops without reporting. Its report message shows under its card. For `--cli agy` in a git worktree of a repo you already trust in agy, dispatch trusts the worktree for that session only (agy otherwise asks again for every new folder; nothing is saved to its settings). Prompts are kept in `$DATA_DIR/prompts/`. Each worker's record (how it was dispatched, its latest report, and how many times it reported `done`) is in `$DATA_DIR/reports/`; on ship it becomes a `scorecard.md` row the orchestrator can use to route task types to the CLI and model that do them best.
+The report is saved for the dashboard and typed into the orchestrator pane as `[report] <window> <status>: <message>`. A worker is `WORKING` while it runs, `READY` once it reports `done`, and `NEEDS YOU` when it waits, reports `blocked`, or stops without reporting. Its report message shows under its card. For `--cli agy` in a git worktree of a repo you already trust in agy, dispatch trusts the worktree for that session only (agy otherwise asks again for every new folder; nothing is saved to its settings). Codex runs every session's commands in its shared background server, whose `$TMUX_PANE` is wherever that server started, so under Codex `dispatch` and `report` find their pane by the thread id in its title instead. Put it first in `~/.codex/config.toml`: `[tui] terminal_title = ["thread-id", "thread-name", "project-name"]`. Prompts are kept in `$DATA_DIR/prompts/`. Each worker's record (how it was dispatched, its latest report, and how many times it reported `done`) is in `$DATA_DIR/reports/`; on ship it becomes a `scorecard.md` row the orchestrator can use to route task types to the CLI and model that do them best.
 
 ---
 
@@ -268,7 +269,7 @@ Each save records the running conversation ID, working directory, agent kind, an
 Subcommands:
 - `agent-monitor` — Launch the TUI dashboard
 - `agent-monitor scan` — Print discovered agents as JSON (handy for debugging/scripting)
-- `agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <m>] [--type <t>] [--mcp <server>]...` / `report <done|blocked> <message>` — Orchestrator workflow (see above)
+- `agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <m>] [--type <t>] [--mcp <server>]... [--prompt-file <path>]` / `report <done|blocked> <message>` — Orchestrator workflow (see above)
 - `agent-monitor save` / `restore` — `tmux-resurrect` crash recovery hooks
 - `agent-monitor hook` / `seen [pane_id]` — Lifecycle hook receiver and `DONE` acknowledger
 

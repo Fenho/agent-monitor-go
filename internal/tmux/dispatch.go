@@ -167,9 +167,9 @@ func Dispatch(dataDir, callerPane, name, dir, prompt string, w Worker) (string, 
 	case callerPane == "":
 		return "", fmt.Errorf("$TMUX_PANE is not set: run dispatch from a tmux pane")
 	case strings.TrimSpace(name) == "":
-		return "", fmt.Errorf("usage: agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <model>] [--type <task type>] [--mcp <server>]... < prompt")
+		return "", fmt.Errorf("usage: agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <model>] [--type <task type>] [--mcp <server>]... [--prompt-file <path> | < prompt]")
 	case strings.TrimSpace(prompt) == "":
-		return "", fmt.Errorf("empty prompt: pipe the task prompt on stdin")
+		return "", fmt.Errorf("empty prompt: pass --prompt-file or pipe the task prompt on stdin")
 	}
 	session, err := tmuxOut("display-message", "-p", "-t", callerPane, "#{session_name}")
 	if err != nil {
@@ -227,6 +227,40 @@ func Dispatch(dataDir, callerPane, name, dir, prompt string, w Worker) (string, 
 
 func safeName(s string) string { return strings.ReplaceAll(s, "/", "_") }
 
+// CallerPane is the tmux pane this command was run from. Codex runs every
+// session's commands in one shared daemon, whose $TMUX_PANE is wherever the
+// daemon started, so under Codex it is the pane whose title starts with the
+// thread id (tui.terminal_title = ["thread-id", ...] in ~/.codex/config.toml).
+func CallerPane() (string, error) {
+	id := os.Getenv("CODEX_THREAD_ID")
+	if id == "" {
+		return os.Getenv("TMUX_PANE"), nil
+	}
+	out, err := tmuxOut("list-panes", "-a", "-F", "#{pane_id}\t#{pane_title}")
+	if err != nil {
+		return "", err
+	}
+	if p := paneForThread(out, id); p != "" {
+		return p, nil
+	}
+	return "", fmt.Errorf("no tmux pane title shows Codex thread %s: put \"thread-id\" first in tui.terminal_title in ~/.codex/config.toml and restart that Codex", id)
+}
+
+// paneForThread finds, in "<pane id>\t<title>" lines, the pane whose title
+// starts with thread id. Codex shortens the id to its first 29 characters plus
+// "...", which still tells live threads apart.
+func paneForThread(listing, id string) string {
+	for _, l := range strings.Split(listing, "\n") {
+		pane, title, _ := strings.Cut(l, "\t")
+		first, _, _ := strings.Cut(title, " | ")
+		first = strings.TrimSuffix(strings.TrimSuffix(first, "..."), "…")
+		if len(first) >= 20 && strings.HasPrefix(id, first) {
+			return pane
+		}
+	}
+	return ""
+}
+
 // Report records the caller's report for the dashboard and, when its session
 // has another pane as orchestrator, types it there.
 func Report(dataDir, pane, status, msg string) (string, error) {
@@ -269,9 +303,10 @@ func Report(dataDir, pane, status, msg string) (string, error) {
 	if _, err := tmuxOut("send-keys", "-t", orch, "-l", fmt.Sprintf("[report] %s %s: %s", window, status, msg)); err != nil {
 		return "", err
 	}
-	// Claude Code reads an Enter that arrives with the typed burst as part of a
-	// paste and doesn't submit; checked live, 300ms apart submits.
-	time.Sleep(300 * time.Millisecond)
+	// Claude Code and Codex read an Enter that arrives soon after the typed
+	// burst as part of a paste and don't submit. Checked live: Claude Code
+	// submits 300ms apart, Codex needs longer (1.5s submits).
+	time.Sleep(1500 * time.Millisecond)
 	if _, err := tmuxOut("send-keys", "-t", orch, "Enter"); err != nil {
 		return "", err
 	}

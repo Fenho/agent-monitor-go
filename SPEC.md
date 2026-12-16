@@ -43,7 +43,8 @@ Runs as a tmux popup. macOS first (uses `afplay` for sound). Shells out to
   card after the label (`low`, `med`, `high`, `xhigh`, `max`; unknown shows
   nothing; Gemini CLI is not read). The dashboard never changes it.
   - Claude Code: the session id from `~/.claude/sessions/<pid>.json`
-    (`CLAUDE_CONFIG_DIR`), then `effort.level` in
+    (`CLAUDE_CONFIG_DIR`; for a pane attached to a background job, the job's
+    session), then `effort.level` in
     `~/.cache/agent-usage/claude-sessions/<session id>.json`, the status line
     input, which the user's status line script must save there.
   - Codex: `effort` of the last `turn_context` record in the thread's rollout

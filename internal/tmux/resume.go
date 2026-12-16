@@ -34,6 +34,9 @@ type claudeSession struct {
 	SessionID string `json:"sessionId"`
 	Cwd       string `json:"cwd"`
 	StartedAt int64  `json:"startedAt"` // unix ms
+	// JobID names a background session; ParkedJobID is the one a pane switched to.
+	JobID       string `json:"jobId"`
+	ParkedJobID string `json:"parkedJobId"`
 }
 
 func claudeDir() string {

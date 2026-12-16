@@ -37,6 +37,20 @@ func TestClaudeEffortFromSessionCacheFile(t *testing.T) {
 	check(t, effortOf(agent.KindClaude, "43", "", "", "", ""), "") // no session file
 }
 
+func TestClaudeEffortOfTheBackgroundJobAPaneShows(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	put(t, filepath.Join(home, ".claude/sessions/1.json"), `{"sessionId":"aa","parkedJobId":"bb22"}`)
+	put(t, filepath.Join(home, ".claude/sessions/2.json"), `{"sessionId":"bb22-cc","jobId":"bb22"}`)
+	for id, level := range map[string]string{"aa": "low", "bb22-cc": "max"} {
+		put(t, filepath.Join(home, ".cache/agent-usage/claude-sessions", id+".json"), `{"effort":{"level":"`+level+`"}}`)
+	}
+	check(t, effortOf(agent.KindClaude, "1", "", "claude", "", ""), "max")                  // parked
+	check(t, effortOf(agent.KindClaude, "3", "", "/bin/claude attach bb22", "", ""), "max") // attached
+	check(t, effortOf(agent.KindClaude, "3", "", "claude attach ffff", "", ""), "")
+}
+
 func TestCodexEffortFromLastTurnContextInRollout(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("CODEX_HOME", home)

@@ -19,7 +19,7 @@ import (
 func effortOf(kind agent.Kind, pid, paneTitle, cmd, codexSession, agyLog string) string {
 	switch kind {
 	case agent.KindClaude:
-		return claudeEffort(pid)
+		return claudeEffort(pid, cmd)
 	case agent.KindCodex:
 		return codexEffort(codexSession, paneTitle)
 	case agent.KindAntigravity:
@@ -37,15 +37,42 @@ func envDir(env, fallback string) string {
 
 var safeID = regexp.MustCompile(`^[0-9a-fA-F-]+$`)
 
-// claudeEffort looks up the pid's session id in Claude Code's own session file,
-// then reads the status line input that ~/.claude/statusline-command.sh saved
-// for that session.
-func claudeEffort(pid string) string {
-	var s struct {
-		SessionID string `json:"sessionId"`
+var claudeAttach = regexp.MustCompile(` attach ([0-9a-f]+)\b`)
+
+// claudeSessionID is the session a claude process shows, from Claude Code's own
+// per-pid session files. A pane attached to a background job (`claude attach
+// <id>`, or a session parked on one) shows that job's session, not its own.
+func claudeSessionID(pid, cmd string) string {
+	dir := filepath.Join(claudeDir(), "sessions")
+	read := func(path string) (s claudeSession) {
+		data, _ := os.ReadFile(path)
+		_ = json.Unmarshal(data, &s)
+		return s
 	}
-	data, _ := os.ReadFile(filepath.Join(envDir("CLAUDE_CONFIG_DIR", ".claude"), "sessions", pid+".json"))
-	if json.Unmarshal(data, &s) != nil || !safeID.MatchString(s.SessionID) {
+	var job string
+	if m := claudeAttach.FindStringSubmatch(cmd); m != nil {
+		job = m[1]
+	} else {
+		s := read(filepath.Join(dir, pid+".json"))
+		if s.ParkedJobID == "" {
+			return s.SessionID
+		}
+		job = s.ParkedJobID
+	}
+	files, _ := filepath.Glob(filepath.Join(dir, "*.json"))
+	for _, f := range files {
+		if s := read(f); s.JobID == job {
+			return s.SessionID
+		}
+	}
+	return ""
+}
+
+// claudeEffort reads the status line input that ~/.claude/statusline-command.sh
+// saved for the pane's session.
+func claudeEffort(pid, cmd string) string {
+	id := claudeSessionID(pid, cmd)
+	if !safeID.MatchString(id) {
 		return ""
 	}
 	var line struct {
@@ -53,7 +80,7 @@ func claudeEffort(pid string) string {
 			Level string `json:"level"`
 		} `json:"effort"`
 	}
-	data, _ = os.ReadFile(filepath.Join(os.Getenv("HOME"), ".cache", "agent-usage", "claude-sessions", s.SessionID+".json"))
+	data, _ := os.ReadFile(filepath.Join(os.Getenv("HOME"), ".cache", "agent-usage", "claude-sessions", id+".json"))
 	_ = json.Unmarshal(data, &line)
 	return line.Effort.Level
 }

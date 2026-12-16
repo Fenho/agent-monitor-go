@@ -65,7 +65,7 @@ func main() {
 
 	// `dispatch` (orchestrator), `report` (worker) and `role` (either) are the
 	// CLI half of the orchestrator workflow; see internal/tmux/dispatch.go.
-	if len(os.Args) > 1 && (os.Args[1] == "dispatch" || os.Args[1] == "report" || os.Args[1] == "role") {
+	if len(os.Args) > 1 && (os.Args[1] == "dispatch" || os.Args[1] == "report" || os.Args[1] == "role" || os.Args[1] == "handoff") {
 		out, err := runWorkflow(cfg.DataDir, os.Args[1], os.Args[2:])
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "agent-monitor:", err)
@@ -114,7 +114,7 @@ func main() {
 }
 
 // runWorkflow runs `dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <m>] [--type <t>] [--mcp <server>]... [--prompt-file <path>]` (prompt from the file, else stdin) or
-// `report <done|blocked> <message...>` or `role` as the calling tmux pane.
+// `report <done|blocked> <message...>`, `role` or `handoff <name> [--cli] [--model]` as the calling tmux pane.
 func runWorkflow(dataDir, cmd string, args []string) (string, error) {
 	pane, err := tmux.CallerPane()
 	if err != nil {
@@ -158,6 +158,9 @@ func runWorkflow(dataDir, cmd string, args []string) (string, error) {
 		default:
 			return "", fmt.Errorf("usage: agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <model>] [--type <task type>] [--mcp <server>]... [--prompt-file <path> | < prompt]")
 		}
+	}
+	if cmd == "handoff" {
+		return tmux.Handoff(dataDir, pane, name, w)
 	}
 	var prompt []byte
 	if promptFile != "" {

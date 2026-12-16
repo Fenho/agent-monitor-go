@@ -277,10 +277,10 @@ func TestWorkerCommandAndProtocol(t *testing.T) {
 		{Worker{CLI: "claude", Model: "haiku"}, `claude --permission-mode auto -n 'fix-it' --model haiku "$(cat '/p.md')"`},
 		{Worker{CLI: "claude", MCP: []string{"vikunja", "db_2"}}, `claude --permission-mode auto -n 'fix-it' --settings '{"enabledMcpjsonServers":["vikunja","db_2"]}' "$(cat '/p.md')"`},
 		{Worker{CLI: "claude", Model: "opus", MCP: []string{"v"}}, `claude --permission-mode auto -n 'fix-it' --model opus --settings '{"enabledMcpjsonServers":["v"]}' "$(cat '/p.md')"`},
-		{Worker{}, `agy --mode auto --remote-control -i "$(cat '/p.md')"`},
-		{Worker{CLI: "agy"}, `agy --mode auto --remote-control -i "$(cat '/p.md')"`},
-		{Worker{CLI: "agy", Model: "gemini-4-neon-low"}, `agy --mode auto --remote-control --model gemini-4-neon-low -i "$(cat '/p.md')"`},
-		{Worker{CLI: "agy", Model: "m", TrustDir: "/w/a b"}, `agy --mode auto --remote-control --model m --settings '{"trustedWorkspaces":["/w/a b"]}' -i "$(cat '/p.md')"`},
+		{Worker{}, `agy --mode auto -i "$(cat '/p.md')"`},
+		{Worker{CLI: "agy"}, `agy --mode auto -i "$(cat '/p.md')"`},
+		{Worker{CLI: "agy", Model: "gemini-4-neon-low"}, `agy --mode auto --model gemini-4-neon-low -i "$(cat '/p.md')"`},
+		{Worker{CLI: "agy", Model: "m", TrustDir: "/w/a b"}, `agy --mode auto --model m --settings '{"trustedWorkspaces":["/w/a b"]}' -i "$(cat '/p.md')"`},
 		{Worker{CLI: "agy", MCP: []string{"v"}}, ""},
 		{Worker{CLI: "codex"}, `codex -- "$(cat '/p.md')"`},
 		{Worker{CLI: "codex", Model: "gpt-5"}, `codex --model gpt-5 -- "$(cat '/p.md')"`},
@@ -393,5 +393,23 @@ func TestRole(t *testing.T) {
 		if got, err := Role(dir, pane); err != nil || got != want {
 			t.Errorf("Role(%s) = %q, %v; want %q", pane, got, err, want)
 		}
+	}
+}
+
+func TestTakeoverPrompt(t *testing.T) {
+	saved := "/full-auto CAJ-6 docs/plans/x.md\n\n" + workerProtocol("/am", "CAJ-6")
+	first := takeoverPrompt(saved, "claude claude-sonnet-5-5-medium")
+	if !strings.Contains(first, "(claude claude-sonnet-5-5-medium)") || !strings.HasSuffix(first, takeoverMark+"/full-auto CAJ-6 docs/plans/x.md") {
+		t.Fatalf("first takeover:\n%s", first)
+	}
+	second := takeoverPrompt(first+"\n\n"+workerProtocol("/am", "CAJ-6"), "codex")
+	if strings.Count(second, "You are taking over") != 1 || !strings.HasSuffix(second, takeoverMark+"/full-auto CAJ-6 docs/plans/x.md") {
+		t.Fatalf("second takeover stacked or lost the task:\n%s", second)
+	}
+	if got := handedOff("claude", "codex"); got != "claude→codex" {
+		t.Errorf("handedOff = %q", got)
+	}
+	if got := handedOff("agy", "agy"); got != "agy" {
+		t.Errorf("handedOff same = %q", got)
 	}
 }

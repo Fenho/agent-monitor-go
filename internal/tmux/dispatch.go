@@ -45,6 +45,7 @@ You are the worker for task %[2]s, launched by this project's orchestrator into 
 - Done: run `+"`%[1]s report done \"<one line: what is done and where the proof is>\"`"+`.
 - Stuck after an honest try, or blocked on a decision: run `+"`%[1]s report blocked \"<what you need>\"`"+` and wait.
 - If you are resumed with fixes, report again when they are done.
+- Your usage can run out at any moment, and another agent then takes over from what is on disk. Commit each step that works (WIP commits are fine), and keep a `+"`## Progress`"+` section at the end of the plan current (PROGRESS.md if there is no plan): what is done, what you are on, what is next, and the decisions you made, with why.
 `, exe, name)
 }
 
@@ -90,7 +91,10 @@ func workerCommand(name, promptFile string, w Worker) (string, error) {
 			trust = fmt.Sprintf(` --settings '{"trustedWorkspaces":["%s"]}'`, w.TrustDir)
 		}
 		// -i takes the next token as its value, so the prompt must follow it directly.
-		return fmt.Sprintf(`agy --mode auto --remote-control%s%s -i "$(cat '%s')"`, model, trust, promptFile), nil
+		// No --remote-control: started together with -i, agy sometimes opens a
+		// second conversation for remote control, shows that one, and the prompt
+		// never runs (seen live). Type /remote-control in the window instead.
+		return fmt.Sprintf(`agy --mode auto%s%s -i "$(cat '%s')"`, model, trust, promptFile), nil
 	case "codex":
 		if len(w.MCP) > 0 {
 			return "", fmt.Errorf("--mcp only applies to claude workers")
@@ -226,6 +230,97 @@ func Dispatch(dataDir, callerPane, name, dir, prompt string, w Worker) (string, 
 }
 
 func safeName(s string) string { return strings.ReplaceAll(s, "/", "_") }
+
+// Handoff restarts worker window name, in the caller's session, on w's CLI and
+// model, in the same pane so its dashboard card and record stay. The prompt is
+// the worker's original task plus orders to continue from what it left on
+// disk: for a worker that ran out of usage or crashed mid-task.
+func Handoff(dataDir, callerPane, name string, w Worker) (string, error) {
+	if w.CLI == "" {
+		w.CLI = "agy"
+	}
+	switch {
+	case callerPane == "":
+		return "", fmt.Errorf("$TMUX_PANE is not set: run handoff from a tmux pane")
+	case strings.TrimSpace(name) == "":
+		return "", fmt.Errorf("usage: agent-monitor handoff <name> [--cli claude|agy|codex] [--model <model>]")
+	}
+	session, err := tmuxOut("display-message", "-p", "-t", callerPane, "#{session_name}")
+	if err != nil {
+		return "", err
+	}
+	// list-panes, not display-message: that one falls back to the current pane
+	// when the window doesn't exist.
+	out, err := tmuxOut("list-panes", "-t", "="+session+":="+name, "-F", "#{pane_id}\t#{pane_current_path}")
+	if err != nil {
+		return "", fmt.Errorf("no window %q in session %q", name, session)
+	}
+	pane, dir, _ := strings.Cut(strings.Split(out, "\n")[0], "\t")
+	key := strings.TrimPrefix(pane, "%")
+	old := agent.ReadReport(agent.ReportsDir(dataDir), key)
+	if old == nil {
+		return "", fmt.Errorf("window %q has no worker record: dispatch the task instead", name)
+	}
+	saved, _ := filepath.Glob(filepath.Join(dataDir, "prompts", safeName(session)+"-"+safeName(name)+"-*.md"))
+	if len(saved) == 0 {
+		return "", fmt.Errorf("no saved prompt for %q in %s", name, filepath.Join(dataDir, "prompts"))
+	}
+	slices.Sort(saved) // ponytail: names end in a unix time, the same width until 2286
+	b, err := os.ReadFile(saved[len(saved)-1])
+	if err != nil {
+		return "", err
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	file := filepath.Join(dataDir, "prompts", fmt.Sprintf("%s-%s-%d.md", safeName(session), safeName(name), time.Now().Unix()))
+	if w.CLI == "agy" {
+		w.TrustDir = agyTrustDir(dir)
+	}
+	cmd, err := workerCommand(name, file, w)
+	if err != nil {
+		return "", err
+	}
+	from := strings.TrimSpace(old.CLI + " " + old.Model)
+	if err := os.WriteFile(file, []byte(takeoverPrompt(string(b), from)+"\n\n"+workerProtocol(exe, name)), 0o644); err != nil {
+		return "", err
+	}
+	if _, err := tmuxOut("respawn-pane", "-k", "-t", pane, "-c", dir, cmd); err != nil {
+		return "", err
+	}
+	r := *old
+	r.CLI, r.Model = handedOff(old.CLI, w.CLI), handedOff(old.Model, w.Model)
+	r.Status, r.Msg, r.TS = "", "", time.Time{}
+	if err := agent.WriteReport(agent.ReportsDir(dataDir), key, r); err != nil {
+		return "", fmt.Errorf("worker restarted in %s but its record was not updated: %w", pane, err)
+	}
+	return fmt.Sprintf("handed %s from %s to %s in %s:%s (%s)", name, from, strings.TrimSpace(w.CLI+" "+w.Model), session, name, pane), nil
+}
+
+const takeoverMark = "The task, as first given:\n\n"
+
+// takeoverPrompt turns a saved worker prompt into the prompt for the agent
+// taking over: the original task (without the old protocol, and without an
+// earlier takeover's preamble) after orders to continue from the disk.
+func takeoverPrompt(saved, from string) string {
+	task, _, _ := strings.Cut(saved, "\n\n---\nYou are the worker for task ")
+	if i := strings.LastIndex(task, takeoverMark); i >= 0 {
+		task = task[i+len(takeoverMark):]
+	}
+	return "You are taking over this task from a worker (" + from + ") that stopped before finishing: it ran out of usage or crashed. " +
+		"Its work is on disk in this directory. First read the plan's Progress section (or PROGRESS.md), then `git log`, `git status` and `git diff`, " +
+		"to see what it finished and what it left half-done, and continue from there. Don't redo finished steps, and check any step it didn't commit before building on it.\n\n" +
+		takeoverMark + task
+}
+
+// handedOff records a handoff in the scorecard: "claude→codex".
+func handedOff(from, to string) string {
+	if from == "" || from == to {
+		return to
+	}
+	return from + "→" + to
+}
 
 // Role is the calling pane's role, so an agent can tell whether to plan and
 // dispatch or do the work itself: orchestrator or standing (marked on the

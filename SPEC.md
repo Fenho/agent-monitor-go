@@ -147,7 +147,7 @@ agent conversations in those panes.
   (dropping unsaved ones) and journals each task's original start, so shipped
   time still counts from before the crash.
 
-## 4b. Orchestrator workflow (dispatch / report)
+## 4b. Orchestrator workflow (dispatch / report / role / handoff)
 
 - `agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <model>] [--type <task type>] [--mcp <server>]...`, prompt on stdin or from `--prompt-file <path>`, is run by
   the orchestrator from its Bash tool (so `$TMUX_PANE` is its pane; under Codex,
@@ -159,7 +159,7 @@ agent conversations in those panes.
   their decisions, verify with a fresh subagent, then `report done|blocked`),
   and opens a new window `<name>` in that session (`--dir`, default the
   caller's cwd) running `claude --permission-mode auto -n <name> [--model <m>]
-  "<prompt>"` (`--cli claude`) or `agy --mode auto --remote-control [--model <m>]
+  "<prompt>"` (`--cli claude`) or `agy --mode auto [--model <m>]
   -i "<prompt>"` (`--cli agy`, the default; `-i` takes the next token, so the prompt stays
   last, and agy has no `-n`), or `codex [--model <m>] -- "<prompt>"`
   (`--cli codex`, using its configured permissions). `--model` and `--type` match
@@ -185,6 +185,20 @@ agent conversations in those panes.
 - Reports of panes that are no longer live are deleted after a refresh; the
   scan JSON shows each agent's latest report.
 
+
+- `agent-monitor role` prints the calling pane's role: `orchestrator` or
+  `standing` (its stage), `worker` (it has a report record) or `none`. Agents
+  check it before their first task, so a fresh session in the orchestrator's
+  pane plans and dispatches instead of building.
+- `agent-monitor handoff <name> [--cli] [--model]` is for a worker whose CLI ran
+  out of usage or crashed mid-task. It respawns window `<name>`'s pane in the
+  caller's session (same pane id, so the card and record stay) on the new CLI,
+  from the pane's cwd, with a new prompt file: the newest saved prompt's task
+  (cut before the worker protocol and after any earlier takeover preamble)
+  under orders to continue from the Progress section, `git log`, `git status`
+  and `git diff`, plus the worker protocol. The record's status and message are
+  cleared, and `cli`/`model` become `old→new`. The worker protocol has workers
+  commit each step and keep the plan's `## Progress` section current for this.
 ## 5. Time tracking
 
 - Every lane transition is journaled (append-only) to the lane-events log.

@@ -2,7 +2,7 @@
 
 # agent-monitor
 
-**A Kanban-style tmux dashboard for AI coding agents running across your projects.**  
+**A Kanban-style tmux (or Rex) dashboard for AI coding agents running across your projects.**  
 Monitor, navigate, track workers, and resume **Claude Code**, **Antigravity CLI (`agy`)**, **Gemini CLI (`gemini`)**, and **OpenAI Codex CLI (`codex`)** from a single popup.
 
 ![Go 1.25+](https://img.shields.io/badge/Go-1.25+-00ADD8?logo=go&logoColor=white)
@@ -39,7 +39,7 @@ When you have 5–15 coding agents scattered across tmux sessions, it's easy to 
 ### Requirements
 
 - **Go 1.25+** (to build)
-- **tmux**
+- **tmux**, or **[Rex](https://www.superlogical.com/rex)** (see [Run under Rex](#run-under-rex))
 - At least one of: **Claude Code** (`claude`), **Antigravity CLI** (`agy`), **Gemini CLI** (`gemini`), or **Codex CLI** (`codex`)
 
 Claude Code sessions from Agent View have a `bg` label. Attached sessions
@@ -75,6 +75,58 @@ The dashboard opens on the agent in your current pane, or the most recently
 visited agent that is still running. Opening the dashboard and jumping to an
 agent both record visits. The optional `seen` hooks below also record visits
 when you navigate directly in tmux.
+
+### Run under Rex
+
+Everything also works when the agents run in [Rex](https://www.superlogical.com/rex):
+agent-monitor picks Rex when it runs in a Rex terminal (`$REX_BLOCK`) and tmux
+when it runs in tmux (`$TMUX`); with both, the nearer one. Add to
+`~/.config/rex/init.lua` (replace `/path/to/agent-monitor`), then `rex config reload`:
+
+```lua
+-- agent-monitor dashboard: ctrl+a a opens it floating, with the agent you were in selected.
+rex.action{
+  name = "agent_monitor",
+  title = "Agent Monitor",
+  run = function(ctx, args)
+    local _, err = rex.session.new_layer{
+      bounds = { 0.03, 0.03, 0.94, 0.94 },
+      focus = true,
+      layout = rex.layout.block{
+        flavor = "com.superlogical.terminal.shell",
+        options = {
+          interactive = true, -- ~/.zshrc, for the agent CLIs and NOTES_CMD
+          env = { NOTES_CMD = "notes" },
+          command = { "/path/to/agent-monitor", "--from", ctx.block_id or "", "--client", ctx.client_id or "" },
+        },
+      },
+    }
+    if err ~= nil then error(err, 0) end
+  end,
+}
+rex.bind("ctrl+a>a", "agent_monitor")
+```
+
+**Enter** on an agent in another Rex session asks the Rex app to show that
+session, which needs **Remote Control** on (Rex > Settings > General); without
+it the dashboard stays open and says so. Differences from tmux:
+
+- Rex records live in `$DATA_DIR/rex/` (roles, journal, reports, prompts, `seen`,
+  `codex-sessions`, `watch.lock`); `scorecard.md` is shared. Each backend prunes
+  only its own records, so neither deletes the other's.
+- A record is dropped only when its block is closed, not when the agent in it
+  stops: after a Rex restart a Codex or agy worker is a shell and keeps its role.
+- `DONE` clears when you jump to the agent from the dashboard or give it a new
+  prompt, not when you look at its pane: Rex doesn't say which block is on screen.
+- `dispatch` opens the worker's window without focusing it, through
+  `$SHELL -ic` so it gets your shell's environment, and starts `watch` itself.
+  A `[report]` is typed into the orchestrator only while an agent CLI runs
+  there; into a shell it would run as a command, so it is only saved for the
+  dashboard.
+- `handoff` opens the new CLI in a new window of the same name (Rex can't
+  respawn a block) and moves the worker's role, record and journal to it.
+- Rex resumes Claude after a restart itself; Codex and agy are not resumed, and
+  `save`/`restore` are tmux-only.
 
 ---
 
@@ -305,9 +357,11 @@ Each save records the running conversation ID, working directory, agent kind, an
 | `DATA_DIR` | `~/.local/share/agent-monitor` | Roles, journal, worker records, prompts, resume data, and `scorecard.md` |
 | `MIN_COL_W` | `22` | Minimum column width |
 | `NOTES_CMD` | *(unset)* | Command run by `n` via `$SHELL -ic` |
+| `AGENT_MONITOR_REX_SOCKET` | *(unset)* | Rex server address passed as `rex -S` (for tests); agent-monitor never starts a Rex server |
 
 Subcommands:
-- `agent-monitor` — Launch the TUI dashboard
+- `agent-monitor` — Launch the TUI dashboard (`--from <block> --client <app>` under Rex, from the key binding above)
+- `agent-monitor --backend tmux|rex <subcommand>` — Pick the backend instead of detecting it
 - `agent-monitor scan` — Print discovered agents as JSON (handy for debugging/scripting)
 - `agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <m>] [--effort <level>] [--type <t>] [--mcp <server>]... [--prompt-file <path>]` / `report <done|blocked> <message>` / `role` / `handoff <name> [--cli] [--model] [--effort]` — Orchestrator workflow (see above)
 - `agent-monitor watch [--interval 30s]` — Report workers that ran out of usage to their orchestrator (see above)

@@ -16,7 +16,7 @@ and the file formats this tool itself defines and owns.
 
 A Kanban-style terminal UI for monitoring and managing AI coding agents
 (Claude Code, Antigravity CLI `agy`, Gemini CLI `gemini`, and Codex CLI `codex`) running across
-tmux sessions. One tmux session = one *project* (a board row) with one
+tmux sessions, or Rex sessions (§4c). One tmux session = one *project* (a board row) with one
 **orchestrator** agent the user talks to; it launches task-specific **worker**
 agents in new windows of the same session, and they report back (§4b). Each
 agent is a card; a worker's column is derived from its state and report (§4).
@@ -271,6 +271,56 @@ agent conversations in those panes.
   or a scan seeing that worker thinking, clears the status, so a later run-out
   is reported again. An orchestrator that runs out itself is not reported.
 
+## 4c. Rex backend
+
+The same behaviour runs under Rex by calling the `rex` CLI; discovery, state,
+reports, the workflow and the board are shared, behind one multiplexer seam.
+
+- **Which backend:** `--backend tmux|rex` (leading option), or `--from <block>`
+  (the Rex dashboard), wins; `save`, `restore` and `seen` are always tmux. Else
+  `$TMUX`/`$TMUX_PANE` alone means tmux and `$REX_BLOCK` alone Rex; with both,
+  the nearer ancestor of the process (tmux server pid, Rex block's program
+  pid); with neither, or neither an ancestor, tmux. Under Codex
+  (`$CODEX_THREAD_ID`, or the hook's `session_id` for `hook codex`) the caller
+  is the block whose title starts with the thread id **and** that runs Codex,
+  searched in Rex first, then the tmux pane by title alone (§4b); its backend
+  is used.
+- **rex binary:** `$REX_BIN_DIR/rex`, else `rex` on `PATH`, else the one inside
+  Rex Server.app. Always `--autostart=false`; `AGENT_MONITOR_REX_SOCKET` is
+  passed as `-S`. Every call names its block or session.
+- **Panes:** a pane is a terminal block, its id the full block id; a session's
+  key is its id (labels can repeat), shown by its label. Windows count from 1 in
+  session order, panes from 0 in layout order. Listing: `rex ls`, `rex session
+  inspect`, and per block `rex block call process` (pid of the program Rex
+  started, cwd of the foreground one) and `title`. A listing fails unless every
+  session was read.
+- **Data:** `$DATA_DIR/rex/` holds Rex's stages, stage-events, reports,
+  prompts, `seen` and `codex-sessions` (`<block id>\t<value>` lines) and
+  `watch.lock`; `$DATA_DIR/scorecard.md` is shared. State files in `STATE_DIR`
+  are keyed by the full block id. Under Rex, records are pruned only for blocks
+  that no longer exist.
+- **Dashboard:** a floating pane opened by an `init.lua` action as
+  `agent-monitor --from <block> --client <app>`; `--from` is the initial
+  selection and the source of the visit history. Enter on an agent in the same
+  session runs `rex focus`; in another session `session.select` on that app
+  first. If that fails (Remote Control off) the dashboard stays open with
+  "turn on Remote Control in Rex > Settings > General". A pane is never
+  "visible": `DONE` clears on jump or a new prompt.
+- **dispatch / handoff:** `rex window new <name> -s <session> -c <dir>
+  --focus=false -- $SHELL -ic 'exec <command>'`, then start `agent-monitor
+  --backend rex watch` detached (setsid, stdio to /dev/null; its lock keeps
+  one). handoff opens the new window with the old window's name, moves the
+  role, journal lines, report, state file and codex-session line to the new
+  block, then closes the old block; if the move fails the new block is closed,
+  and if closing the old one fails the error names both.
+- **report / watch messages:** `rex send` (text on stdin), 1.5 s, `rex send-key
+  enter`, only when an agent CLI runs in the target block; otherwise the report
+  is only saved for the dashboard. watch ends when `rex ls` fails three times in
+  a row, and has no copy-mode check.
+- **Claude background sessions** open in a new Rex window with `claude attach`.
+- **Not done under Rex:** one board of tmux and Rex agents together, resuming
+  Codex or agy after a Rex restart (Rex resumes Claude), `save`/`restore`.
+
 ## 5. Time tracking
 
 - Every lane transition is journaled (append-only) to the lane-events log.
@@ -322,6 +372,7 @@ send · `H` history · `t` tracker.
 | `DATA_DIR`         | `$HOME/.local/share/agent-monitor`   | stages, reports, prompts, tracker, notes, logs |
 | `MIN_COL_W`        | `22`                                 | min column width              |
 | `NOTES_CMD`        | (unset)                              | run by `n` via `$SHELL -ic`, so shell aliases work; the dashboard resumes when it exits |
+| `AGENT_MONITOR_REX_SOCKET` | (unset)                      | Rex server address, passed as `rex -S` (§4c) |
 
 ## 11. Build phases
 

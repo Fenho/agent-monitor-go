@@ -20,11 +20,13 @@ const fakeScript = `#!/bin/sh
 n=$(basename "$0")
 l=$n; for a in "$@"; do l="$l$(printf '\037')$a"; done
 printf '%s\n' "$l" >> "$FAKE_DIR/log" # one write: calls run concurrently
+case "$n $*" in "rex "*" send -b "*) cat >> "$FAKE_DIR/stdin";; esac
 [ -f "$FAKE_DIR/$n.resp" ] || exit 0
 while IFS= read -r line; do
   pre=${line%%	*}; out=${line#*	}
   case "$*" in "$pre"*)
     [ "$out" = "!fail" ] && exit 1
+    case "$out" in @*) cat "${out#@}"; exit 0;; esac
     printf '%b' "$out"; exit 0;;
   esac
 done < "$FAKE_DIR/$n.resp"
@@ -36,12 +38,13 @@ type fake struct {
 	dir string
 }
 
-// newFake puts fake tmux and ps on PATH. Each answers the first response line
-// whose prefix starts its space-joined arguments ("!fail" exits 1), else prints
-// nothing; every call is logged.
+// newFake puts fake tmux, ps and rex on PATH. Each answers the first response line
+// whose prefix starts its space-joined arguments ("!fail" exits 1, "@<file>"
+// prints the file), else prints nothing; every call is logged, and what
+// rex send reads goes to FAKE_DIR/stdin.
 func newFake(t *testing.T) *fake {
 	dir := t.TempDir()
-	for _, n := range []string{"tmux", "ps"} {
+	for _, n := range []string{"tmux", "ps", "rex"} {
 		if err := os.WriteFile(filepath.Join(dir, n), []byte(fakeScript), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -51,6 +54,9 @@ func newFake(t *testing.T) *fake {
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir()) // no background jobs
 	t.Setenv("TMUX_PANE", "")
 	t.Setenv("CODEX_THREAD_ID", "")
+	t.Setenv("REX_BIN_DIR", dir)
+	t.Setenv("AGENT_MONITOR_REX_SOCKET", "")
+	t.Setenv("SHELL", "/bin/zsh")
 	old := submitDelay
 	submitDelay = 0
 	t.Cleanup(func() { submitDelay = old })

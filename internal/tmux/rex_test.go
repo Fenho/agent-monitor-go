@@ -1,0 +1,302 @@
+package tmux
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Fenho/agent-monitor-go/internal/agent"
+)
+
+// Rex is tested against a fake rex that answers with JSON recorded from Rex
+// 1.0.1 (testdata/rex): a session "proj" with Claude in its first window and
+// Codex in window "cx".
+const (
+	rexSess = "session:01a28121-9620-7b42-9dea-e812e11e7e6d"
+	rexClaude  = "block:01a28121-9622-71a1-819e-588549664eac"
+	rexCodex   = "block:01a28122-3aad-722a-b99f-2b35f7235ec7"
+)
+
+func newRexFake(t *testing.T, from, client string) (*fake, string) {
+	f := newFake(t)
+	data := t.TempDir()
+	td, _ := filepath.Abs("testdata/rex")
+	r := "--autostart=false "
+	f.on("rex",
+		r+"ls", "@"+td+"/ls.json",
+		r+"session inspect "+rexSess, "@"+td+"/inspect.json",
+		r+"block inspect", "@"+td+"/block-inspect.json",
+		r+"block ls -s "+rexSess, "@"+td+"/block-ls.json",
+		r+"block call -b "+rexClaude+" process", "@"+td+"/process-claude.json",
+		r+"block call -b "+rexCodex+" process", "@"+td+"/process-codex.json",
+		r+"block call -b "+rexClaude+" title", "@"+td+"/title-claude.json",
+		r+"block call -b "+rexCodex+" title", "@"+td+"/title-codex.json",
+		r+"window new", `{"window_id":"window:n","block_ids":["block:new"],"revision":3}`,
+		r+"-C bad", "!fail")
+	f.on("ps", "-axo", "75205 1 claude\\n76399 1 codex\\n")
+	Use(NewRex(data, t.TempDir(), from, client))
+	watched := 0
+	startWatch = func() { watched++ }
+	t.Cleanup(func() {
+		Use(tmuxMux{})
+		if watched == 0 && t.Name() == "TestRexWorkflow" {
+			t.Error("dispatch/handoff did not start watch under Rex")
+		}
+	})
+	return f, data
+}
+
+func TestRexScan(t *testing.T) {
+	f, data := newRexFake(t, "", "")
+	projects, free, live, err := Scan(t.TempDir(), data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(projects) != 1 || len(free) != 0 || len(projects[0].Agents) != 2 {
+		t.Fatalf("projects = %+v, free = %+v", projects, free)
+	}
+	p := projects[0]
+	if p.Session != "proj" || p.SessionKey != rexSess {
+		t.Errorf("project = %q %q", p.Session, p.SessionKey)
+	}
+	byKind := map[agent.Kind]agent.Agent{}
+	for _, a := range p.Agents {
+		byKind[a.Kind] = a
+	}
+	cl, cx := byKind[agent.KindClaude], byKind[agent.KindCodex]
+	if cl.PaneID != rexClaude || cl.Title != "W1 done report" || cl.Path != "/tmp/work" || cl.WindowIndex != "1" {
+		t.Errorf("claude = %+v", cl)
+	}
+	if cx.PaneID != rexCodex || cx.Label != "cx" || cx.WindowIndex != "2" || cx.PaneIndex != "0" || cx.SessionKey != rexSess {
+		t.Errorf("codex = %+v", cx)
+	}
+	if !slices.Equal(live, []string{rexClaude, rexCodex}) {
+		t.Errorf("live = %q", live)
+	}
+	_ = f
+}
+
+func TestRexWorkflow(t *testing.T) {
+	f, data := newRexFake(t, "", "")
+	dir := t.TempDir()
+	r := "--autostart=false"
+
+	// dispatch from Claude: a window without focus, through an interactive shell.
+	if _, err := Dispatch(data, rexClaude, "fix-it", dir, "do it", Worker{CLI: "claude"}); err != nil {
+		t.Fatal(err)
+	}
+	prompts, _ := filepath.Glob(filepath.Join(data, "prompts", "session:01a28121-9620-7b42-9dea-e812e11e7e6d-fix-it-*.md"))
+	if len(prompts) != 1 {
+		t.Fatalf("prompts: %v", prompts)
+	}
+	calls := f.calls("rex")
+	if want := []string{r, "window", "new", "fix-it", "-s", rexSess, "-c", dir, "--focus=false", "--json", "--",
+		"/bin/zsh", "-ic", `exec claude --permission-mode auto -n 'fix-it' "$(cat '` + prompts[0] + `')"`}; !slices.EqualFunc(calls, [][]string{want}, slices.Equal) && !slices.ContainsFunc(calls, func(c []string) bool { return slices.Equal(c, want) }) {
+		t.Errorf("window new not sent as %q:\n%q", want, calls)
+	}
+	if r := agent.ReadReport(agent.ReportsDir(data), "block:new"); r == nil || r.Session != "proj" {
+		t.Errorf("record = %+v", r)
+	}
+	if agent.LoadStages(filepath.Join(data, "stages"))[rexClaude] != agent.Orchestrator {
+		t.Error("caller not orchestrator")
+	}
+	if got, _ := Role(data, rexClaude); got != "orchestrator" {
+		t.Errorf("role = %q", got)
+	}
+
+	// report from Codex: typed into the Claude orchestrator, then Enter.
+	msg := "ok; $(rm -rf x) `y`"
+	if _, err := Report(data, rexCodex, "done", msg); err != nil {
+		t.Fatal(err)
+	}
+	calls = f.calls("rex")
+	sent, _ := os.ReadFile(filepath.Join(f.dir, "stdin"))
+	if string(sent) != "[report] cx done: "+msg {
+		t.Errorf("typed %q", sent)
+	}
+	n := len(calls)
+	if n < 2 || !slices.Equal(calls[n-2], []string{r, "send", "-b", rexClaude}) || !slices.Equal(calls[n-1], []string{r, "send-key", "-b", rexClaude, "enter"}) {
+		t.Errorf("report calls: %q", calls)
+	}
+
+	// A report aimed at a shell is saved, not typed.
+	_ = os.Remove(filepath.Join(f.dir, "stdin"))
+	f.on("ps", "-axo", "76399 1 codex\\n75205 1 -zsh\\n")
+	out, err := Report(data, rexCodex, "blocked", "need $(whoami)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(f.dir, "stdin")); err == nil || !strings.Contains(out, "saved for the dashboard") {
+		t.Errorf("typed into a shell: %q", out)
+	}
+	if slices.ContainsFunc(f.calls("rex"), func(c []string) bool { return slices.Contains(c, "send-key") }) {
+		t.Error("pressed Enter in a shell")
+	}
+	if r := agent.ReadReport(agent.ReportsDir(data), rexCodex); r == nil || r.Status != "blocked" || r.Session != "proj" || r.Window != "cx" {
+		t.Errorf("record = %+v", r)
+	}
+
+	// handoff: a new window of the same name; records move; the old block closes.
+	_ = agent.WriteStages(filepath.Join(data, "stages"), map[string]agent.Role{rexClaude: agent.Orchestrator, rexCodex: agent.Standing})
+	_ = agent.LogStage(filepath.Join(data, "stage-events"), rexCodex, agent.Worker, time.Unix(100, 0))
+	_ = os.WriteFile(filepath.Join(data, "prompts", "session:01a28121-9620-7b42-9dea-e812e11e7e6d-cx-1.md"), []byte("task\n\n"+workerProtocol("/am", "cx")), 0o644)
+	if _, err := Handoff(data, rexClaude, "cx", Worker{CLI: "claude"}); err != nil {
+		t.Fatal(err)
+	}
+	calls = f.calls("rex")
+	if !slices.ContainsFunc(calls, func(c []string) bool {
+		return len(c) > 5 && c[1] == "window" && c[3] == "cx" && c[7] == "/tmp/work"
+	}) || !slices.Equal(calls[len(calls)-1], []string{r, "block", "close", rexCodex}) {
+		t.Errorf("handoff calls: %q", calls)
+	}
+	if rec := agent.ReadReport(agent.ReportsDir(data), "block:new"); rec == nil || rec.CLI != "claude" || rec.Status != "" || rec.Window != "cx" {
+		t.Errorf("moved record = %+v", rec)
+	}
+	if agent.ReadReport(agent.ReportsDir(data), rexCodex) != nil {
+		t.Error("old record left behind")
+	}
+	if agent.LoadStages(filepath.Join(data, "stages"))["block:new"] != agent.Standing {
+		t.Error("role not moved")
+	}
+	if got := agent.Started(filepath.Join(data, "stage-events"), "block:new", time.Now()); got.Unix() != 100 {
+		t.Errorf("journal not moved: start %v", got)
+	}
+}
+
+func TestRexFocus(t *testing.T) {
+	f, _ := newRexFake(t, rexClaude, "client:1")
+	r := "--autostart=false"
+	if err := Focus(rexSess, rexCodex); err != nil {
+		t.Fatal(err)
+	}
+	if calls := f.calls("rex"); !slices.Equal(calls[len(calls)-1], []string{r, "focus", rexCodex}) || slices.ContainsFunc(calls, func(c []string) bool { return slices.Contains(c, "do") }) {
+		t.Errorf("same session: %q", calls)
+	}
+	if err := Focus("session:other", "block:o"); err != nil {
+		t.Fatal(err)
+	}
+	if calls := f.calls("rex"); !slices.ContainsFunc(calls, func(c []string) bool {
+		return slices.Equal(c, []string{r, "-C", "client:1", "do", "session.select", "session_id=session:other"})
+	}) || !slices.Equal(calls[len(calls)-1], []string{r, "focus", "block:o"}) {
+		t.Errorf("other session: %q", calls)
+	}
+	Use(NewRex(t.TempDir(), "", rexClaude, "bad"))
+	if err := Focus("session:other", "block:o"); err == nil || !strings.Contains(err.Error(), "Remote Control") {
+		t.Errorf("refused select: %v", err)
+	}
+	if slices.ContainsFunc(f.calls("rex"), func(c []string) bool { return slices.Contains(c, "focus") }) {
+		t.Error("focused after the session could not be shown")
+	}
+}
+
+func TestNearerAncestor(t *testing.T) {
+	chain := []string{"10", "9", "5", "1"}
+	for _, c := range []struct{ tm, rx, want string }{
+		{"5", "9", "rex"}, {"9", "5", "tmux"}, {"", "5", "rex"}, {"77", "88", "tmux"}, {"", "", "tmux"},
+	} {
+		if got := nearer(chain, c.tm, c.rx); got != c.want {
+			t.Errorf("nearer(tmux %s, rex %s) = %s, want %s", c.tm, c.rx, got, c.want)
+		}
+	}
+	t.Setenv("TMUX", "")
+	t.Setenv("TMUX_PANE", "")
+	t.Setenv("REX_BLOCK", "block:1")
+	if Detect() != "rex" {
+		t.Error("REX_BLOCK alone should pick rex")
+	}
+	t.Setenv("REX_BLOCK", "")
+	if Detect() != "tmux" {
+		t.Error("nothing set should pick tmux")
+	}
+}
+
+// Each backend prunes records of panes it doesn't see. With the Rex records
+// under DATA_DIR/rex, pruning, shipping and restoring in one leaves the other's.
+func TestBackendsKeepSeparateData(t *testing.T) {
+	root := t.TempDir()
+	rexData := filepath.Join(root, "rex")
+	seed := func(dir, pane string) {
+		_ = agent.WriteStages(filepath.Join(dir, "stages"), map[string]agent.Role{pane: agent.Orchestrator})
+		_ = agent.LogStage(filepath.Join(dir, "stage-events"), pane, agent.Worker, time.Unix(100, 0))
+		_ = agent.WriteReport(agent.ReportsDir(dir), strings.TrimPrefix(pane, "%"), agent.Report{Task: "t"})
+	}
+	snapshot := func(dir string) map[string]string {
+		m := map[string]string{}
+		for _, n := range []string{"stages", "stage-events", "reports/5", "reports/" + rexClaude} {
+			if b, err := os.ReadFile(filepath.Join(dir, n)); err == nil {
+				m[n] = string(b)
+			}
+		}
+		return m
+	}
+	seed(root, "%5")
+	seed(rexData, rexClaude)
+	tmuxBefore, rexBefore := snapshot(root), snapshot(rexData)
+	if len(tmuxBefore) != 3 || len(rexBefore) != 3 {
+		t.Fatalf("seed: %v %v", tmuxBefore, rexBefore)
+	}
+	ship := func(dir, pane string) {
+		a := agent.Agent{PaneID: pane, Session: "s"}
+		if err := agent.AppendScorecard(filepath.Join(root, "scorecard.md"), a, agent.Accepted, time.Unix(0, 0), time.Unix(60, 0)); err != nil {
+			t.Fatal(err)
+		}
+		_ = agent.ForgetPane(filepath.Join(dir, "stage-events"), pane)
+		_ = agent.RemoveReport(agent.ReportsDir(dir), strings.TrimPrefix(pane, "%"))
+	}
+
+	// tmux: a refresh that sees another pane, a restore, then ship.
+	f := newFake(t)
+	f.on("tmux", "list-panes -a", "%9\\t100\\ts\\t1\\tw\\tzsh\\t/\\t0\\t\\t1\\t1\\t\\n")
+	f.on("ps", "-axo", "100 1 claude\\n")
+	_, _, live, err := Scan(t.TempDir(), root)
+	if err != nil || !slices.Equal(live, []string{"%9"}) {
+		t.Fatalf("tmux scan: %q, %v", live, err)
+	}
+	agent.PruneReports(agent.ReportsDir(root), live)
+	_ = agent.SaveStages(filepath.Join(root, "stages"), agent.LoadStages(filepath.Join(root, "stages")), live)
+	_ = os.WriteFile(filepath.Join(root, "resume"), []byte("s\t1\t0\t%9\tsid\t/\t0\tclaude\n"), 0o644)
+	if _, err := Restore(filepath.Join(root, "resume"), filepath.Join(root, "stages"), filepath.Join(root, "stage-events"), agent.ReportsDir(root)); err != nil {
+		t.Fatal(err)
+	}
+	ship(root, "%9")
+	if got := snapshot(rexData); !mapsEqual(got, rexBefore) {
+		t.Errorf("tmux side changed Rex records:\n%v\nwant %v", got, rexBefore)
+	}
+
+	// Rex: the reverse, from a clean tmux seed. Rex keeps every live block's record.
+	seed(root, "%5")
+	tmuxBefore = snapshot(root)
+	newRexFake(t, "", "")
+	Use(NewRex(rexData, t.TempDir(), "", ""))
+	_, _, live, err = Scan(t.TempDir(), rexData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent.PruneReports(agent.ReportsDir(rexData), live)
+	_ = agent.SaveStages(filepath.Join(rexData, "stages"), agent.LoadStages(filepath.Join(rexData, "stages")), live)
+	if got := snapshot(rexData); !mapsEqual(got, rexBefore) {
+		t.Errorf("Rex refresh dropped records of live blocks: %v", got)
+	}
+	ship(rexData, rexClaude)
+	if got := snapshot(root); !mapsEqual(got, tmuxBefore) {
+		t.Errorf("Rex side changed tmux records:\n%v\nwant %v", got, tmuxBefore)
+	}
+	if card, _ := os.ReadFile(filepath.Join(root, "scorecard.md")); strings.Count(string(card), "| accepted |") != 2 {
+		t.Errorf("shared scorecard:\n%s", card)
+	}
+}
+
+func mapsEqual(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if b[k] != v {
+			return false
+		}
+	}
+	return true
+}

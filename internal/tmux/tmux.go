@@ -4,12 +4,12 @@
 package tmux
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -23,7 +23,8 @@ import (
 type pane struct {
 	id           string
 	pid          string
-	session      string
+	session      string // name, as shown
+	sessionKey   string // see Mux; tmux: the name
 	windowIndex  string
 	windowName   string
 	paneIndex    string
@@ -80,7 +81,7 @@ func listPanes() ([]pane, error) {
 			continue
 		}
 		panes = append(panes, pane{
-			id: f[0], pid: f[1], session: f[2],
+			id: f[0], pid: f[1], session: f[2], sessionKey: f[2],
 			windowIndex: f[3], windowName: f[4], command: f[5], path: f[6], paneIndex: f[7], title: f[8],
 			visible: f[9] != "" && f[9] != "0" && f[10] == "1",
 		})
@@ -118,6 +119,22 @@ func snapshotProcs() procTree {
 		t.children[ppid] = append(t.children[ppid], pid)
 	}
 	return t
+}
+
+// ancestors is pid, its parent, and so on up.
+func (t procTree) ancestors(pid string) []string {
+	parent := map[string]string{}
+	for pp, kids := range t.children {
+		for _, k := range kids {
+			parent[k] = pp
+		}
+	}
+	var chain []string
+	for seen := map[string]bool{}; pid != "" && !seen[pid]; pid = parent[pid] {
+		seen[pid] = true
+		chain = append(chain, pid)
+	}
+	return chain
 }
 
 // agentPID returns pid or its shallowest descendant that is a supported agent
@@ -289,10 +306,12 @@ func branchOf(path string, cache map[string]string) string {
 }
 
 // Scan enumerates supported AI agents (Claude Code, Antigravity, Gemini CLI, Codex),
-// reads their state, and groups them into projects (one per tmux session).
+// reads their state, and groups them into projects (one per session).
 // stateDir is where hooks write per-pane state; dataDir (may be empty) is where
 // workers' reports live. free lists the sessions with no agent running, sorted.
-func Scan(stateDir, dataDir string) (projects []agent.Project, free []string, err error) {
+// live is the panes whose records to keep: under tmux the agents' panes (its
+// pane ids are reused), under Rex every block (a restarted CLI leaves a shell).
+func Scan(stateDir, dataDir string) (projects, free []agent.Project, live []string, err error) {
 	var (
 		panes      []pane
 		procs      procTree
@@ -300,12 +319,12 @@ func Scan(stateDir, dataDir string) (projects []agent.Project, free []string, er
 		claudeJobs []claudeBackground
 	)
 	wg0.Add(3)
-	go func() { defer wg0.Done(); panes, err = listPanes() }()
+	go func() { defer wg0.Done(); panes, err = mux.listPanes() }()
 	go func() { defer wg0.Done(); procs = snapshotProcs() }()
 	go func() { defer wg0.Done(); claudeJobs = claudeBackgroundSessions() }()
 	wg0.Wait()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	perWindow := map[string]int{} // agents per session:window, to disambiguate labels
 
@@ -316,18 +335,21 @@ func Scan(stateDir, dataDir string) (projects []agent.Project, free []string, er
 	}
 	var found []foundPane
 	var agyPIDs []string
-	agentSessions := map[string]bool{}
 	claudeClients := map[string]string{}
+	names := map[string]string{} // session key -> name
 
 	for _, p := range panes {
+		names[p.sessionKey] = p.session
+		if mux.Name() == "rex" {
+			live = append(live, p.id)
+		}
 		apid, kind := procs.agentPID(p.pid)
 		if apid == "" {
-			if !agentSessions[p.session] && !slices.Contains(free, p.session) {
-				free = append(free, p.session)
-			}
 			continue
 		}
-		agentSessions[p.session] = true
+		if mux.Name() != "rex" {
+			live = append(live, p.id)
+		}
 		found = append(found, foundPane{p: p, pid: apid, kind: kind})
 		if kind == agent.KindAntigravity {
 			agyPIDs = append(agyPIDs, apid)
@@ -364,8 +386,7 @@ func Scan(stateDir, dataDir string) (projects []agent.Project, free []string, er
 		wg.Add(1)
 		go func(i int, id string) {
 			defer wg.Done()
-			out, _ := exec.Command("tmux", "capture-pane", "-p", "-t", id, "-S", "-20").Output()
-			tails[i] = string(out)
+			tails[i] = mux.capture(id)
 		}(i, fp.p.id)
 	}
 	for i, path := range uniquePaths {
@@ -385,11 +406,11 @@ func Scan(stateDir, dataDir string) (projects []agent.Project, free []string, er
 	bySession := map[string]*agent.Project{}
 	var order []string
 	addAgent := func(a agent.Agent) {
-		q, ok := bySession[a.Session]
+		q, ok := bySession[a.SessionKey]
 		if !ok {
-			q = &agent.Project{Session: a.Session}
-			bySession[a.Session] = q
-			order = append(order, a.Session)
+			q = &agent.Project{Session: a.Session, SessionKey: a.SessionKey}
+			bySession[a.SessionKey] = q
+			order = append(order, a.SessionKey)
 		}
 		q.Agents = append(q.Agents, a)
 	}
@@ -397,7 +418,7 @@ func Scan(stateDir, dataDir string) (projects []agent.Project, free []string, er
 	codexIDs := sync.OnceValue(readCodexIDs)
 	for i, fp := range found {
 		p := fp.p
-		perWindow[p.session+":"+p.windowIndex]++
+		perWindow[p.sessionKey+":"+p.windowIndex]++
 
 		var sessionID, conversationKey string
 		var summary agySummary
@@ -452,6 +473,7 @@ func Scan(stateDir, dataDir string) (projects []agent.Project, free []string, er
 			PaneID:      p.id,
 			SessionID:   sessionID,
 			Session:     p.session,
+			SessionKey:  p.sessionKey,
 			WindowIndex: p.windowIndex,
 			WindowName:  p.windowName,
 			PaneIndex:   p.paneIndex,
@@ -486,21 +508,25 @@ func Scan(stateDir, dataDir string) (projects []agent.Project, free []string, er
 		addAgent(a)
 	}
 
-	sort.Strings(order)
 	projects = make([]agent.Project, 0, len(order))
 	for _, s := range order {
 		q := *bySession[s]
 		for i, a := range q.Agents {
-			if !a.Background && perWindow[a.Session+":"+a.WindowIndex] == 1 {
+			if !a.Background && perWindow[a.SessionKey+":"+a.WindowIndex] == 1 {
 				q.Agents[i].Label = a.WindowName // alone in its window: no pane suffix
 			}
 		}
 		projects = append(projects, q)
 	}
-	// A session whose first panes weren't agents may have been marked free early.
-	free = slices.DeleteFunc(free, func(s string) bool { _, ok := bySession[s]; return ok })
-	sort.Strings(free)
-	return projects, free, nil
+	byName := func(a, b agent.Project) int { return cmp.Or(cmp.Compare(a.Session, b.Session), cmp.Compare(a.SessionKey, b.SessionKey)) }
+	slices.SortFunc(projects, byName)
+	for key, name := range names {
+		if _, ok := bySession[key]; !ok {
+			free = append(free, agent.Project{Session: name, SessionKey: key})
+		}
+	}
+	slices.SortFunc(free, byName)
+	return projects, free, live, nil
 }
 
 func agentTitle(kind agent.Kind, paneTitle, windowName, dbTitle string) string {

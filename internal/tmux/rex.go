@@ -1,0 +1,425 @@
+package tmux
+
+import (
+	"cmp"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/Fenho/agent-monitor-go/internal/agent"
+)
+
+// rexMux runs agent-monitor under Rex by calling the rex CLI. A pane is a
+// terminal block, named by its full block id; a session key is a session id.
+// Per-pane values (last seen, codex session) live in files in dataDir.
+type rexMux struct {
+	dataDir, stateDir string
+	from, client      string // the dashboard's own block and the app that opened it
+}
+
+// NewRex is the Rex backend. from and client are the block and app the
+// dashboard was opened from (empty for the CLI).
+func NewRex(dataDir, stateDir, from, client string) Mux {
+	return rexMux{dataDir: dataDir, stateDir: stateDir, from: from, client: client}
+}
+
+// errNotAgent: the pane runs no agent CLI, so typed text would reach a shell.
+var errNotAgent = errors.New("no agent runs there")
+
+const rexTerminal = "com.superlogical.terminal"
+
+// rexBin finds the rex CLI. A Codex daemon started outside Rex has neither
+// REX_BIN_DIR nor rex on its PATH.
+func rexBin() string {
+	if d := os.Getenv("REX_BIN_DIR"); d != "" {
+		if p := filepath.Join(d, "rex"); fileExists(p) {
+			return p
+		}
+	}
+	if p, err := exec.LookPath("rex"); err == nil {
+		return p
+	}
+	return filepath.Join(os.Getenv("HOME"), "Library", "Application Support", "com.superlogical.rex",
+		"RexServer", "Versions", "Current", "Rex Server.app", "Contents", "MacOS", "rex")
+}
+
+func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
+
+// rexOut runs rex and returns its trimmed stdout, with stderr in the error. It
+// never starts a server, and AGENT_MONITOR_REX_SOCKET (for tests) picks one.
+func rexOut(stdin string, args ...string) (string, error) {
+	pre := []string{"--autostart=false"}
+	if s := os.Getenv("AGENT_MONITOR_REX_SOCKET"); s != "" {
+		pre = append(pre, "-S", s)
+	}
+	cmd := exec.Command(rexBin(), append(pre, args...)...)
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		if ee, ok := err.(*exec.ExitError); ok && len(ee.Stderr) > 0 {
+			err = fmt.Errorf("%w: %s", err, strings.TrimSpace(string(ee.Stderr)))
+		}
+		return "", fmt.Errorf("rex %s: %w", strings.Join(args[:min(2, len(args))], " "), err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+func rexJSON(v any, args ...string) error {
+	out, err := rexOut("", args...)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal([]byte(out), v); err != nil {
+		return fmt.Errorf("rex %s: %w", args[0], err)
+	}
+	return nil
+}
+
+type rexBlock struct {
+	ID      string `json:"block_id"`
+	Creator string `json:"creator_name"`
+}
+
+type rexSession struct {
+	ID      string `json:"session_id"`
+	Label   string `json:"label"`
+	Windows []struct {
+		ID     string `json:"window_id"`
+		Label  string `json:"label"`
+		Layers []struct {
+			Blocks []rexBlock `json:"blocks"`
+		} `json:"layers"`
+	} `json:"windows"`
+}
+
+// panes lists a session's terminal blocks, in layout order: the tiled layer,
+// then floating ones. Window and pane indexes count from 1 and 0, as tmux does
+// by default. pid, path and title are filled in later.
+func (s rexSession) panes() []pane {
+	var ps []pane
+	for wi, w := range s.Windows {
+		n := 0
+		for _, l := range w.Layers {
+			for _, b := range l.Blocks {
+				if b.Creator != rexTerminal {
+					continue
+				}
+				ps = append(ps, pane{id: b.ID, session: s.Label, sessionKey: s.ID,
+					windowIndex: strconv.Itoa(wi + 1), windowName: w.Label, paneIndex: strconv.Itoa(n)})
+				n++
+			}
+		}
+	}
+	return ps
+}
+
+func inspectSession(key string) (rexSession, error) {
+	var s rexSession
+	err := rexJSON(&s, "session", "inspect", key, "--json")
+	return s, err
+}
+
+type rexProc struct {
+	PID  int    `json:"pid"`
+	Name string `json:"name"`
+	Cwd  string `json:"cwd"`
+}
+
+// process is what runs in a block: the program Rex started, and the one in the
+// foreground (e.g. what a shell runs). A block whose program exited has neither.
+func process(id string) (child, fg rexProc, err error) {
+	var p struct {
+		Child      *rexProc `json:"child"`
+		Foreground *rexProc `json:"foreground"`
+	}
+	if err := rexJSON(&p, "block", "call", "-b", id, "process"); err != nil {
+		return child, fg, err
+	}
+	if p.Child != nil {
+		child = *p.Child
+	}
+	if p.Foreground != nil {
+		fg = *p.Foreground
+	}
+	return child, fg, nil
+}
+
+func (p rexProc) pid() string {
+	if p.PID == 0 {
+		return ""
+	}
+	return strconv.Itoa(p.PID)
+}
+
+func (r rexMux) Name() string { return "rex" }
+
+// listPanes fails unless every session could be read: callers prune the
+// records of panes it doesn't list.
+// ponytail: three rex calls per block on each refresh; batch them if refresh gets slow.
+func (r rexMux) listPanes() ([]pane, error) {
+	var ls struct{ Sessions []rexSession }
+	if err := rexJSON(&ls, "ls", "--json"); err != nil {
+		return nil, err
+	}
+	sessions := make([]rexSession, len(ls.Sessions))
+	errs := make([]error, len(ls.Sessions))
+	var wg sync.WaitGroup
+	for i, s := range ls.Sessions {
+		wg.Add(1)
+		go func() { defer wg.Done(); sessions[i], errs[i] = inspectSession(s.ID) }()
+	}
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	var panes []pane
+	for _, s := range sessions {
+		panes = append(panes, s.panes()...)
+	}
+	codex := agent.ReadKV(r.optFile("codex-session"))
+	errs = make([]error, len(panes))
+	for i := range panes {
+		wg.Add(1)
+		go func(p *pane) {
+			defer wg.Done()
+			child, fg, err := process(p.id)
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			p.pid, p.command, p.path = child.pid(), fg.Name, fg.Cwd
+			if p.path == "" {
+				p.path = child.Cwd
+			}
+			var t struct{ Title string }
+			_ = rexJSON(&t, "block", "call", "-b", p.id, "title")
+			p.title = t.Title
+			p.codexSession = codex[p.id]
+		}(&panes[i])
+	}
+	wg.Wait()
+	return panes, errors.Join(errs...)
+}
+
+// capture is the end of a block's screen. Rex has no line range, so it sends
+// the whole scrollback.
+// ponytail: up to 64 MiB a block per refresh in theory; a long agent session is a few MB.
+func (r rexMux) capture(id string) string {
+	out, _ := rexOut("", "capture", "-b", id, "--trim")
+	lines := strings.Split(out, "\n")
+	return strings.Join(lines[max(0, len(lines)-60):], "\n") + "\n"
+}
+
+func blockSession(id string) (string, error) {
+	var b struct {
+		SessionID string `json:"session_id"`
+	}
+	err := rexJSON(&b, "block", "inspect", id, "--json")
+	return b.SessionID, err
+}
+
+func (r rexMux) sessionOf(id string) (string, string, error) {
+	key, name, _, err := r.locate(id)
+	return key, name, err
+}
+
+func (r rexMux) locate(id string) (string, string, string, error) {
+	key, err := blockSession(id)
+	if err != nil {
+		return "", "", "", err
+	}
+	s, err := inspectSession(key)
+	if err != nil {
+		return "", "", "", err
+	}
+	for _, p := range s.panes() {
+		if p.id == id {
+			return key, s.Label, p.windowName, nil
+		}
+	}
+	return key, s.Label, "", nil
+}
+
+func (r rexMux) sessionPanes(key string) ([]string, error) {
+	var ls struct{ Blocks []rexBlock }
+	if err := rexJSON(&ls, "block", "ls", "-s", key, "--json"); err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, b := range ls.Blocks {
+		ids = append(ids, b.ID)
+	}
+	return ids, nil
+}
+
+func (r rexMux) windowNames(key string) ([]string, error) {
+	s, err := inspectSession(key)
+	var names []string
+	for _, w := range s.Windows {
+		names = append(names, w.Label)
+	}
+	return names, err
+}
+
+func (r rexMux) findWindow(key, name string) (string, string, error) {
+	s, err := inspectSession(key)
+	if err != nil {
+		return "", "", err
+	}
+	for _, p := range s.panes() {
+		if p.windowName == name {
+			child, fg, err := process(p.id)
+			return p.id, cmp.Or(fg.Cwd, child.Cwd), err
+		}
+	}
+	return "", "", fmt.Errorf("no window %q", name)
+}
+
+// newWindow runs cmd through an interactive shell, for the user's environment
+// (a server started at login has no ~/.zshrc variables), with exec so Rex
+// sees the CLI itself.
+func (r rexMux) newWindow(key, name, dir string, cmd ...string) (string, error) {
+	line := cmd[0]
+	if len(cmd) > 1 {
+		q := make([]string, len(cmd))
+		for i, c := range cmd {
+			q[i] = shellQuote(c)
+		}
+		line = strings.Join(q, " ")
+	}
+	sh := cmp.Or(os.Getenv("SHELL"), "/bin/zsh")
+	var w struct {
+		Blocks []string `json:"block_ids"`
+	}
+	if err := rexJSON(&w, "window", "new", name, "-s", key, "-c", dir, "--focus=false", "--json", "--", sh, "-ic", "exec "+line); err != nil {
+		return "", err
+	}
+	if len(w.Blocks) == 0 {
+		return "", fmt.Errorf("rex window new: no block in %q", name)
+	}
+	return w.Blocks[0], nil
+}
+
+// restart: Rex can't respawn a block, so cmd starts in a new window of the
+// same name, the old block's records move to the new one, and the old block
+// closes.
+func (r rexMux) restart(id, dir, cmd string) (string, error) {
+	key, _, window, err := r.locate(id)
+	if err != nil {
+		return "", err
+	}
+	nu, err := r.newWindow(key, window, dir, cmd)
+	if err != nil {
+		return "", err
+	}
+	if err := agent.MovePane(r.dataDir, r.stateDir, id, nu); err != nil {
+		if cerr := r.close(nu); cerr != nil {
+			return "", fmt.Errorf("moving records to %s: %w; and closing it: %v", nu, err, cerr)
+		}
+		return "", fmt.Errorf("moving records to %s (closed again): %w", nu, err)
+	}
+	if err := r.close(id); err != nil {
+		return nu, fmt.Errorf("restarted in %s, but the old block %s did not close: %w", nu, id, err)
+	}
+	return nu, nil
+}
+
+// typeText types only into a block that runs an agent CLI: a shell would run
+// the text as a command.
+func (r rexMux) typeText(id, text string) error {
+	pid, err := r.panePID(id)
+	if err != nil {
+		return err
+	}
+	if apid, _ := snapshotProcs().agentPID(pid); pid == "" || apid == "" {
+		return errNotAgent
+	}
+	_, err = rexOut(text, "send", "-b", id)
+	return err
+}
+
+func (r rexMux) enter(id string) error {
+	_, err := rexOut("", "send-key", "-b", id, "enter")
+	return err
+}
+
+func (r rexMux) here() string {
+	if r.from == "" {
+		return ""
+	}
+	key, _ := blockSession(r.from)
+	return key
+}
+
+// selectSession shows session key in the app that opened the dashboard. It
+// needs Remote Control, which is off by default.
+func (r rexMux) selectSession(key string) error {
+	if r.client == "" {
+		return errors.New("no Rex app to show it in: open the dashboard with ctrl+a a")
+	}
+	if _, err := rexOut("", "-C", r.client, "do", "session.select", "session_id="+key); err != nil {
+		return fmt.Errorf("%w: turn on Remote Control in Rex > Settings > General", err)
+	}
+	return nil
+}
+
+func (r rexMux) focus(key, id string) error {
+	if key != r.here() {
+		if err := r.selectSession(key); err != nil {
+			return err
+		}
+	}
+	_, err := rexOut("", "focus", id)
+	return err
+}
+
+func (r rexMux) showSession(key string) error {
+	if key == r.here() {
+		return nil
+	}
+	return r.selectSession(key)
+}
+
+func (r rexMux) close(id string) error {
+	_, err := rexOut("", "block", "close", id)
+	return err
+}
+
+// visible is always false: Rex says which sessions an app is attached to, not
+// which block is on screen. DONE clears on a jump or a new prompt instead.
+func (r rexMux) visible(string) bool { return false }
+func (r rexMux) busy(string) bool    { return false }
+
+func (r rexMux) panePID(id string) (string, error) {
+	child, _, err := process(id)
+	return child.pid(), err
+}
+
+func (r rexMux) optFile(opt string) string {
+	return filepath.Join(r.dataDir, map[string]string{"last-seen": "seen", "codex-session": "codex-sessions"}[opt])
+}
+
+func (r rexMux) setOpt(id, opt, val string) error { return agent.SetKV(r.optFile(opt), id, val) }
+
+func (r rexMux) opts(opt string) ([][2]string, error) {
+	var kv [][2]string
+	for k, v := range agent.ReadKV(r.optFile(opt)) {
+		kv = append(kv, [2]string{k, v})
+	}
+	return kv, nil
+}
+
+func (r rexMux) current() string { return cmp.Or(r.from, os.Getenv("REX_BLOCK")) }
+
+func (r rexMux) alive() bool {
+	_, err := rexOut("", "ls")
+	return err == nil
+}

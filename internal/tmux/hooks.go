@@ -29,19 +29,9 @@ type hookPayload struct {
 	} `json:"toolCall"`
 }
 
-// PaneVisible reports whether paneID is currently visible (in an active window
-// of an attached tmux session).
-func PaneVisible(paneID string) bool {
-	if paneID == "" {
-		return false
-	}
-	out, err := exec.Command("tmux", "display-message", "-p", "-t", paneID, "#{session_attached}\t#{window_active}").Output()
-	if err != nil {
-		return false
-	}
-	f := strings.Split(strings.TrimSpace(string(out)), "\t")
-	return len(f) == 2 && f[0] != "" && f[0] != "0" && f[1] == "1"
-}
+// PaneVisible reports whether paneID is currently visible (tmux: in an active
+// window of an attached session; Rex: never known, so false).
+func PaneVisible(paneID string) bool { return mux.visible(paneID) }
 
 // HandleHook processes a Claude Code, Antigravity, or Codex lifecycle event,
 // updates the corresponding state file(s) in stateDir, and returns the JSON
@@ -134,7 +124,7 @@ func handleHookWith(stateDir, argState string, stdin io.Reader, paneID string, i
 // Bind the session to the detected CLI process so restarting Codex in the
 // same pane cannot reuse a previous process's conversation.
 func rememberCodexSession(paneID, sessionID string) error {
-	panePID, err := tmuxOut("display-message", "-p", "-t", paneID, "#{pane_pid}")
+	panePID, err := mux.panePID(paneID)
 	if err != nil {
 		return err
 	}
@@ -142,8 +132,7 @@ func rememberCodexSession(paneID, sessionID string) error {
 	if kind != agent.KindCodex {
 		return nil
 	}
-	_, err = tmuxOut("set-option", "-p", "-t", paneID, "@agent-monitor-codex-session", pid+" "+sessionID)
-	return err
+	return mux.setOpt(paneID, "codex-session", pid+" "+sessionID)
 }
 
 func classifyHookState(argState string, p hookPayload) state.State {
@@ -246,7 +235,7 @@ func MarkWindowSeen(stateDir, paneID string) error {
 	// state files still exist (e.g. hooks invoked without TMUX_PANE).
 	hasNonNumeric := false
 	for _, k := range state.DoneKeys(stateDir) {
-		if !isAllDigits(k) {
+		if !isAllDigits(k) && !strings.HasPrefix(k, "block:") { // Rex panes: not a conversation id
 			hasNonNumeric = true
 			break
 		}

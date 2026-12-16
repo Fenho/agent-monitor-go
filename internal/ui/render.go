@@ -256,9 +256,9 @@ func (m Model) freeLine() string {
 	for i, s := range m.free {
 		names[i] = m.addrLabel(fmt.Sprintf("%d%d", freeDigit, i), 3)
 		if m.cur() == freeRow && i == m.col {
-			names[i] += selRow.Render(s)
+			names[i] += selRow.Render(s.Session)
 		} else {
-			names[i] += dimStyle.Render(s)
+			names[i] += dimStyle.Render(s.Session)
 		}
 	}
 	return "  " + laneLabel.Render(fmt.Sprintf("FREE · %d", len(m.free))) + "  " +

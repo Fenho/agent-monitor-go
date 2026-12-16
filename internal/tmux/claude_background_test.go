@@ -8,10 +8,10 @@ import (
 
 func TestPlaceClaudeBackgrounds(t *testing.T) {
 	panes := []pane{
-		{id: "%59", session: "videos", path: "/notes"},
-		{id: "%60", session: "videos", path: "/notes"},
-		{id: "%71", session: "other", path: "/shared"},
-		{id: "%72", session: "third", path: "/shared"},
+		{id: "%59", session: "videos", sessionKey: "videos", path: "/notes"},
+		{id: "%60", session: "videos", sessionKey: "videos", path: "/notes"},
+		{id: "%71", session: "other", sessionKey: "other", path: "/shared"},
+		{id: "%72", session: "third", sessionKey: "third", path: "/shared"},
 	}
 	jobs := []claudeBackground{
 		{ID: "abc", SessionID: "abc-full", Kind: "background", CWD: "/notes", Name: "Attached", State: "blocked"},

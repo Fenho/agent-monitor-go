@@ -86,9 +86,10 @@ func (k Kind) Badge() string {
 type Agent struct {
 	Kind        Kind   // which CLI backs this agent
 	Background  bool   `json:",omitempty"`
-	PaneID      string // tmux pane id, empty for a detached session
+	PaneID      string // tmux pane id or Rex block id, empty for a detached session
 	SessionID   string // agent conversation/session id, may be empty
-	Session     string // tmux session name
+	Session     string // session name, as shown
+	SessionKey  string // what names the session to the multiplexer: tmux session name, Rex session id
 	WindowIndex string
 	WindowName  string
 	PaneIndex   string
@@ -106,10 +107,25 @@ type Agent struct {
 	OutOfUsage string  `json:",omitempty"` // a worker's usage-limit message, while on screen
 }
 
-// Project is all agents in one tmux session: one board row.
+// Project is all agents in one session: one board row. A FREE session is a
+// Project without agents.
 type Project struct {
-	Session string
-	Agents  []Agent
+	Session    string
+	SessionKey string
+	Agents     []Agent
+}
+
+// PaneIDs lists the panes of the projects' agents.
+func PaneIDs(projects []Project) []string {
+	var ids []string
+	for _, p := range projects {
+		for _, a := range p.Agents {
+			if a.PaneID != "" {
+				ids = append(ids, a.PaneID)
+			}
+		}
+	}
+	return ids
 }
 
 // Roles persist as "<pane id>=<ROLE>" lines. Only orchestrators and standing
@@ -357,12 +373,85 @@ func Dur(d time.Duration) string {
 }
 
 // SaveStages writes the roles for the given live panes, dropping dead ones.
-func SaveStages(path string, roles map[string]Role, live []Project) error {
+func SaveStages(path string, roles map[string]Role, live []string) error {
 	keep := map[string]Role{}
-	for _, p := range live {
-		for _, a := range p.Agents {
-			keep[a.PaneID] = roles[a.PaneID]
-		}
+	for _, id := range live {
+		keep[id] = roles[id]
 	}
 	return WriteStages(path, keep)
+}
+
+// MovePane re-keys what is kept about pane old to pane nu, for a Rex worker
+// restarted in a new block: its role, journal lines, report, state file
+// (stateDir/<key>) and codex-session line. The rest is left alone.
+func MovePane(dataDir, stateDir, old, nu string) error {
+	stages := filepath.Join(dataDir, "stages")
+	roles := LoadStages(stages)
+	if r, ok := roles[old]; ok {
+		delete(roles, old)
+		roles[nu] = r
+		if err := WriteStages(stages, roles); err != nil {
+			return err
+		}
+	}
+	journal := filepath.Join(dataDir, "stage-events")
+	if data, err := os.ReadFile(journal); err == nil {
+		var b strings.Builder
+		for _, line := range strings.Split(string(data), "\n") {
+			if f := strings.Fields(line); len(f) == 3 {
+				if f[1] == old {
+					f[1] = nu
+				}
+				b.WriteString(strings.Join(f, " ") + "\n")
+			}
+		}
+		if err := writeFile(journal, b.String()); err != nil {
+			return err
+		}
+	}
+	ok, nk := strings.TrimPrefix(old, "%"), strings.TrimPrefix(nu, "%")
+	for _, dir := range []string{ReportsDir(dataDir), stateDir} {
+		if dir == "" {
+			continue
+		}
+		if err := os.Rename(filepath.Join(dir, ok), filepath.Join(dir, nk)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	codex := filepath.Join(dataDir, "codex-sessions")
+	if v, found := ReadKV(codex)[old]; found {
+		if err := SetKV(codex, nu, v); err != nil {
+			return err
+		}
+		return SetKV(codex, old, "")
+	}
+	return nil
+}
+
+// ReadKV reads a file of "<key>\t<value>" lines, as Rex keeps per-block values.
+func ReadKV(path string) map[string]string {
+	m := map[string]string{}
+	data, _ := os.ReadFile(path)
+	for _, line := range strings.Split(string(data), "\n") {
+		if k, v, ok := strings.Cut(line, "\t"); ok {
+			m[k] = v
+		}
+	}
+	return m
+}
+
+// SetKV sets key's value in a ReadKV file; an empty value removes it.
+// ponytail: lines of closed blocks are never pruned; one line per block ever used.
+func SetKV(path, key, val string) error {
+	m := ReadKV(path)
+	if val == "" {
+		delete(m, key)
+	} else {
+		m[key] = val
+	}
+	var b strings.Builder
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		b.WriteString(k + "\t" + m[k] + "\n")
+	}
+	return writeFile(path, b.String())
 }

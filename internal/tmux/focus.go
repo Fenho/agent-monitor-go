@@ -2,43 +2,40 @@ package tmux
 
 import (
 	"cmp"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
 
-const lastSeenOption = "@agent-monitor-last-seen"
-
-// RememberPane records a visit on the pane itself, so a closed pane drops
-// out of the history automatically.
+// RememberPane records a visit to a pane (tmux: on the pane itself, so a
+// closed pane drops out of the history; Rex: in DATA_DIR/seen).
 func RememberPane(paneID string) {
-	if strings.HasPrefix(paneID, "%") && isAllDigits(paneID[1:]) {
-		at := strconv.FormatInt(time.Now().UnixNano(), 10)
-		_, _ = tmuxOut("set-option", "-p", "-t", paneID, lastSeenOption, at)
+	if isPaneID(paneID) {
+		_ = mux.setOpt(paneID, "last-seen", strconv.FormatInt(time.Now().UnixNano(), 10))
 	}
+}
+
+// isPaneID: a tmux pane id (%N) or a Rex block id.
+func isPaneID(id string) bool {
+	return strings.HasPrefix(id, "%") && isAllDigits(id[1:]) || strings.HasPrefix(id, "block:")
 }
 
 // FocusHistory returns the popup's source pane, followed by visited panes in
 // most-recent-first order. The dashboard matches these against its live cards.
 func FocusHistory() []string {
-	sourcePane := os.Getenv("TMUX_PANE")
-	if sourcePane == "" {
-		sourcePane, _ = tmuxOut("display-message", "-p", "#{pane_id}")
-	}
+	sourcePane := mux.current()
 	RememberPane(sourcePane)
-	out, _ := tmuxOut("list-panes", "-a", "-F", "#{pane_id} #{"+lastSeenOption+"}")
+	seen, _ := mux.opts("last-seen")
 
 	type visit struct {
 		pane string
 		at   int64
 	}
 	var visits []visit
-	for _, line := range strings.Split(out, "\n") {
-		pane, stamp, _ := strings.Cut(line, " ")
-		if at, err := strconv.ParseInt(stamp, 10, 64); err == nil && pane != sourcePane {
-			visits = append(visits, visit{pane, at})
+	for _, kv := range seen {
+		if at, err := strconv.ParseInt(kv[1], 10, 64); err == nil && kv[0] != sourcePane {
+			visits = append(visits, visit{kv[0], at})
 		}
 	}
 	slices.SortStableFunc(visits, func(a, b visit) int {

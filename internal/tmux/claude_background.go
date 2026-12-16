@@ -1,6 +1,7 @@
 package tmux
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"os"
@@ -62,7 +63,7 @@ func placeClaudeBackgrounds(jobs []claudeBackground, panes []pane, clients map[s
 			continue
 		}
 		found := false
-		project := ""
+		var project *pane
 		ambiguous := false
 		for _, p := range panes {
 			if id := clients[p.id]; id == job.ID || id == job.SessionID {
@@ -70,12 +71,12 @@ func placeClaudeBackgrounds(jobs []claudeBackground, panes []pane, clients map[s
 				found = true
 			}
 			if job.CWD != "" && p.path == job.CWD {
-				ambiguous = ambiguous || (project != "" && project != p.session)
-				project = p.session
+				ambiguous = ambiguous || (project != nil && project.sessionKey != p.sessionKey)
+				project = &p
 			}
 		}
-		if !found && project != "" && !ambiguous {
-			a := agent.Agent{Kind: agent.KindClaude, Session: project, Path: job.CWD}
+		if !found && project != nil && !ambiguous {
+			a := agent.Agent{Kind: agent.KindClaude, Session: project.session, SessionKey: project.sessionKey, Path: job.CWD}
 			job.apply(&a)
 			detached = append(detached, a)
 		}
@@ -101,12 +102,12 @@ func (job claudeBackground) apply(a *agent.Agent) {
 	}
 }
 
-// OpenClaudeBackground attaches to a detached job from a new tmux window.
+// OpenClaudeBackground attaches to a detached job from a new window.
 func OpenClaudeBackground(a agent.Agent) (string, error) {
-	paneID, err := tmuxOut("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "="+a.Session+":",
-		"-n", "claude-bg", "-c", a.Path, "claude", "attach", "--", a.SessionID)
+	key := cmp.Or(a.SessionKey, a.Session)
+	paneID, err := mux.newWindow(key, "claude-bg", a.Path, "claude", "attach", "--", a.SessionID)
 	if err != nil {
 		return "", err
 	}
-	return paneID, Jump(paneID)
+	return paneID, mux.focus(key, paneID)
 }

@@ -36,7 +36,7 @@ func TestWorkerColumn(t *testing.T) {
 
 func TestStagesRoundTripAndPrune(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sub", "stages")
-	live := []Project{{Agents: []Agent{{PaneID: "%1"}, {PaneID: "%2"}, {PaneID: "%3"}}}}
+	live := PaneIDs([]Project{{Agents: []Agent{{PaneID: "%1"}, {PaneID: "%2"}, {PaneID: "%3"}}}})
 	in := map[string]Role{"%1": Orchestrator, "%2": Standing, "%3": Worker, "%9": Orchestrator}
 	if err := SaveStages(path, in, live); err != nil {
 		t.Fatal(err)
@@ -85,7 +85,7 @@ func TestReportRoundTrip(t *testing.T) {
 		t.Fatal("missing report should be nil")
 	}
 	_ = WriteReport(dir, "13", r)
-	PruneReports(dir, []Project{{Agents: []Agent{{PaneID: "%12"}}}})
+	PruneReports(dir, []string{"%12"})
 	if ReadReport(dir, "12") == nil || ReadReport(dir, "13") != nil {
 		t.Fatal("prune should keep only live panes")
 	}

@@ -28,7 +28,7 @@ func TestBoardNavigationAndRoles(t *testing.T) {
 		{Session: "p1", Agents: []agent.Agent{{PaneID: "%1"}, {PaneID: "%2", State: state.Thinking}}},
 		{Session: "p2", Agents: []agent.Agent{{PaneID: "%3"}}},
 	}
-	m.free = []string{"x", "y"}
+	m.free = []agent.Project{{Session: "x"}, {Session: "y"}}
 	m.row = 1 // rows: FREE, p1, p2 -> start on p1
 
 	// the running agent shows in WORKING, left of the idle one scanned first
@@ -222,7 +222,7 @@ func TestGridAddress(t *testing.T) {
 		{Agents: []agent.Agent{{PaneID: "%4"}}},                                 // 12
 	}
 	m.stages["%1"] = agent.Orchestrator
-	m.free = []string{"x"} // FREE doesn't shift the row digit
+	m.free = []agent.Project{{Session: "x"}} // FREE doesn't shift the row digit
 
 	if c := m.cell(0, 2); len(c) != 2 || c[1].PaneID != "%3" {
 		t.Fatalf("cell 02 = %+v", c)
@@ -368,7 +368,7 @@ func TestInitialSelectionUsesPaneFocus(t *testing.T) {
 			if err := agent.WriteStages(stagesPath(m.cfg), map[string]agent.Role{"%3": agent.Standing}); err != nil {
 				t.Fatal(err)
 			}
-			msg := refreshedMsg{projects: projects, free: []string{"free"}, focus: tc.focus}
+			msg := refreshedMsg{projects: projects, free: []agent.Project{{Session: "free"}}, focus: tc.focus}
 			next, _ := m.Update(msg)
 			if a := next.(Model).selectedAgent(); a == nil || a.PaneID != tc.want {
 				t.Fatalf("selected %v, want %s", a, tc.want)
@@ -386,7 +386,7 @@ func TestVerticalStickyColumn(t *testing.T) {
 	m := New(Config{DataDir: t.TempDir()})
 	// Mirrors the board layout: FREE, STANDING (3 items), p0 (EXEC only),
 	// p1 (PLAN only), p2 (PLAN + EXEC).
-	m.free = []string{"free0"}
+	m.free = []agent.Project{{Session: "free0"}}
 	m.projects = []agent.Project{
 		{Session: "standing-src", Agents: []agent.Agent{{PaneID: "%s0"}, {PaneID: "%s1"}, {PaneID: "%s2"}}},
 		{Session: "p0", Agents: []agent.Agent{{PaneID: "%1"}}},                                        // EXEC

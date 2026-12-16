@@ -1,6 +1,7 @@
 package tmux
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -80,7 +81,7 @@ func NotifyOutOfUsage(dataDir string, projects []agent.Project) error {
 			case told || a.OutOfUsage == "":
 				continue
 			}
-			orch, err := orchestratorOf(dataDir, a.Session, a.PaneID)
+			orch, err := orchestratorOf(dataDir, keyOf(a), a.PaneID)
 			if err != nil {
 				errs = append(errs, err)
 				continue
@@ -88,8 +89,7 @@ func NotifyOutOfUsage(dataDir string, projects []agent.Project) error {
 			if orch != "" {
 				// Keys sent to a scrolled-up pane run copy-mode commands, and can
 				// hang on a prompt: try again next time.
-				if mode, err := tmuxOut("display-message", "-p", "-t", orch, "#{pane_in_mode}"); err != nil || mode != "0" {
-					errs = append(errs, err)
+				if mux.busy(orch) {
 					continue
 				}
 			}
@@ -103,7 +103,7 @@ func NotifyOutOfUsage(dataDir string, projects []agent.Project) error {
 			// <cli> <model> stay blank: the orchestrator picks one with quota left.
 			line := fmt.Sprintf(`[report] %s blocked: its CLI (%s) is out of usage: %q. Check its pane, then hand it off: %s handoff %s --cli <cli> --model <model>`,
 				a.WindowName, strings.TrimSpace(cli+" "+model), a.OutOfUsage, exe, a.WindowName)
-			if _, err := tellOrchestrator(dataDir, a.Session, a.PaneID, line); err != nil {
+			if _, err := tellOrchestrator(dataDir, keyOf(a), a.PaneID, line); err != nil {
 				// Not told: put the record back so the next scan tries again.
 				errs = append(errs, err, agent.WriteReport(dir, key, *r))
 			}
@@ -112,13 +112,17 @@ func NotifyOutOfUsage(dataDir string, projects []agent.Project) error {
 	return errors.Join(errs...)
 }
 
+// keyOf is an agent's session key; a tmux key is the session name.
+func keyOf(a agent.Agent) string { return cmp.Or(a.SessionKey, a.Session) }
+
 func lastOf(s string) string {
 	parts := strings.Split(s, "→")
 	return parts[len(parts)-1]
 }
 
 // Watch scans every interval and notifies about workers out of usage, until the
-// tmux server goes away. Only one runs per data dir: a second returns at once.
+// server goes away (Rex: three failed checks in a row, as it may be restarting).
+// Only one runs per data dir: a second returns at once.
 // The dashboard can't do this: it is a popup that only runs while on screen.
 func Watch(stateDir, dataDir string, interval time.Duration) error {
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
@@ -135,11 +139,20 @@ func Watch(stateDir, dataDir string, interval time.Duration) error {
 	} else if err != nil {
 		return err
 	}
-	for {
-		if _, err := tmuxOut("list-sessions"); err != nil {
+	limit := 1
+	if mux.Name() == "rex" {
+		limit = 3
+	}
+	for misses := 0; ; {
+		if mux.alive() {
+			misses = 0
+		} else if misses++; misses >= limit {
 			return nil
+		} else {
+			time.Sleep(interval)
+			continue
 		}
-		projects, _, err := Scan(stateDir, dataDir)
+		projects, _, _, err := Scan(stateDir, dataDir)
 		if err == nil {
 			err = NotifyOutOfUsage(dataDir, projects)
 		}

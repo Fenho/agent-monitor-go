@@ -24,7 +24,8 @@ import (
 // Config holds the tunables from SPEC.md §10.
 type Config struct {
 	StateDir        string
-	DataDir         string
+	DataDir         string // the backend's records: DATA_DIR, or DATA_DIR/rex under Rex
+	ScorecardPath   string // shared by both backends
 	RefreshInterval time.Duration
 	MinColW         int
 	NotesCmd        string // run by n through an interactive Shell, so aliases work
@@ -35,7 +36,8 @@ type Config struct {
 type Model struct {
 	cfg            Config
 	projects       []agent.Project
-	free           []string // sessions with no agent
+	free           []agent.Project // sessions with no agent
+	live           []string        // panes whose records to keep (see tmux.Scan)
 	stages         map[string]agent.Role
 	loaded         bool // true after the first scan finishes
 	row            int  // cursor: index into rows()
@@ -65,7 +67,8 @@ type (
 	}
 	refreshedMsg struct {
 		projects []agent.Project
-		free     []string
+		free     []agent.Project
+		live     []string
 		focus    []string
 		err      error
 	}
@@ -78,7 +81,12 @@ func New(cfg Config) Model {
 
 func stagesPath(cfg Config) string    { return filepath.Join(cfg.DataDir, "stages") }
 func journalPath(cfg Config) string   { return filepath.Join(cfg.DataDir, "stage-events") }
-func scorecardPath(cfg Config) string { return filepath.Join(cfg.DataDir, "scorecard.md") }
+func scorecardPath(cfg Config) string {
+	if cfg.ScorecardPath != "" {
+		return cfg.ScorecardPath
+	}
+	return filepath.Join(cfg.DataDir, "scorecard.md")
+}
 
 func (m Model) Init() tea.Cmd {
 	return tea.Batch(m.refresh(), spinnerTick(), refreshTick(m.cfg.RefreshInterval))
@@ -87,15 +95,15 @@ func (m Model) Init() tea.Cmd {
 func (m Model) refresh() tea.Cmd {
 	dir, data := m.cfg.StateDir, m.cfg.DataDir
 	return func() tea.Msg {
-		p, free, err := tmux.Scan(dir, data)
-		if err == nil && len(p) > 0 {
-			agent.PruneReports(agent.ReportsDir(data), p)
+		p, free, live, err := tmux.Scan(dir, data)
+		if err == nil && len(live) > 0 {
+			agent.PruneReports(agent.ReportsDir(data), live)
 		}
 		var focus []string
 		if err == nil && !m.loaded && len(p) > 0 {
 			focus = tmux.FocusHistory()
 		}
-		return refreshedMsg{projects: p, free: free, focus: focus, err: err}
+		return refreshedMsg{projects: p, free: free, live: live, focus: focus, err: err}
 	}
 }
 
@@ -107,9 +115,15 @@ func refreshTick(d time.Duration) tea.Cmd {
 	return tea.Tick(d, func(time.Time) tea.Msg { return refreshTickMsg{} })
 }
 
-// jumpSession goes to a session's first window, top-left pane; "=" forces an
-// exact session-name match.
-func jumpSession(name string) tea.Cmd { return jump("=" + name + ":^.{top-left}") }
+// jumpSession shows a session (tmux: its first window, top-left pane).
+func jumpSession(s agent.Project) tea.Cmd {
+	return func() tea.Msg {
+		if err := tmux.ShowSession(s.SessionKey); err != nil {
+			return jumpFailedMsg{fmt.Errorf("showing %s: %w", s.Session, err)}
+		}
+		return tea.Quit()
+	}
+}
 
 func (m Model) jumpAgent(a agent.Agent) tea.Cmd {
 	stateDir := m.cfg.StateDir
@@ -120,23 +134,18 @@ func (m Model) jumpAgent(a agent.Agent) tea.Cmd {
 		if paneID == "" && a.Background {
 			opened, err := tmux.OpenClaudeBackground(a)
 			if err != nil {
-				return jumpFailedMsg{err}
+				return jumpFailedMsg{fmt.Errorf("opening background session: %w", err)}
 			}
 			_ = state.ClearDone(stateDir, sessionID)
 			tmux.RememberPane(opened)
 			return tea.Quit()
 		}
 		_ = state.ClearDone(stateDir, paneKey, sessionID)
-		if tmux.Jump(paneID) == nil {
-			tmux.RememberPane(paneID)
+		// Stay open on failure: under Rex, quitting would look like it worked.
+		if err := tmux.Focus(a.SessionKey, paneID); err != nil {
+			return jumpFailedMsg{fmt.Errorf("going to %s: %w", a.Label, err)}
 		}
-		return tea.Quit()
-	}
-}
-
-func jump(target string) tea.Cmd {
-	return func() tea.Msg {
-		_ = tmux.Jump(target)
+		tmux.RememberPane(paneID)
 		return tea.Quit()
 	}
 }
@@ -162,6 +171,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.loaded = true
 			m.projects = msg.projects
 			m.free = msg.free
+			m.live = msg.live
 			if first {
 				m.row = slices.IndexFunc(m.rows(), func(id int) bool { return id >= 0 })
 				for _, pane := range msg.focus {
@@ -182,14 +192,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.refresh()
 
 	case jumpFailedMsg:
-		m.saveErr = fmt.Errorf("opening background session: %w", msg.err)
+		m.saveErr = msg.err
 		return m, m.refresh()
 
 	case shippedMsg:
 		m.saveErr, m.shipNote = msg.err, msg.note
 		if msg.err == nil {
 			delete(m.stages, msg.pane)
-			if err := agent.SaveStages(stagesPath(m.cfg), m.stages, m.projects); err != nil {
+			if err := agent.SaveStages(stagesPath(m.cfg), m.stages, m.livePanes()); err != nil {
 				m.saveErr = fmt.Errorf("saving stages: %w", err)
 			}
 		}
@@ -219,7 +229,7 @@ func (m Model) ship(a agent.Agent, verdict string) tea.Cmd {
 		if err := agent.AppendScorecard(scorecardPath(cfg), a, verdict, agent.Started(journalPath(cfg), a.PaneID, start), now); err != nil {
 			return fail("writing scorecard", err)
 		}
-		if err := tmux.KillPane(a.PaneID); err != nil {
+		if err := tmux.Close(a.PaneID); err != nil {
 			return fail("closing pane", err)
 		}
 		if err := agent.ForgetPane(journalPath(cfg), a.PaneID); err != nil {
@@ -543,7 +553,7 @@ func (m *Model) setRole(pane string, r agent.Role) {
 	if err := agent.LogStage(journalPath(m.cfg), pane, r, time.Now()); err != nil {
 		m.saveErr = fmt.Errorf("journaling role: %w", err)
 	}
-	if err := agent.SaveStages(stagesPath(m.cfg), m.stages, m.projects); err != nil {
+	if err := agent.SaveStages(stagesPath(m.cfg), m.stages, m.livePanes()); err != nil {
 		m.saveErr = fmt.Errorf("saving stages: %w", err)
 	}
 	m.selectPane(pane)
@@ -558,6 +568,9 @@ func (m *Model) selectPane(pane string) bool {
 	}
 	return false
 }
+
+// livePanes is the panes whose roles to keep: the agents', and under Rex every block.
+func (m Model) livePanes() []string { return append(agent.PaneIDs(m.projects), m.live...) }
 
 func (m Model) roleOf(a agent.Agent) agent.Role { return m.stages[a.PaneID] }
 

@@ -3,6 +3,7 @@ package tmux
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -31,23 +32,17 @@ func tmuxOut(args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// sessionPanes lists the pane ids of a session ("=" forces an exact name).
-func sessionPanes(session string) ([]string, error) {
-	out, err := tmuxOut("list-panes", "-s", "-t", "="+session, "-F", "#{pane_id}")
-	return strings.Fields(out), err
-}
-
 // workerProtocol is appended to every worker's prompt.
 func workerProtocol(exe, name string) string {
 	return fmt.Sprintf(`---
-You are the worker for task %[2]s, launched by this project's orchestrator into tmux window %[2]s. Work here until the task is done; don't wait for the orchestrator.
+You are the worker for task %[2]s, launched by this project's orchestrator into %[3]s window %[2]s. Work here until the task is done; don't wait for the orchestrator.
 - Ask the user directly in this window for decisions that are theirs. Nobody else answers for them.
 - Before reporting done, verify with fresh eyes: start a subagent that gets only the plan or acceptance checks and your changes (not your summary of them), and have it try to break the result. Fix what it finds.
 - Done: run `+"`%[1]s report done \"<one line: what is done and where the proof is>\"`"+`.
 - Stuck after an honest try, or blocked on a decision: run `+"`%[1]s report blocked \"<what you need>\"`"+` and wait.
 - If you are resumed with fixes, report again when they are done.
 - Your usage can run out at any moment, and another agent then takes over from what is on disk. Commit each step that works (WIP commits are fine), and keep a `+"`## Progress`"+` section at the end of the plan current (PROGRESS.md if there is no plan): what is done, what you are on, what is next, and the decisions you made, with why.
-`, exe, name)
+`, exe, name, mux.Name())
 }
 
 // Worker is what dispatch launches: the CLI (agy, claude or codex, default agy),
@@ -183,35 +178,35 @@ func Dispatch(dataDir, callerPane, name, dir, prompt string, w Worker) (string, 
 	}
 	switch {
 	case callerPane == "":
-		return "", fmt.Errorf("$TMUX_PANE is not set: run dispatch from a tmux pane")
+		return "", errNoPane("dispatch")
 	case strings.TrimSpace(name) == "":
 		return "", fmt.Errorf("usage: agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <model>] [--effort <level>] [--type <task type>] [--mcp <server>]... [--prompt-file <path> | < prompt]")
 	case strings.TrimSpace(prompt) == "":
 		return "", fmt.Errorf("empty prompt: pass --prompt-file or pipe the task prompt on stdin")
 	}
-	session, err := tmuxOut("display-message", "-p", "-t", callerPane, "#{session_name}")
+	key, session, err := mux.sessionOf(callerPane)
 	if err != nil {
 		return "", err
 	}
-	panes, err := sessionPanes(session)
+	panes, err := mux.sessionPanes(key)
 	if err != nil {
 		return "", err
 	}
 	if err := agent.MarkOrchestrator(filepath.Join(dataDir, "stages"), callerPane, panes); err != nil {
 		return "", fmt.Errorf("marking orchestrator: %w", err)
 	}
-	wins, err := tmuxOut("list-windows", "-t", "="+session, "-F", "#{window_name}")
+	wins, err := mux.windowNames(key)
 	if err != nil {
 		return "", err
 	}
-	if slices.Contains(strings.Split(wins, "\n"), name) {
+	if slices.Contains(wins, name) {
 		return "", fmt.Errorf("window %q already exists in session %q", name, session)
 	}
 	exe, err := os.Executable()
 	if err != nil {
 		return "", err
 	}
-	file := filepath.Join(dataDir, "prompts", fmt.Sprintf("%s-%s-%d.md", safeName(session), safeName(name), time.Now().Unix()))
+	file := filepath.Join(dataDir, "prompts", fmt.Sprintf("%s-%s-%d.md", safeName(key), safeName(name), time.Now().Unix()))
 	if dir == "" {
 		if dir, err = os.Getwd(); err != nil {
 			return "", err
@@ -232,10 +227,11 @@ func Dispatch(dataDir, callerPane, name, dir, prompt string, w Worker) (string, 
 	if err := os.WriteFile(file, []byte(prompt+"\n\n"+workerProtocol(exe, name)), 0o644); err != nil {
 		return "", err
 	}
-	pane, err := tmuxOut("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "="+session+":", "-n", name, "-c", dir, cmd)
+	pane, err := mux.newWindow(key, name, dir, cmd)
 	if err != nil {
 		return "", err
 	}
+	startWatch()
 	rec := agent.Report{Session: session, Window: name, Task: name, CLI: w.CLI, Model: w.Model, Effort: w.Effort, Type: w.Type, Dispatched: time.Now().Unix()}
 	if real, err := filepath.EvalSymlinks(dir); err == nil { // ship may clean this directory up; without a record it never does
 		rec.Dir = real
@@ -258,27 +254,24 @@ func Handoff(dataDir, callerPane, name string, w Worker) (string, error) {
 	}
 	switch {
 	case callerPane == "":
-		return "", fmt.Errorf("$TMUX_PANE is not set: run handoff from a tmux pane")
+		return "", errNoPane("handoff")
 	case strings.TrimSpace(name) == "":
 		return "", fmt.Errorf("usage: agent-monitor handoff <name> [--cli claude|agy|codex] [--model <model>] [--effort <level>]")
 	}
-	session, err := tmuxOut("display-message", "-p", "-t", callerPane, "#{session_name}")
+	skey, session, err := mux.sessionOf(callerPane)
 	if err != nil {
 		return "", err
 	}
-	// list-panes, not display-message: that one falls back to the current pane
-	// when the window doesn't exist.
-	out, err := tmuxOut("list-panes", "-t", "="+session+":="+name, "-F", "#{pane_id}\t#{pane_current_path}")
-	if err != nil {
+	pane, dir, err := mux.findWindow(skey, name)
+	if err != nil || pane == "" {
 		return "", fmt.Errorf("no window %q in session %q", name, session)
 	}
-	pane, dir, _ := strings.Cut(strings.Split(out, "\n")[0], "\t")
 	key := strings.TrimPrefix(pane, "%")
 	old := agent.ReadReport(agent.ReportsDir(dataDir), key)
 	if old == nil {
 		return "", fmt.Errorf("window %q has no worker record: dispatch the task instead", name)
 	}
-	saved, _ := filepath.Glob(filepath.Join(dataDir, "prompts", safeName(session)+"-"+safeName(name)+"-*.md"))
+	saved, _ := filepath.Glob(filepath.Join(dataDir, "prompts", safeName(skey)+"-"+safeName(name)+"-*.md"))
 	if len(saved) == 0 {
 		return "", fmt.Errorf("no saved prompt for %q in %s", name, filepath.Join(dataDir, "prompts"))
 	}
@@ -291,7 +284,7 @@ func Handoff(dataDir, callerPane, name string, w Worker) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	file := filepath.Join(dataDir, "prompts", fmt.Sprintf("%s-%s-%d.md", safeName(session), safeName(name), time.Now().Unix()))
+	file := filepath.Join(dataDir, "prompts", fmt.Sprintf("%s-%s-%d.md", safeName(skey), safeName(name), time.Now().Unix()))
 	if w.CLI == "agy" {
 		w.TrustDir = agyTrustDir(dir)
 	}
@@ -303,9 +296,11 @@ func Handoff(dataDir, callerPane, name string, w Worker) (string, error) {
 	if err := os.WriteFile(file, []byte(takeoverPrompt(string(b), from)+"\n\n"+workerProtocol(exe, name)), 0o644); err != nil {
 		return "", err
 	}
-	if _, err := tmuxOut("respawn-pane", "-k", "-t", pane, "-c", dir, cmd); err != nil {
+	if pane, err = mux.restart(pane, dir, cmd); err != nil {
 		return "", err
 	}
+	key = strings.TrimPrefix(pane, "%")
+	startWatch()
 	r := *old
 	r.CLI, r.Model, r.Effort = handedOff(old.CLI, w.CLI), handedOff(old.Model, w.Model), handedEffort(old.Effort, w.Effort)
 	r.Status, r.Msg, r.TS = "", "", time.Time{}
@@ -360,7 +355,7 @@ func handedEffort(from, to string) string {
 // dashboard or by dispatch), worker (it has a dispatch record), or none.
 func Role(dataDir, pane string) (string, error) {
 	if pane == "" {
-		return "", fmt.Errorf("$TMUX_PANE is not set: run role from a tmux pane")
+		return "", errNoPane("role")
 	}
 	switch agent.LoadStages(filepath.Join(dataDir, "stages"))[pane] {
 	case agent.Orchestrator:
@@ -374,23 +369,23 @@ func Role(dataDir, pane string) (string, error) {
 	return "none", nil
 }
 
-// CallerPane is the tmux pane this command was run from. Codex runs every
-// session's commands in one shared daemon, whose $TMUX_PANE is wherever the
-// daemon started, so under Codex it is the pane whose title starts with the
-// thread id (tui.terminal_title = ["thread-id", ...] in ~/.codex/config.toml).
+// CallerPane is the pane this command was run from: $TMUX_PANE or $REX_BLOCK.
+// Codex runs every session's commands in one shared daemon, whose environment
+// is wherever the daemon started, so under Codex it is the pane whose title
+// starts with the thread id (tui.terminal_title = ["thread-id", ...] in
+// ~/.codex/config.toml), in either backend; see ThreadPane.
 func CallerPane() (string, error) {
 	id := os.Getenv("CODEX_THREAD_ID")
 	if id == "" {
+		if mux.Name() == "rex" {
+			return os.Getenv("REX_BLOCK"), nil
+		}
 		return os.Getenv("TMUX_PANE"), nil
 	}
-	out, err := tmuxOut("list-panes", "-a", "-F", "#{pane_id}\t#{pane_title}")
-	if err != nil {
-		return "", err
-	}
-	if p := paneForThread(out, id); p != "" {
+	if p := ThreadPane(id); p != "" {
 		return p, nil
 	}
-	return "", fmt.Errorf("no tmux pane title shows Codex thread %s: put \"thread-id\" first in tui.terminal_title in ~/.codex/config.toml and restart that Codex", id)
+	return "", fmt.Errorf("no pane title shows Codex thread %s: put \"thread-id\" first in tui.terminal_title in ~/.codex/config.toml and restart that Codex", id)
 }
 
 // paneForThread finds, in "<pane id>\t<title>" lines, the pane whose title
@@ -412,17 +407,16 @@ func Report(dataDir, pane, status, msg string) (string, error) {
 	msg = strings.Join(strings.Fields(msg), " ")
 	switch {
 	case pane == "":
-		return "", fmt.Errorf("$TMUX_PANE is not set: run report from a tmux pane")
+		return "", errNoPane("report")
 	case status != agent.StatusDone && status != agent.StatusBlocked:
 		return "", fmt.Errorf("usage: agent-monitor report <done|blocked> <message>")
 	case msg == "":
 		return "", fmt.Errorf("empty message: say what is done or what you need")
 	}
-	out, err := tmuxOut("display-message", "-p", "-t", pane, "#{session_name}\t#{window_name}")
+	skey, session, window, err := mux.locate(pane)
 	if err != nil {
 		return "", err
 	}
-	session, window, _ := strings.Cut(out, "\t")
 	key := strings.TrimPrefix(pane, "%")
 	r := agent.Report{}
 	if old := agent.ReadReport(agent.ReportsDir(dataDir), key); old != nil {
@@ -437,7 +431,7 @@ func Report(dataDir, pane, status, msg string) (string, error) {
 	if err := agent.WriteReport(agent.ReportsDir(dataDir), key, r); err != nil {
 		return "", err
 	}
-	orch, err := tellOrchestrator(dataDir, session, pane, fmt.Sprintf("[report] %s %s: %s", window, status, msg))
+	orch, err := tellOrchestrator(dataDir, skey, pane, fmt.Sprintf("[report] %s %s: %s", window, status, msg))
 	if err != nil {
 		return "", err
 	}
@@ -447,9 +441,9 @@ func Report(dataDir, pane, status, msg string) (string, error) {
 	return fmt.Sprintf("reported %s to the orchestrator (%s)", status, orch), nil
 }
 
-// orchestratorOf is session's orchestrator pane, or "" when it has none besides pane.
-func orchestratorOf(dataDir, session, pane string) (string, error) {
-	panes, err := sessionPanes(session)
+// orchestratorOf is the orchestrator pane of session key, or "" when it has none besides pane.
+func orchestratorOf(dataDir, key, pane string) (string, error) {
+	panes, err := mux.sessionPanes(key)
 	if err != nil {
 		return "", err
 	}
@@ -460,22 +454,24 @@ func orchestratorOf(dataDir, session, pane string) (string, error) {
 	return orch, nil
 }
 
-// tellOrchestrator types line into session's orchestrator pane and submits it.
-// orch is "" when the session has none besides pane.
-func tellOrchestrator(dataDir, session, pane, line string) (orch string, err error) {
-	orch, err = orchestratorOf(dataDir, session, pane)
+// tellOrchestrator types line into the orchestrator pane of session key and
+// submits it. orch is "" when the session has none besides pane, or (Rex) when
+// no agent runs there: a shell would run the line as a command.
+func tellOrchestrator(dataDir, key, pane, line string) (orch string, err error) {
+	orch, err = orchestratorOf(dataDir, key, pane)
 	if err != nil || orch == "" {
 		return "", err
 	}
 	// ponytail: typing into the orchestrator pane can mix with text the user is
 	// typing there at that moment.
-	if _, err := tmuxOut("send-keys", "-t", orch, "-l", line); err != nil {
+	if err := mux.typeText(orch, line); errors.Is(err, errNotAgent) {
+		return "", nil
+	} else if err != nil {
 		return "", err
 	}
 	// Claude Code and Codex read an Enter that arrives soon after the typed
 	// burst as part of a paste and don't submit. Checked live: Claude Code
 	// submits 300ms apart, Codex needs longer (1.5s submits).
 	time.Sleep(submitDelay)
-	_, err = tmuxOut("send-keys", "-t", orch, "Enter")
-	return orch, err
+	return orch, mux.enter(orch)
 }

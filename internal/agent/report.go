@@ -114,12 +114,10 @@ func RemoveReport(dir, key string) error {
 // PruneReports deletes the reports of panes that are not live.
 // ponytail: runs on each successful refresh that finds agents; a refresh
 // before `restore` has re-keyed the reports after a crash would drop them.
-func PruneReports(dir string, live []Project) {
+func PruneReports(dir string, live []string) {
 	keep := map[string]bool{}
-	for _, p := range live {
-		for _, a := range p.Agents {
-			keep[strings.TrimPrefix(a.PaneID, "%")] = true
-		}
+	for _, id := range live {
+		keep[strings.TrimPrefix(id, "%")] = true
 	}
 	es, _ := os.ReadDir(dir)
 	for _, e := range es {

@@ -1,9 +1,11 @@
 // Command agent-monitor is a Kanban-style TUI for monitoring AI coding agents
-// (Claude Code, Antigravity, Gemini CLI, Codex) across tmux sessions. See SPEC.md for
-// the behavioral specification.
+// (Claude Code, Antigravity, Gemini CLI, Codex) across tmux or Rex sessions. See
+// SPEC.md for the behavioral specification.
 package main
 
 import (
+	"bytes"
+	"cmp"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -21,20 +23,64 @@ import (
 )
 
 func main() {
+	root := envStr("DATA_DIR", "")
 	cfg := ui.Config{
 		StateDir:        envStr("STATE_DIR", "/tmp/claude-agent-states"),
 		RefreshInterval: time.Duration(envInt("REFRESH_INTERVAL", 5)) * time.Second,
-		DataDir:         envStr("DATA_DIR", ""),
+		DataDir:         root,
+		ScorecardPath:   filepath.Join(root, "scorecard.md"),
 		NotesCmd:        os.Getenv("NOTES_CMD"),
 		Shell:           envStr("SHELL", "/bin/sh"),
 		MinColW:         envInt("MIN_COL_W", 22),
+	}
+
+	// Leading options: --backend tmux|rex (the detached Rex watch), and --from
+	// <block> --client <app> (the Rex dashboard: where it was opened from).
+	var backend, from, client string
+	for len(os.Args) > 2 && (os.Args[1] == "--backend" || os.Args[1] == "--from" || os.Args[1] == "--client") {
+		switch os.Args[1] {
+		case "--backend":
+			backend = os.Args[2]
+		case "--from":
+			from, backend = os.Args[2], "rex"
+		case "--client":
+			client = os.Args[2]
+		}
+		os.Args = append(os.Args[:1], os.Args[3:]...)
+	}
+	cmd := ""
+	if len(os.Args) > 1 {
+		cmd = os.Args[1]
+	}
+	switch {
+	case cmd == "save" || cmd == "restore" || cmd == "seen": // tmux hooks
+		backend = "tmux"
+	case backend == "":
+		backend = tmux.Detect()
+	case backend != "tmux" && backend != "rex":
+		fmt.Fprintln(os.Stderr, "agent-monitor: --backend tmux or rex")
+		os.Exit(2)
+	}
+	// Each backend prunes records of panes it doesn't see, so Rex keeps its own.
+	rexData := filepath.Join(root, "rex")
+	rex := tmux.NewRex(rexData, cfg.StateDir, from, client)
+	tmux.SearchCodex(rex, tmux.NewTmux())
+	if backend == "rex" {
+		cfg.DataDir = rexData
+		tmux.Use(rex)
+	}
+	dataDir := func() string { // the backend may change: see tmux.ThreadPane
+		if tmux.Backend() == "rex" {
+			return rexData
+		}
+		return root
 	}
 
 	// `agent-monitor scan` prints discovered agents as JSON and exits — a
 	// headless view of the same discovery the TUI uses (handy for debugging
 	// and scripting, and runs without a TTY).
 	if len(os.Args) > 1 && os.Args[1] == "scan" {
-		quests, _, err := tmux.Scan(cfg.StateDir, cfg.DataDir)
+		quests, _, _, err := tmux.Scan(cfg.StateDir, cfg.DataDir)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "agent-monitor:", err)
 			os.Exit(1)
@@ -67,7 +113,7 @@ func main() {
 	// `dispatch` (orchestrator), `report` (worker) and `role` (either) are the
 	// CLI half of the orchestrator workflow; see internal/tmux/dispatch.go.
 	if len(os.Args) > 1 && (os.Args[1] == "dispatch" || os.Args[1] == "report" || os.Args[1] == "role" || os.Args[1] == "handoff") {
-		out, err := runWorkflow(cfg.DataDir, os.Args[1], os.Args[2:])
+		out, err := runWorkflow(dataDir, os.Args[1], os.Args[2:])
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "agent-monitor:", err)
 			os.Exit(1)
@@ -77,7 +123,7 @@ func main() {
 	}
 
 	// `watch` tells orchestrators about workers out of usage; started from
-	// ~/.tmux.conf, it lives as long as the tmux server.
+	// ~/.tmux.conf, or by dispatch under Rex, it lives as long as the server.
 	if len(os.Args) > 1 && os.Args[1] == "watch" {
 		fs := flag.NewFlagSet("watch", flag.ExitOnError)
 		interval := fs.Duration("interval", 30*time.Second, "time between scans")
@@ -98,10 +144,29 @@ func main() {
 			argState = os.Args[2]
 		}
 		var stdin io.Reader
+		var payload []byte
 		if fi, err := os.Stdin.Stat(); err == nil && (fi.Mode()&os.ModeCharDevice) == 0 {
-			stdin = os.Stdin
+			payload, _ = io.ReadAll(io.LimitReader(os.Stdin, 1<<20))
+			stdin = bytes.NewReader(payload)
 		}
-		resp, _ := tmux.HandleHook(cfg.StateDir, cfg.DataDir, argState, stdin, os.Getenv("TMUX_PANE"))
+		pane := os.Getenv("TMUX_PANE")
+		if tmux.Backend() == "rex" {
+			pane = os.Getenv("REX_BLOCK")
+		}
+		if argState == "codex" {
+			// Codex's shared daemon has no trustworthy pane variable: find the
+			// thread's pane, in either backend.
+			var p struct {
+				SessionID string `json:"session_id"`
+			}
+			_ = json.Unmarshal(payload, &p)
+			if id := cmp.Or(os.Getenv("CODEX_THREAD_ID"), p.SessionID); id != "" {
+				if found := tmux.ThreadPane(id); found != "" {
+					pane = found
+				}
+			}
+		}
+		resp, _ := tmux.HandleHook(cfg.StateDir, dataDir(), argState, stdin, pane)
 		if resp != "" {
 			fmt.Println(resp)
 		}
@@ -127,13 +192,14 @@ func main() {
 	}
 }
 
-// runWorkflow runs `dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <m>] [--effort <l>] [--type <t>] [--mcp <server>]... [--prompt-file <path>]` (prompt from the file, else stdin) or
-// `report <done|blocked> <message...>`, `role` or `handoff <name> [--cli] [--model] [--effort]` as the calling tmux pane.
-func runWorkflow(dataDir, cmd string, args []string) (string, error) {
+// runWorkflow runs, as the calling pane, `dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <m>] [--effort <l>] [--type <t>] [--mcp <server>]... [--prompt-file <path>]` (prompt from the file, else stdin) or
+// `report <done|blocked> <message...>`, `role` or `handoff <name> [--cli] [--model] [--effort]`.
+func runWorkflow(dataDirOf func() string, cmd string, args []string) (string, error) {
 	pane, err := tmux.CallerPane()
 	if err != nil {
 		return "", err
 	}
+	dataDir := dataDirOf()
 	if cmd == "role" {
 		return tmux.Role(dataDir, pane)
 	}

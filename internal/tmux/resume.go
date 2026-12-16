@@ -49,7 +49,7 @@ func claudeDir() string {
 // Save records every running agent's conversation in the resume file. It
 // returns how many were saved.
 func Save(resumePath, journalPath string) (int, error) {
-	projects, _, err := Scan("", "")
+	projects, _, _, err := Scan("", "")
 	if err != nil {
 		return 0, err
 	}

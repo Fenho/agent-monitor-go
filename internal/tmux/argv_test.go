@@ -20,7 +20,7 @@ const fakeScript = `#!/bin/sh
 n=$(basename "$0")
 l=$n; for a in "$@"; do l="$l$(printf '\037')$a"; done
 printf '%s\n' "$l" >> "$FAKE_DIR/log" # one write: calls run concurrently
-case "$n $*" in "rex "*" send -b "*) cat >> "$FAKE_DIR/stdin";; esac
+case "$n $*" in "rex "*" send -s "*) cat >> "$FAKE_DIR/stdin";; esac
 [ -f "$FAKE_DIR/$n.resp" ] || exit 0
 while IFS= read -r line; do
   pre=${line%%	*}; out=${line#*	}

@@ -28,12 +28,11 @@ func newRexFake(t *testing.T, from, client string) (*fake, string) {
 	f.on("rex",
 		r+"ls", "@"+td+"/ls.json",
 		r+"session inspect "+rexSess, "@"+td+"/inspect.json",
-		r+"block inspect", "@"+td+"/block-inspect.json",
-		r+"block ls -s "+rexSess, "@"+td+"/block-ls.json",
-		r+"block call -b "+rexClaude+" process", "@"+td+"/process-claude.json",
-		r+"block call -b "+rexCodex+" process", "@"+td+"/process-codex.json",
-		r+"block call -b "+rexClaude+" title", "@"+td+"/title-claude.json",
-		r+"block call -b "+rexCodex+" title", "@"+td+"/title-codex.json",
+				r+"block ls -s "+rexSess, "@"+td+"/block-ls.json",
+		r+"block call process -s "+rexSess+" -b "+rexClaude, "@"+td+"/process-claude.json",
+		r+"block call process -s "+rexSess+" -b "+rexCodex, "@"+td+"/process-codex.json",
+		r+"block call title -s "+rexSess+" -b "+rexClaude, "@"+td+"/title-claude.json",
+		r+"block call title -s "+rexSess+" -b "+rexCodex, "@"+td+"/title-codex.json",
 		r+"window new", `{"window_id":"window:n","block_ids":["block:new"],"revision":3}`,
 		r+"-C bad", "!fail")
 	f.on("ps", "-axo", "75205 1 claude\\n76399 1 codex\\n")
@@ -118,7 +117,7 @@ func TestRexWorkflow(t *testing.T) {
 		t.Errorf("typed %q", sent)
 	}
 	n := len(calls)
-	if n < 2 || !slices.Equal(calls[n-2], []string{r, "send", "-b", rexClaude}) || !slices.Equal(calls[n-1], []string{r, "send-key", "-b", rexClaude, "enter"}) {
+	if n < 2 || !slices.Equal(calls[n-2], []string{r, "send", "-s", rexSess, "-b", rexClaude}) || !slices.Equal(calls[n-1], []string{r, "send-key", "enter", "-s", rexSess, "-b", rexClaude}) {
 		t.Errorf("report calls: %q", calls)
 	}
 
@@ -149,7 +148,7 @@ func TestRexWorkflow(t *testing.T) {
 	calls = f.calls("rex")
 	if !slices.ContainsFunc(calls, func(c []string) bool {
 		return len(c) > 5 && c[1] == "window" && c[3] == "cx" && c[7] == "/tmp/work"
-	}) || !slices.Equal(calls[len(calls)-1], []string{r, "block", "close", rexCodex}) {
+	}) || !slices.Equal(calls[len(calls)-1], []string{r, "block", "close", "-s", rexSess, rexCodex}) {
 		t.Errorf("handoff calls: %q", calls)
 	}
 	if rec := agent.ReadReport(agent.ReportsDir(data), "block:new"); rec == nil || rec.CLI != "claude" || rec.Status != "" || rec.Window != "cx" {
@@ -172,7 +171,7 @@ func TestRexFocus(t *testing.T) {
 	if err := Focus(rexSess, rexCodex); err != nil {
 		t.Fatal(err)
 	}
-	if calls := f.calls("rex"); !slices.Equal(calls[len(calls)-1], []string{r, "focus", rexCodex}) || slices.ContainsFunc(calls, func(c []string) bool { return slices.Contains(c, "do") }) {
+	if calls := f.calls("rex"); !slices.Equal(calls[len(calls)-1], []string{r, "focus", "-s", rexSess, rexCodex}) || slices.ContainsFunc(calls, func(c []string) bool { return slices.Contains(c, "do") }) {
 		t.Errorf("same session: %q", calls)
 	}
 	if err := Focus("session:other", "block:o"); err != nil {
@@ -180,7 +179,7 @@ func TestRexFocus(t *testing.T) {
 	}
 	if calls := f.calls("rex"); !slices.ContainsFunc(calls, func(c []string) bool {
 		return slices.Equal(c, []string{r, "-C", "client:1", "do", "session.select", "session_id=session:other"})
-	}) || !slices.Equal(calls[len(calls)-1], []string{r, "focus", "block:o"}) {
+	}) || !slices.Equal(calls[len(calls)-1], []string{r, "focus", "-s", "session:other", "block:o"}) {
 		t.Errorf("other session: %q", calls)
 	}
 	Use(NewRex(t.TempDir(), "", rexClaude, "bad"))
@@ -307,8 +306,7 @@ func TestRexNoTypingOverSuspendedAgent(t *testing.T) {
 	f, data := newRexFake(t, "", "")
 	_ = agent.WriteStages(filepath.Join(data, "stages"), map[string]agent.Role{rexClaude: agent.Orchestrator})
 	f.on("rex",
-		"--autostart=false block call -b "+rexClaude+" process", `{"child":{"pid":9998,"name":"zsh"},"foreground":{"pid":9998,"name":"zsh"}}`,
-		"--autostart=false block inspect", `{"session_id":"`+rexSess+`"}`,
+		"--autostart=false block call process -s "+rexSess+" -b "+rexClaude, `{"child":{"pid":9998,"name":"zsh"},"foreground":{"pid":9998,"name":"zsh"}}`,
 		"--autostart=false session inspect", "@testdata/rex/inspect.json",
 		"--autostart=false block ls", "@testdata/rex/block-ls.json")
 	f.on("ps", "-axo", "9998 1 -zsh\\n75205 9998 claude\\n")

@@ -2,6 +2,7 @@ package tmux
 
 import (
 	"cmp"
+	"slices"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -140,7 +141,7 @@ func process(id string) (child, fg rexProc, err error) {
 		Child      *rexProc `json:"child"`
 		Foreground *rexProc `json:"foreground"`
 	}
-	if err := rexJSON(&p, "block", "call", "-b", id, "process"); err != nil {
+	if err := blockJSON(&p, id, "block", "call", "process"); err != nil {
 		return child, fg, err
 	}
 	if p.Child != nil {
@@ -184,6 +185,11 @@ func (r rexMux) listPanes() ([]pane, error) {
 	for _, s := range sessions {
 		panes = append(panes, s.panes()...)
 	}
+	sessionsMu.Lock()
+	for _, p := range panes {
+		sessionOf[p.id] = p.sessionKey
+	}
+	sessionsMu.Unlock()
 	codex := agent.ReadKV(r.optFile("codex-session"))
 	errs = make([]error, len(panes))
 	for i := range panes {
@@ -200,7 +206,7 @@ func (r rexMux) listPanes() ([]pane, error) {
 				p.path = child.Cwd
 			}
 			var t struct{ Title string }
-			_ = rexJSON(&t, "block", "call", "-b", p.id, "title")
+			_ = blockJSON(&t, p.id, "block", "call", "title")
 			p.title = t.Title
 			p.codexSession = codex[p.id]
 		}(&panes[i])
@@ -213,17 +219,69 @@ func (r rexMux) listPanes() ([]pane, error) {
 // the whole scrollback.
 // ponytail: up to 64 MiB a block per refresh in theory; a long agent session is a few MB.
 func (r rexMux) capture(id string) string {
-	out, _ := rexOut("", "capture", "-b", id, "--trim")
+	out, _ := blockOut("", id, "capture", "--trim")
 	lines := strings.Split(out, "\n")
 	return strings.Join(lines[max(0, len(lines)-60):], "\n") + "\n"
 }
 
+// From inside a Rex terminal, rex finds a block given with -b only in that
+// terminal's own session, unless -s names the block's session too (even
+// `block inspect`). So every block call goes through blockOut.
+var (
+	sessionsMu sync.Mutex
+	sessionOf  = map[string]string{} // block id -> session id, filled by listPanes and blockSession
+)
+
+// blockSession is the session id of block id: cached, else from `rex ls`
+// and `rex block ls -s` of each session.
 func blockSession(id string) (string, error) {
-	var b struct {
-		SessionID string `json:"session_id"`
+	sessionsMu.Lock()
+	key, ok := sessionOf[id]
+	sessionsMu.Unlock()
+	if ok {
+		return key, nil
 	}
-	err := rexJSON(&b, "block", "inspect", id, "--json")
-	return b.SessionID, err
+	var ls struct{ Sessions []rexSession }
+	if err := rexJSON(&ls, "ls", "--json"); err != nil {
+		return "", err
+	}
+	for _, s := range ls.Sessions {
+		var bl struct{ Blocks []rexBlock }
+		if rexJSON(&bl, "block", "ls", "-s", s.ID, "--json") != nil {
+			continue
+		}
+		sessionsMu.Lock()
+		for _, b := range bl.Blocks {
+			sessionOf[b.ID] = s.ID
+		}
+		sessionsMu.Unlock()
+		for _, b := range bl.Blocks {
+			if b.ID == id {
+				return s.ID, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("no Rex block %s", id)
+}
+
+// blockOut runs `rex <args...> -s <id's session> -b <id>`.
+func blockOut(stdin, id string, args ...string) (string, error) {
+	key, err := blockSession(id)
+	if err != nil {
+		return "", err
+	}
+	return rexOut(stdin, slices.Concat(args, []string{"-s", key, "-b", id})...)
+}
+
+func blockJSON(v any, id string, args ...string) error {
+	out, err := blockOut("", id, args...)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal([]byte(out), v); err != nil {
+		return fmt.Errorf("rex %s: %w", args[0], err)
+	}
+	return nil
 }
 
 func (r rexMux) sessionOf(id string) (string, string, error) {
@@ -343,12 +401,12 @@ func (r rexMux) typeText(id, text string) error {
 	if fg.pid() == "" || classifyCmd(snapshotProcs().cmd[fg.pid()]) == "" {
 		return errNotAgent
 	}
-	_, err = rexOut(text, "send", "-b", id)
+	_, err = blockOut(text, id, "send")
 	return err
 }
 
 func (r rexMux) enter(id string) error {
-	_, err := rexOut("", "send-key", "-b", id, "enter")
+	_, err := blockOut("", id, "send-key", "enter")
 	return err
 }
 
@@ -368,7 +426,7 @@ func (r rexMux) selectSession(key string) error {
 		return errors.New("no Rex app to show it in: open the dashboard with ctrl+a a")
 	}
 	if _, err := rexOut("", "-C", r.client, "do", "session.select", "session_id="+key); err != nil {
-		return fmt.Errorf("%w: turn on Remote Control in Rex > Settings > General", err)
+		return fmt.Errorf("turn on Remote Control in Rex > Settings > General to show another session (%w)", err)
 	}
 	return nil
 }
@@ -379,7 +437,7 @@ func (r rexMux) focus(key, id string) error {
 			return err
 		}
 	}
-	_, err := rexOut("", "focus", id)
+	_, err := rexOut("", "focus", "-s", key, id)
 	return err
 }
 
@@ -391,7 +449,11 @@ func (r rexMux) showSession(key string) error {
 }
 
 func (r rexMux) close(id string) error {
-	_, err := rexOut("", "block", "close", id)
+	key, err := blockSession(id)
+	if err != nil {
+		return err
+	}
+	_, err = rexOut("", "block", "close", "-s", key, id)
 	return err
 }
 

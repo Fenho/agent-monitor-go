@@ -241,8 +241,8 @@ func (m Model) footer() string {
 	if m.shipNote != "" { // replaces the key hints: a footer line is cut at the window width
 		f = "  " + doneStyle.Render(m.shipNote)
 	}
-	if m.saveErr != nil {
-		f += "  " + errStyle.Render(m.saveErr.Error())
+	if m.saveErr != nil && m.shipping == "" { // likewise
+		f = "  " + errStyle.Render(m.saveErr.Error())
 	}
 	return f
 }

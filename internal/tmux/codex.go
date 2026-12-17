@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -16,6 +17,8 @@ func codexThreadPrefix(title string) string {
 	}
 	return first
 }
+
+var codexThreadID = regexp.MustCompile(`(?i)^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 
 type codexIDs map[string]struct{}
 
@@ -29,7 +32,7 @@ func readCodexIDs() codexIDs {
 		var row struct {
 			ID string `json:"id"`
 		}
-		if json.Unmarshal(line, &row) == nil && safeID.MatchString(row.ID) {
+		if json.Unmarshal(line, &row) == nil && codexThreadID.MatchString(row.ID) {
 			ids[row.ID] = struct{}{}
 		}
 	}

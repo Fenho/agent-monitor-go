@@ -244,7 +244,7 @@ Merge these entries into your user-level `hooks.json` under
 `${CODEX_HOME:-~/.codex}`. Replace `/path/to/agent-monitor` with the absolute
 path to the installed binary. Open `/hooks` in Codex to review and trust the
 hooks, then start or resume a session in tmux. The `SessionStart` hook
-records the session ID for crash recovery.
+can supply a session ID when it runs in the correct pane.
 
 ```json
 {
@@ -286,6 +286,8 @@ With [tmux-resurrect](https://github.com/tmux-plugins/tmux-resurrect) (and optio
 set -g @resurrect-hook-post-save-all '/path/to/agent-monitor save'
 set -g @resurrect-hook-post-restore-all '/path/to/agent-monitor restore'
 ```
+
+Codex recovery needs `"thread-id"` first in `tui.terminal_title` in your Codex config. No Codex hooks are required. Save looks up the title prefix in `$CODEX_HOME/session_index.jsonl` (default `~/.codex/session_index.jsonl`) and skips missing or ambiguous matches unless a matching process already supplied the ID through a hook.
 
 Each save records the running conversation ID, working directory, agent kind, and start time for every agent pane. After a restore, each pane resumes automatically (`claude --resume`, `agy --resume`, `gemini --resume`, or `codex resume`) while keeping its saved role, report and start time.
 

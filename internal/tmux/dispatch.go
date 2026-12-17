@@ -366,9 +366,7 @@ func CallerPane() (string, error) {
 func paneForThread(listing, id string) string {
 	for _, l := range strings.Split(listing, "\n") {
 		pane, title, _ := strings.Cut(l, "\t")
-		first, _, _ := strings.Cut(title, " | ")
-		first = strings.TrimSuffix(strings.TrimSuffix(first, "..."), "…")
-		if len(first) >= 20 && strings.HasPrefix(id, first) {
+		if first := codexThreadPrefix(title); first != "" && strings.HasPrefix(id, first) {
 			return pane
 		}
 	}

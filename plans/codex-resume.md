@@ -61,3 +61,5 @@
 ## Progress
 
 - Verified the Scan and restore paths. Implementing shared title parsing and a lazy per-scan index. Next run tests and live checks with scratch data and a separate Codex home in /private/tmp/codex-resume.EHY6cJ.
+
+- Implemented and tested the fallback, shared parsing with dispatch and effort detection, and documented configuration. Vet and all tests passed. Scratch save found eight indexed panes including this worker, plus one unindexed pane skipped. Next verify a throwaway conversation and obtain independent review.

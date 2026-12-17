@@ -90,13 +90,7 @@ func claudeEffort(pid, cmd string) string {
 func codexEffort(sessionID, paneTitle string) string {
 	home := envDir("CODEX_HOME", ".codex")
 	if sessionID == "" {
-		// No hook told us the thread: the pane title starts with its id, cut to
-		// 29 characters plus "..." (see paneForThread).
-		first, _, _ := strings.Cut(paneTitle, " | ")
-		first = strings.TrimSuffix(strings.TrimSuffix(first, "..."), "…")
-		if len(first) >= 20 {
-			sessionID = first
-		}
+		sessionID = codexThreadPrefix(paneTitle)
 	}
 	if safeID.MatchString(sessionID) {
 		if path := rolloutPath(home, sessionID); path != "" {

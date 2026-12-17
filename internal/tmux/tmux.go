@@ -394,6 +394,7 @@ func Scan(stateDir, dataDir string) (projects []agent.Project, free []string, er
 		q.Agents = append(q.Agents, a)
 	}
 
+	codexIDs := sync.OnceValue(readCodexIDs)
 	for i, fp := range found {
 		p := fp.p
 		perWindow[p.session+":"+p.windowIndex]++
@@ -407,8 +408,10 @@ func Scan(stateDir, dataDir string) (projects []agent.Project, free []string, er
 			summary = agyMeta[sessionID]
 		} else if fp.kind == agent.KindCodex {
 			pid, id, _ := strings.Cut(p.codexSession, " ")
-			if pid == fp.pid {
+			if pid == fp.pid && id != "" {
 				sessionID = id
+			} else {
+				sessionID = codexIDs().resolve(p.title)
 			}
 		} else if background {
 			sessionID, conversationKey = job.SessionID, job.SessionID

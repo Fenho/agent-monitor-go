@@ -98,6 +98,10 @@ func (m Model) refresh() tea.Cmd {
 		p, free, live, err := tmux.Scan(dir, data)
 		if err == nil && len(live) > 0 {
 			agent.PruneReports(agent.ReportsDir(data), live)
+			if tmux.Backend() == "rex" { // roles of closed blocks; tmux prunes on the next role change
+				path := filepath.Join(data, "stages")
+				_ = agent.SaveStages(path, agent.LoadStages(path), live)
+			}
 		}
 		var focus []string
 		if err == nil && !m.loaded && len(p) > 0 {
@@ -118,7 +122,7 @@ func refreshTick(d time.Duration) tea.Cmd {
 // jumpSession shows a session (tmux: its first window, top-left pane).
 func jumpSession(s agent.Project) tea.Cmd {
 	return func() tea.Msg {
-		if err := tmux.ShowSession(s.SessionKey); err != nil {
+		if err := tmux.ShowSession(s.SessionKey); err != nil && tmux.Backend() == "rex" {
 			return jumpFailedMsg{fmt.Errorf("showing %s: %w", s.Session, err)}
 		}
 		return tea.Quit()
@@ -141,9 +145,13 @@ func (m Model) jumpAgent(a agent.Agent) tea.Cmd {
 			return tea.Quit()
 		}
 		_ = state.ClearDone(stateDir, paneKey, sessionID)
-		// Stay open on failure: under Rex, quitting would look like it worked.
+		// Under Rex, stay open on failure: quitting would look like it worked
+		// (tmux quits either way, as it always did).
 		if err := tmux.Focus(a.SessionKey, paneID); err != nil {
-			return jumpFailedMsg{fmt.Errorf("going to %s: %w", a.Label, err)}
+			if tmux.Backend() == "rex" {
+				return jumpFailedMsg{fmt.Errorf("going to %s: %w", a.Label, err)}
+			}
+			return tea.Quit()
 		}
 		tmux.RememberPane(paneID)
 		return tea.Quit()
@@ -198,6 +206,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case shippedMsg:
 		m.saveErr, m.shipNote = msg.err, msg.note
 		if msg.err == nil {
+			m.stages = agent.LoadStages(stagesPath(m.cfg)) // a handoff may have moved one since
 			delete(m.stages, msg.pane)
 			if err := agent.SaveStages(stagesPath(m.cfg), m.stages, m.livePanes()); err != nil {
 				m.saveErr = fmt.Errorf("saving stages: %w", err)
@@ -535,6 +544,7 @@ func (m *Model) toggleRole(pane string, r agent.Role) {
 // replaces the old.
 func (m *Model) setRole(pane string, r agent.Role) {
 	m.clearSticky()
+	m.stages = agent.LoadStages(stagesPath(m.cfg)) // a handoff may have moved one since
 	if r == agent.Worker {
 		delete(m.stages, pane)
 	} else {
@@ -569,8 +579,18 @@ func (m *Model) selectPane(pane string) bool {
 	return false
 }
 
-// livePanes is the panes whose roles to keep: the agents', and under Rex every block.
-func (m Model) livePanes() []string { return append(agent.PaneIDs(m.projects), m.live...) }
+// livePanes is the panes whose roles to keep: the agents', and under Rex every
+// block, and every role on disk too (one a handoff moved to a block this
+// dashboard hasn't seen yet); the next refresh prunes closed blocks.
+func (m Model) livePanes() []string {
+	live := append(agent.PaneIDs(m.projects), m.live...)
+	if tmux.Backend() == "rex" {
+		for id := range agent.LoadStages(stagesPath(m.cfg)) {
+			live = append(live, id)
+		}
+	}
+	return live
+}
 
 func (m Model) roleOf(a agent.Agent) agent.Role { return m.stages[a.PaneID] }
 

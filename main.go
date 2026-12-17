@@ -64,7 +64,11 @@ func main() {
 	// Each backend prunes records of panes it doesn't see, so Rex keeps its own.
 	rexData := filepath.Join(root, "rex")
 	rex := tmux.NewRex(rexData, cfg.StateDir, from, client)
-	tmux.SearchCodex(rex, tmux.NewTmux())
+	if backend == "rex" {
+		tmux.SearchCodex(rex, tmux.NewTmux())
+	} else {
+		tmux.SearchCodex(tmux.NewTmux(), rex) // listing Rex costs a few rex calls a block
+	}
 	if backend == "rex" {
 		cfg.DataDir = rexData
 		tmux.Use(rex)

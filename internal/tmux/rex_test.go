@@ -300,3 +300,23 @@ func mapsEqual(a, b map[string]string) bool {
 	}
 	return true
 }
+
+// An agent suspended (ctrl+z) under the orchestrator's shell is still in the
+// block's tree, but the shell is in front: nothing is typed.
+func TestRexNoTypingOverSuspendedAgent(t *testing.T) {
+	f, data := newRexFake(t, "", "")
+	_ = agent.WriteStages(filepath.Join(data, "stages"), map[string]agent.Role{rexClaude: agent.Orchestrator})
+	f.on("rex",
+		"--autostart=false block call -b "+rexClaude+" process", `{"child":{"pid":9998,"name":"zsh"},"foreground":{"pid":9998,"name":"zsh"}}`,
+		"--autostart=false block inspect", `{"session_id":"`+rexSess+`"}`,
+		"--autostart=false session inspect", "@testdata/rex/inspect.json",
+		"--autostart=false block ls", "@testdata/rex/block-ls.json")
+	f.on("ps", "-axo", "9998 1 -zsh\\n75205 9998 claude\\n")
+	out, err := Report(data, rexCodex, "done", "x $(whoami)")
+	if err != nil || !strings.Contains(out, "runs no agent now") {
+		t.Errorf("Report = %q, %v", out, err)
+	}
+	if slices.ContainsFunc(f.calls("rex"), func(c []string) bool { return slices.Contains(c, "send") }) {
+		t.Error("typed into the shell")
+	}
+}

@@ -3,6 +3,7 @@ package agent
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -197,5 +198,44 @@ func TestScorecardEffort(t *testing.T) {
 	_ = WriteReport(dir, "1", r)
 	if got := ReadReport(dir, "1"); got == nil || got.Effort != "medium→high" {
 		t.Errorf("report effort round trip: %+v", got)
+	}
+}
+
+func TestSetKVConcurrentWritersKeepEveryLine(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "codex-sessions")
+	done := make(chan error)
+	for i := range 20 {
+		go func() { done <- SetKV(path, "block:"+strconv.Itoa(i), "v") }()
+	}
+	for range 20 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(ReadKV(path)); n != 20 {
+		t.Errorf("%d of 20 lines kept", n)
+	}
+}
+
+func TestMovePane(t *testing.T) {
+	data, states := t.TempDir(), t.TempDir()
+	_ = WriteStages(filepath.Join(data, "stages"), map[string]Role{"block:a": Standing})
+	_ = LogStage(filepath.Join(data, "stage-events"), "block:a", Worker, time.Unix(100, 0))
+	_ = WriteReport(ReportsDir(data), "block:a", Report{Task: "t"})
+	_ = SetKV(filepath.Join(data, "codex-sessions"), "block:a", "1 thr")
+	_ = os.WriteFile(filepath.Join(states, "block:a"), []byte("state=done\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(states, "block:b"), []byte("state=thinking\n"), 0o644) // the new CLI's own
+	if err := MovePane(data, states, "block:a", "block:b"); err != nil {
+		t.Fatal(err)
+	}
+	if LoadStages(filepath.Join(data, "stages"))["block:b"] != Standing || ReadReport(ReportsDir(data), "block:b") == nil ||
+		Started(filepath.Join(data, "stage-events"), "block:b", time.Now()).Unix() != 100 || ReadKV(filepath.Join(data, "codex-sessions"))["block:b"] != "1 thr" {
+		t.Error("not all records moved")
+	}
+	if b, _ := os.ReadFile(filepath.Join(states, "block:b")); string(b) != "state=thinking\n" {
+		t.Errorf("new CLI's state overwritten: %q", b)
+	}
+	if ReadReport(ReportsDir(data), "block:a") != nil || len(ReadKV(filepath.Join(data, "codex-sessions"))) != 1 {
+		t.Error("old records left")
 	}
 }

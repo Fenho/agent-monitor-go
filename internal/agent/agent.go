@@ -4,6 +4,7 @@ package agent
 
 import (
 	"fmt"
+	"syscall"
 	"maps"
 	"os"
 	"path/filepath"
@@ -271,11 +272,24 @@ func writeFile(path, data string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(data), 0o644); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp") // own name: writers may race
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	_, err = f.WriteString(data)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Chmod(f.Name(), 0o644)
+	}
+	if err == nil {
+		err = os.Rename(f.Name(), path)
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+	}
+	return err
 }
 
 // ForgetPane drops a pane's journal lines, so a later agent reusing the pane
@@ -414,7 +428,12 @@ func MovePane(dataDir, stateDir, old, nu string) error {
 		if dir == "" {
 			continue
 		}
-		if err := os.Rename(filepath.Join(dir, ok), filepath.Join(dir, nk)); err != nil && !os.IsNotExist(err) {
+		dst := filepath.Join(dir, nk)
+		if _, err := os.Stat(dst); err == nil && dir == stateDir {
+			_ = os.Remove(filepath.Join(dir, ok)) // the new CLI's hooks already wrote its own
+			continue
+		}
+		if err := os.Rename(filepath.Join(dir, ok), dst); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 	}
@@ -440,9 +459,21 @@ func ReadKV(path string) map[string]string {
 	return m
 }
 
-// SetKV sets key's value in a ReadKV file; an empty value removes it.
+// SetKV sets key's value in a ReadKV file; an empty value removes it. A lock
+// file keeps hooks of panes starting together from losing each other's lines.
 // ponytail: lines of closed blocks are never pruned; one line per block ever used.
 func SetKV(path, key, val string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return err
+	}
+	defer lock.Close() // closing drops the lock
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
 	m := ReadKV(path)
 	if val == "" {
 		delete(m, key)

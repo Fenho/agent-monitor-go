@@ -296,16 +296,20 @@ func Handoff(dataDir, callerPane, name string, w Worker) (string, error) {
 	if err := os.WriteFile(file, []byte(takeoverPrompt(string(b), from)+"\n\n"+workerProtocol(exe, name)), 0o644); err != nil {
 		return "", err
 	}
-	if pane, err = mux.restart(pane, dir, cmd); err != nil {
-		return "", err
+	nu, rerr := mux.restart(pane, dir, cmd)
+	if nu == "" {
+		return "", rerr
 	}
-	key = strings.TrimPrefix(pane, "%")
+	pane, key = nu, strings.TrimPrefix(nu, "%")
 	startWatch()
 	r := *old
 	r.CLI, r.Model, r.Effort = handedOff(old.CLI, w.CLI), handedOff(old.Model, w.Model), handedEffort(old.Effort, w.Effort)
 	r.Status, r.Msg, r.TS = "", "", time.Time{}
 	if err := agent.WriteReport(agent.ReportsDir(dataDir), key, r); err != nil {
 		return "", fmt.Errorf("worker restarted in %s but its record was not updated: %w", pane, err)
+	}
+	if rerr != nil {
+		return "", rerr
 	}
 	return fmt.Sprintf("handed %s from %s to %s in %s:%s (%s)", name, from, strings.TrimSpace(w.CLI+" "+w.Model), session, name, pane), nil
 }
@@ -432,8 +436,11 @@ func Report(dataDir, pane, status, msg string) (string, error) {
 		return "", err
 	}
 	orch, err := tellOrchestrator(dataDir, skey, pane, fmt.Sprintf("[report] %s %s: %s", window, status, msg))
-	if err != nil {
+	if err != nil && !errors.Is(err, errNotAgent) {
 		return "", err
+	}
+	if errors.Is(err, errNotAgent) {
+		return fmt.Sprintf("the orchestrator in %s (%s) runs no agent now: report saved for the dashboard", session, orch), nil
 	}
 	if orch == "" {
 		return fmt.Sprintf("no orchestrator in %s: report saved for the dashboard", session), nil
@@ -455,8 +462,9 @@ func orchestratorOf(dataDir, key, pane string) (string, error) {
 }
 
 // tellOrchestrator types line into the orchestrator pane of session key and
-// submits it. orch is "" when the session has none besides pane, or (Rex) when
-// no agent runs there: a shell would run the line as a command.
+// submits it. orch is "" when the session has none besides pane. Under Rex,
+// when no agent runs there (a shell would run the line) it returns orch and
+// errNotAgent, untyped.
 func tellOrchestrator(dataDir, key, pane, line string) (orch string, err error) {
 	orch, err = orchestratorOf(dataDir, key, pane)
 	if err != nil || orch == "" {
@@ -464,10 +472,8 @@ func tellOrchestrator(dataDir, key, pane, line string) (orch string, err error) 
 	}
 	// ponytail: typing into the orchestrator pane can mix with text the user is
 	// typing there at that moment.
-	if err := mux.typeText(orch, line); errors.Is(err, errNotAgent) {
-		return "", nil
-	} else if err != nil {
-		return "", err
+	if err := mux.typeText(orch, line); err != nil {
+		return orch, err
 	}
 	// Claude Code and Codex read an Enter that arrives soon after the typed
 	// burst as part of a paste and don't submit. Checked live: Claude Code

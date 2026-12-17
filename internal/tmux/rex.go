@@ -321,6 +321,7 @@ func (r rexMux) restart(id, dir, cmd string) (string, error) {
 		return "", err
 	}
 	if err := agent.MovePane(r.dataDir, r.stateDir, id, nu); err != nil {
+		_ = agent.MovePane(r.dataDir, r.stateDir, nu, id) // put back what moved
 		if cerr := r.close(nu); cerr != nil {
 			return "", fmt.Errorf("moving records to %s: %w; and closing it: %v", nu, err, cerr)
 		}
@@ -332,14 +333,14 @@ func (r rexMux) restart(id, dir, cmd string) (string, error) {
 	return nu, nil
 }
 
-// typeText types only into a block that runs an agent CLI: a shell would run
-// the text as a command.
+// typeText types only into a block whose foreground program is an agent CLI:
+// a shell would run the text as a command, also with an agent suspended under it.
 func (r rexMux) typeText(id, text string) error {
-	pid, err := r.panePID(id)
+	_, fg, err := process(id)
 	if err != nil {
 		return err
 	}
-	if apid, _ := snapshotProcs().agentPID(pid); pid == "" || apid == "" {
+	if fg.pid() == "" || classifyCmd(snapshotProcs().cmd[fg.pid()]) == "" {
 		return errNotAgent
 	}
 	_, err = rexOut(text, "send", "-b", id)
@@ -351,12 +352,13 @@ func (r rexMux) enter(id string) error {
 	return err
 }
 
-func (r rexMux) here() string {
+// here is the dashboard's own session; ok is false when it isn't known.
+func (r rexMux) here() (string, bool) {
 	if r.from == "" {
-		return ""
+		return "", false
 	}
-	key, _ := blockSession(r.from)
-	return key
+	key, err := blockSession(r.from)
+	return key, err == nil
 }
 
 // selectSession shows session key in the app that opened the dashboard. It
@@ -372,7 +374,7 @@ func (r rexMux) selectSession(key string) error {
 }
 
 func (r rexMux) focus(key, id string) error {
-	if key != r.here() {
+	if here, ok := r.here(); !ok || key != here {
 		if err := r.selectSession(key); err != nil {
 			return err
 		}
@@ -382,7 +384,7 @@ func (r rexMux) focus(key, id string) error {
 }
 
 func (r rexMux) showSession(key string) error {
-	if key == r.here() {
+	if here, ok := r.here(); ok && key == here {
 		return nil
 	}
 	return r.selectSession(key)

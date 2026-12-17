@@ -4,13 +4,13 @@ package agent
 
 import (
 	"fmt"
-	"syscall"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Fenho/agent-monitor-go/internal/state"

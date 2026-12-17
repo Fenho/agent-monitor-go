@@ -2,13 +2,13 @@ package tmux
 
 import (
 	"cmp"
-	"slices"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"

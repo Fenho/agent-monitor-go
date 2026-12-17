@@ -28,7 +28,7 @@ func newRexFake(t *testing.T, from, client string) (*fake, string) {
 	f.on("rex",
 		r+"ls", "@"+td+"/ls.json",
 		r+"session inspect "+rexSess, "@"+td+"/inspect.json",
-				r+"block ls -s "+rexSess, "@"+td+"/block-ls.json",
+		r+"block ls -s "+rexSess, "@"+td+"/block-ls.json",
 		r+"block call process -s "+rexSess+" -b "+rexClaude, "@"+td+"/process-claude.json",
 		r+"block call process -s "+rexSess+" -b "+rexCodex, "@"+td+"/process-codex.json",
 		r+"block call title -s "+rexSess+" -b "+rexClaude, "@"+td+"/title-claude.json",

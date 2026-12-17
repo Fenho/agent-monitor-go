@@ -60,3 +60,5 @@ Both pane titles began with `01a284c3-28e9-7362-8878-c05db...`.
 ## 4. Isolation
 
 All saves used scratch DATA_DIR directories (`real`, `test`, `final`) under `/private/tmp/codex-resume.EHY6cJ`. I built the test binary there. I never typed into, closed or restarted any existing Codex pane. I closed only @106 and @107. I used a private temporary copy of auth.json for the demo and removed it afterward. I made no edits to ~/.codex, installed no hooks and left the real resume file and main checkout binary alone.
+
+The scratch daemon survived window closure. I verified its executable paths and CODEX_HOME, then sent SIGTERM to PIDs 97371 and 97352 with the scratch CODEX_HOME set. Both exited, no scratch app-server remained, and real daemon PID 18934 retained its original start time.

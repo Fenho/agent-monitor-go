@@ -66,3 +66,5 @@
 
 - Completed the live round trip in scratch windows @106 and @107 and closed both. Independent review found no blockers and suggested rejecting partial IDs. Added UUID validation and a regression case so a truncated index record cannot become a restore target.
 - Final vet, tests and independent comparison of live pane titles against the saved IDs passed. All acceptance checks are complete. See [proof](codex-resume-proof.md). Ready for orchestrator review.
+
+- Follow-up cleanup complete. Stopped the scratch daemon and update loop that survived closing tmux. Verified no scratch app-server remained and PID 18934 was unchanged.

@@ -1,6 +1,7 @@
 package tmux
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -56,10 +57,13 @@ You are the worker for task %[2]s, launched by this project's orchestrator into 
 // approvals written in the project's own settings files. TrustDir, for agy, is
 // a directory to trust for this session only (see agyTrustDir).
 type Worker struct {
-	CLI, Model, Type string
-	MCP              []string
-	TrustDir         string
+	CLI, Model, Effort, Type string
+	MCP                      []string
+	TrustDir                 string
 }
+
+// efforts are the levels --effort takes, as the CLIs spell them.
+var efforts = []string{"low", "medium", "high", "xhigh", "max"}
 
 var (
 	mcpName   = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
@@ -72,6 +76,9 @@ func workerCommand(name, promptFile string, w Worker) (string, error) {
 	if strings.Contains(promptFile, "'") {
 		return "", fmt.Errorf("prompt file path %q contains a single quote", promptFile)
 	}
+	if w.Effort != "" && !slices.Contains(efforts, w.Effort) {
+		return "", fmt.Errorf("--effort %q: use %s", w.Effort, strings.Join(efforts, ", "))
+	}
 	for _, v := range []string{w.Model, w.Type} {
 		if v != "" && !plainWord.MatchString(v) {
 			return "", fmt.Errorf("%q: use letters, digits, . _ : and -", v)
@@ -80,6 +87,10 @@ func workerCommand(name, promptFile string, w Worker) (string, error) {
 	model := ""
 	if w.Model != "" {
 		model = " --model " + w.Model
+	}
+	effort := ""
+	if w.Effort != "" {
+		effort = " --effort " + w.Effort
 	}
 	switch w.CLI {
 	case "", "agy":
@@ -94,12 +105,15 @@ func workerCommand(name, promptFile string, w Worker) (string, error) {
 		// No --remote-control: started together with -i, agy sometimes opens a
 		// second conversation for remote control, shows that one, and the prompt
 		// never runs (seen live). Type /remote-control in the window instead.
-		return fmt.Sprintf(`agy --mode auto%s%s -i "$(cat '%s')"`, model, trust, promptFile), nil
+		return fmt.Sprintf(`agy --mode auto%s%s%s -i "$(cat '%s')"`, model, effort, trust, promptFile), nil
 	case "codex":
 		if len(w.MCP) > 0 {
 			return "", fmt.Errorf("--mcp only applies to claude workers")
 		}
-		return fmt.Sprintf(`codex%s -- "$(cat '%s')"`, model, promptFile), nil
+		if w.Effort != "" {
+			effort = fmt.Sprintf(` -c 'model_reasoning_effort="%s"'`, w.Effort)
+		}
+		return fmt.Sprintf(`codex%s%s -- "$(cat '%s')"`, model, effort, promptFile), nil
 	case "claude":
 	default:
 		return "", fmt.Errorf("--cli %q: use claude, agy or codex", w.CLI)
@@ -113,7 +127,7 @@ func workerCommand(name, promptFile string, w Worker) (string, error) {
 		}
 		settings = fmt.Sprintf(` --settings '{"enabledMcpjsonServers":["%s"]}'`, strings.Join(w.MCP, `","`))
 	}
-	return fmt.Sprintf(`claude --permission-mode auto -n %s%s%s "$(cat '%s')"`, shellQuote(name), model, settings, promptFile), nil
+	return fmt.Sprintf(`claude --permission-mode auto -n %s%s%s%s "$(cat '%s')"`, shellQuote(name), model, effort, settings, promptFile), nil
 }
 
 // agyTrust says whether agy should trust dir for this session: agy trusts
@@ -171,7 +185,7 @@ func Dispatch(dataDir, callerPane, name, dir, prompt string, w Worker) (string, 
 	case callerPane == "":
 		return "", fmt.Errorf("$TMUX_PANE is not set: run dispatch from a tmux pane")
 	case strings.TrimSpace(name) == "":
-		return "", fmt.Errorf("usage: agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <model>] [--type <task type>] [--mcp <server>]... [--prompt-file <path> | < prompt]")
+		return "", fmt.Errorf("usage: agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <model>] [--effort <level>] [--type <task type>] [--mcp <server>]... [--prompt-file <path> | < prompt]")
 	case strings.TrimSpace(prompt) == "":
 		return "", fmt.Errorf("empty prompt: pass --prompt-file or pipe the task prompt on stdin")
 	}
@@ -222,7 +236,7 @@ func Dispatch(dataDir, callerPane, name, dir, prompt string, w Worker) (string, 
 	if err != nil {
 		return "", err
 	}
-	rec := agent.Report{Session: session, Window: name, Task: name, CLI: w.CLI, Model: w.Model, Type: w.Type, Dispatched: time.Now().Unix()}
+	rec := agent.Report{Session: session, Window: name, Task: name, CLI: w.CLI, Model: w.Model, Effort: w.Effort, Type: w.Type, Dispatched: time.Now().Unix()}
 	if err := agent.WriteReport(agent.ReportsDir(dataDir), strings.TrimPrefix(pane, "%"), rec); err != nil {
 		return "", fmt.Errorf("worker launched in %s but its record was not written: %w", pane, err)
 	}
@@ -243,7 +257,7 @@ func Handoff(dataDir, callerPane, name string, w Worker) (string, error) {
 	case callerPane == "":
 		return "", fmt.Errorf("$TMUX_PANE is not set: run handoff from a tmux pane")
 	case strings.TrimSpace(name) == "":
-		return "", fmt.Errorf("usage: agent-monitor handoff <name> [--cli claude|agy|codex] [--model <model>]")
+		return "", fmt.Errorf("usage: agent-monitor handoff <name> [--cli claude|agy|codex] [--model <model>] [--effort <level>]")
 	}
 	session, err := tmuxOut("display-message", "-p", "-t", callerPane, "#{session_name}")
 	if err != nil {
@@ -290,7 +304,7 @@ func Handoff(dataDir, callerPane, name string, w Worker) (string, error) {
 		return "", err
 	}
 	r := *old
-	r.CLI, r.Model = handedOff(old.CLI, w.CLI), handedOff(old.Model, w.Model)
+	r.CLI, r.Model, r.Effort = handedOff(old.CLI, w.CLI), handedOff(old.Model, w.Model), handedOff(old.Effort, cmp.Or(w.Effort, "default"))
 	r.Status, r.Msg, r.TS = "", "", time.Time{}
 	if err := agent.WriteReport(agent.ReportsDir(dataDir), key, r); err != nil {
 		return "", fmt.Errorf("worker restarted in %s but its record was not updated: %w", pane, err)

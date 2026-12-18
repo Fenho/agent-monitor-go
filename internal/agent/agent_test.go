@@ -108,8 +108,8 @@ func TestScorecard(t *testing.T) {
 	data, _ := os.ReadFile(hist)
 	s := string(data)
 	if strings.Count(s, "| Shipped |") != 1 || !strings.Contains(s, "| 1h20m | 0m | 15m | 1h35m |") ||
-		!strings.Contains(s, "| 1h25m | 10m | 0m | 1h35m |") || !strings.Contains(s, `| Fix \| tooltip |  | agy | ? | 0 | 0 | accepted | main |`) ||
-		!strings.Contains(s, "| t1 | bugfix | claude | haiku | 2 | 1 | accepted | main | 1h25m |") {
+		!strings.Contains(s, "| 1h25m | 10m | 0m | 1h35m |") || !strings.Contains(s, `| Fix \| tooltip |  | agy | ? |  | 0 | 0 | accepted | main |`) ||
+		!strings.Contains(s, "| t1 | bugfix | claude | haiku |  | 2 | 1 | accepted | main | 1h25m |") {
 		t.Errorf("history:\n%s", s)
 	}
 
@@ -121,7 +121,7 @@ func TestScorecard(t *testing.T) {
 	_ = AppendScorecard(old, a, Rejected, t0, at(5))
 	data, _ = os.ReadFile(old)
 	s = string(data)
-	if !strings.HasPrefix(s, oldTable+"\n| Shipped | Session | Task | Type | CLI | Model | Rounds | Blocked | Verdict | Branch | Working | Waited | Ready | Total |\n") || strings.Count(s, "| Working |") != 1 {
+	if !strings.HasPrefix(s, oldTable+"\n| Shipped | Session | Task | Type | CLI | Model | Effort | Rounds | Blocked | Verdict | Branch | Working | Waited | Ready | Total |\n") || strings.Count(s, "| Working |") != 1 {
 		t.Errorf("old history:\n%s", s)
 	}
 }
@@ -174,5 +174,28 @@ func TestRemapKeepsStartAcrossRestore(t *testing.T) {
 	}
 	if r := ReadReport(reports, "2"); r == nil || r.Msg != "five" || ReadReport(reports, "5") != nil || ReadReport(reports, "7") != nil {
 		t.Fatalf("reports not re-keyed: %+v", r)
+	}
+}
+
+func TestScorecardEffort(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sc.md")
+	t0 := time.Unix(1_000_000, 0)
+	a := Agent{Kind: KindClaude, Session: "s", Branch: "b",
+		Report: &Report{Status: StatusDone, TS: t0, Task: "t", CLI: "claude", Model: "sonnet", Effort: "medium→high", Rounds: 2}}
+	_ = AppendScorecard(path, a, Accepted, t0, t0.Add(time.Hour))
+	a.Report = &Report{Task: "u", CLI: "agy", Model: "m"} // no effort: the CLI's default
+	_ = AppendScorecard(path, a, Accepted, t0, t0.Add(time.Hour))
+	data, _ := os.ReadFile(path)
+	s := string(data)
+	if !strings.Contains(s, "| CLI | Model | Effort | Rounds |") ||
+		!strings.Contains(s, "| t |  | claude | sonnet | medium→high | 2 |") ||
+		!strings.Contains(s, "| u |  | agy | m |  | 0 |") {
+		t.Errorf("scorecard:\n%s", s)
+	}
+	r := Report{Task: "t", Effort: "medium→high"}
+	dir := t.TempDir()
+	_ = WriteReport(dir, "1", r)
+	if got := ReadReport(dir, "1"); got == nil || got.Effort != "medium→high" {
+		t.Errorf("report effort round trip: %+v", got)
 	}
 }

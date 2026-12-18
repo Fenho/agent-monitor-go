@@ -123,6 +123,9 @@ func lostWork(dir string) (string, error) {
 	return "", nil
 }
 
+// beforeMove runs right before the worktree is moved; tests use it to race the branch.
+var beforeMove = func() {}
+
 // cleanupWorktree is Cleanup's checks and moves, for the worktree at dir (a
 // canonical path). panes lists the cwds of the panes that must not be inside
 // it; it runs twice, before and just before the move. trash is the folder it
@@ -215,6 +218,7 @@ func cleanupWorktree(dir string, panes func() ([]string, error), trash string, n
 	if why, err := lostWork(dir); err != nil || why != "" {
 		return keep(why+" (appeared during the check)", err)
 	}
+	beforeMove()
 	if err := os.MkdirAll(trash, 0o755); err != nil {
 		return keep("no Trash folder", err)
 	}

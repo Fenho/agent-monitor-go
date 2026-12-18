@@ -359,7 +359,7 @@ func TestSharedDir(t *testing.T) {
 	}
 }
 
-func TestDispatchRecordKeepsDirThroughHandoff(t *testing.T) {
+func TestReportDirRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	_ = agent.WriteReport(dir, "3", agent.Report{Task: "t", CLI: "agy", Dir: "/real/path"})
 	if r := agent.ReadReport(dir, "3"); r == nil || r.Dir != "/real/path" {

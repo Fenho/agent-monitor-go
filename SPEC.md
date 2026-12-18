@@ -114,12 +114,12 @@ ORCHESTRATOR | WORKING | NEEDS YOU | READY. Nothing is moved by hand.
   `$DATA_DIR/scorecard.md` (see below), the pane is killed and its record
   deleted. The row is written first; if that fails the pane is left alone.
   `f` does nothing on orchestrators and standing agents.
-- Scorecard rows are `| Shipped | Session | Task | Type | CLI | Model | Rounds
+- Scorecard rows are `| Shipped | Session | Task | Type | CLI | Model | Effort | Rounds
   | Blocked | Verdict | Branch | Working | Waited | Ready | Total |`, so the orchestrator can
-  route task types to the CLI/model that does them best. Task, CLI, Model,
+  route task types to the CLI/model that does them best. Task, CLI, Model, Effort,
   Type, Rounds and Blocked come from the worker's record (§4b); without one, Task is the
   agent title, CLI comes from its kind (`claude`, `agy`, `gemini`, `codex`), Model is
-  `?`, Type empty, Rounds and Blocked 0. (`history.md` is an archive, no longer written.) Total is ship time minus the task's start; Ready is ship time minus
+  `?`, Effort and Type empty, Rounds and Blocked 0. (`history.md` is an archive, no longer written.) Total is ship time minus the task's start; Ready is ship time minus
   the report time when the report is `done`, else 0; Waited is the record's `waited` (seconds a hook saw the worker out of work before its first `done`, from dispatch on; Codex has no hooks); Working is the rest. The
   start is the Claude process's start, or the oldest line of
   `$DATA_DIR/stage-events` for the pane if older (that journal, `<unix> <pane
@@ -164,7 +164,7 @@ agent conversations in those panes.
 
 ## 4b. Orchestrator workflow (dispatch / report / role / handoff)
 
-- `agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <model>] [--type <task type>] [--mcp <server>]...`, prompt on stdin or from `--prompt-file <path>`, is run by
+- `agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <model>] [--effort <level>] [--type <task type>] [--mcp <server>]...`, prompt on stdin or from `--prompt-file <path>`, is run by
   the orchestrator from its Bash tool (so `$TMUX_PANE` is its pane; under Codex,
   whose shared daemon has another pane's `$TMUX_PANE`, the pane whose title starts
   with `$CODEX_THREAD_ID`, shortened to 29 characters plus "..."). It marks
@@ -178,7 +178,10 @@ agent conversations in those panes.
   -i "<prompt>"` (`--cli agy`, the default; `-i` takes the next token, so the prompt stays
   last, and agy has no `-n`), or `codex [--model <m>] -- "<prompt>"`
   (`--cli codex`, using its configured permissions). `--model` and `--type` match
-  `^[A-Za-z0-9._:-]+$`. Each `--mcp` pre-approves one of the project's `.mcp.json` servers through
+  `^[A-Za-z0-9._:-]+$`. `--effort` is one of `low`, `medium`, `high`, `xhigh`, `max`
+  (anything else is an error) and is passed in each CLI's form: `--effort <level>` to
+  claude and agy, `-c 'model_reasoning_effort="<level>"'` to codex; omitted, the CLI
+  keeps its default and the record's `effort` stays empty. Each `--mcp` pre-approves one of the project's `.mcp.json` servers through
   `--settings '{"enabledMcpjsonServers":[...]}'`: a new worktree is a new path,
   so Claude would stop to ask again, and it ignores approvals written in the
   project's own settings files; it is an error with `--cli codex` or
@@ -188,7 +191,7 @@ agent conversations in those panes.
   `--settings '{"trustedWorkspaces":["<dir>"]}'` before `-i`: trust for that
   session only, never saved. Any other case gets no flag.
 - The worker's record is the report file `$DATA_DIR/reports/<pane id without
-  %>`. Dispatch creates it with `task`, `cli`, `model`, `type`, `dispatched`
+  %>`. Dispatch creates it with `task`, `cli`, `model`, `effort`, `type`, `dispatched`
   (unix), `session`, `window` and an empty `status`; an empty status counts as
   no report.
 - `agent-monitor report <done|blocked> <message...>` is run by a worker from
@@ -205,14 +208,14 @@ agent conversations in those panes.
   `standing` (its stage), `worker` (it has a report record) or `none`. Agents
   check it before their first task, so a fresh session in the orchestrator's
   pane plans and dispatches instead of building.
-- `agent-monitor handoff <name> [--cli] [--model]` is for a worker whose CLI ran
+- `agent-monitor handoff <name> [--cli] [--model] [--effort]` is for a worker whose CLI ran
   out of usage or crashed mid-task. It respawns window `<name>`'s pane in the
   caller's session (same pane id, so the card and record stay) on the new CLI,
   from the pane's cwd, with a new prompt file: the newest saved prompt's task
   (cut before the worker protocol and after any earlier takeover preamble)
   under orders to continue from the Progress section, `git log`, `git status`
   and `git diff`, plus the worker protocol. The record's status and message are
-  cleared, and `cli`/`model` become `old→new`. The worker protocol has workers
+  cleared, and `cli`/`model`/`effort` become `old→new` (an omitted `--effort` is `default`). The worker protocol has workers
   commit each step and keep the plan's `## Progress` section current for this.
 - `agent-monitor watch [--interval 30s]` reports workers whose CLI stopped on a
   usage limit, since they can't. `~/.tmux.conf` starts it (`run-shell -b

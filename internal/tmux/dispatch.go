@@ -237,6 +237,9 @@ func Dispatch(dataDir, callerPane, name, dir, prompt string, w Worker) (string, 
 		return "", err
 	}
 	rec := agent.Report{Session: session, Window: name, Task: name, CLI: w.CLI, Model: w.Model, Effort: w.Effort, Type: w.Type, Dispatched: time.Now().Unix()}
+	if real, err := filepath.EvalSymlinks(dir); err == nil { // ship may clean this directory up; without a record it never does
+		rec.Dir = real
+	}
 	if err := agent.WriteReport(agent.ReportsDir(dataDir), strings.TrimPrefix(pane, "%"), rec); err != nil {
 		return "", fmt.Errorf("worker launched in %s but its record was not written: %w", pane, err)
 	}

@@ -29,6 +29,7 @@ type Report struct {
 	Model      string // may be empty
 	Effort     string // may be empty: the CLI's default
 	Type       string // task type, may be empty
+	Dir        string // canonical path of the directory the worker owns; empty on older records
 	Dispatched int64  // unix seconds
 	Rounds     int    // `done` reports so far
 	Blocked    int    // `blocked` reports so far: times it needed the user to get unstuck
@@ -48,7 +49,7 @@ func WriteReport(dir, key string, r Report) error {
 	one := func(s string) string { return strings.Join(strings.Fields(s), " ") }
 	return writeFile(filepath.Join(dir, key), "status="+r.Status+"\nts="+strconv.FormatInt(ts, 10)+
 		"\nsession="+r.Session+"\nwindow="+r.Window+"\nmsg="+msg+
-		"\ntask="+one(r.Task)+"\ncli="+r.CLI+"\nmodel="+r.Model+"\neffort="+r.Effort+"\ntype="+r.Type+
+		"\ntask="+one(r.Task)+"\ncli="+r.CLI+"\nmodel="+r.Model+"\neffort="+r.Effort+"\ntype="+r.Type+"\ndir="+one(r.Dir)+
 		"\ndispatched="+strconv.FormatInt(r.Dispatched, 10)+"\nrounds="+strconv.Itoa(r.Rounds)+"\nblocked="+strconv.Itoa(r.Blocked)+"\nwaited="+strconv.FormatInt(r.Waited, 10)+"\n")
 }
 
@@ -83,6 +84,8 @@ func ReadReport(dir, key string) *Report {
 			r.Effort = v
 		case "type":
 			r.Type = v
+		case "dir":
+			r.Dir = v
 		case "dispatched":
 			r.Dispatched, _ = strconv.ParseInt(v, 10, 64)
 		case "rounds":

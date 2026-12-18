@@ -366,3 +366,80 @@ func TestReportDirRoundTrip(t *testing.T) {
 		t.Fatalf("dir= lost: %+v", r)
 	}
 }
+
+func TestCleanupSiblingWithSamePrefixDoesNotBlock(t *testing.T) {
+	r := newRig(t)
+	got := r.clean(func() ([]string, error) { return []string{r.wt + "-other", filepath.Dir(r.wt)}, nil })
+	if !strings.Contains(got, "removed worktree") {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestCleanupNeverMovesOntoTrashContent(t *testing.T) {
+	r := newRig(t)
+	old := filepath.Join(r.trash, "wt-20260102-030405")
+	if err := os.MkdirAll(old, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(old, "precious"), "keep me")
+	got := r.clean(noPanes)
+	if !strings.Contains(got, "removed worktree") || !exists(filepath.Join(old, "precious")) || exists(filepath.Join(old, "feat.txt")) ||
+		!exists(filepath.Join(r.trash, "wt-20260102-030405-2", "feat.txt")) {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestCleanupKeepsWorktreeWithAnotherInsideIt(t *testing.T) {
+	r := newRig(t)
+	run(t, r.main, "worktree", "add", "-q", "-b", "inner", filepath.Join(r.wt, "build", "inner")) // build/ is gitignored: status can't see it
+	if got := r.clean(noPanes); !strings.Contains(got, "another worktree is inside it") || !exists(r.wt) || !r.branchExists(t) {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestCleanupKeepsWorktreeWithSubmodules(t *testing.T) {
+	r := newRig(t)
+	if err := os.MkdirAll(filepath.Join(r.main, ".git", "worktrees", "wt", "modules", "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.clean(noPanes); !strings.Contains(got, "has submodules") || !exists(r.wt) {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestCleanupKeepsOtherStaleWorktreeEntries(t *testing.T) {
+	r := newRig(t)
+	gone := filepath.Join(filepath.Dir(r.wt), "unplugged")
+	run(t, r.main, "worktree", "add", "-q", "-b", "other", gone)
+	if err := os.Rename(gone, gone+"-away"); err != nil { // its folder is missing, as on an unplugged drive
+		t.Fatal(err)
+	}
+	if got := r.clean(noPanes); !strings.Contains(got, "removed worktree") {
+		t.Fatalf("got %q", got)
+	}
+	if !strings.Contains(run(t, r.main, "worktree", "list"), "unplugged") {
+		t.Fatal("another worktree's git entry was pruned")
+	}
+}
+
+func TestSharedDirNestedAndSpaces(t *testing.T) {
+	rep := t.TempDir()
+	_ = agent.WriteReport(rep, "6", agent.Report{Dir: "/w/a/.x/inner"})
+	if !sharedDir(rep, "5", "/w/a") { // a worker inside it
+		t.Fatal("nested record not seen")
+	}
+	if !sharedDir(rep, "5", "/w/a/.x/inner/deeper") || !sharedDir(rep, "5", "/W/A/.X/INNER") { // around it, other case
+		t.Fatal("enclosing or other-case dir not seen")
+	}
+	if sharedDir(rep, "5", "/w/a/.x/inner-other") {
+		t.Fatal("a sibling with the same prefix is not shared")
+	}
+	_ = agent.WriteReport(rep, "7", agent.Report{Dir: "/w/two  spaces\nnewline"})
+	if r := agent.ReadReport(rep, "7"); r.Dir != "" {
+		t.Fatalf("a dir with a line break must be dropped: %q", r.Dir)
+	}
+	_ = agent.WriteReport(rep, "7", agent.Report{Dir: "/w/two  spaces"})
+	if r := agent.ReadReport(rep, "7"); r.Dir != "/w/two  spaces" {
+		t.Fatalf("spaces changed: %q", r.Dir)
+	}
+}

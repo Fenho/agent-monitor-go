@@ -32,7 +32,7 @@ func Cleanup(dataDir, shippedPane string, rec *agent.Report) []string {
 	return cleanupWorktree(rec.Dir, func() ([]string, error) { return otherPaneDirs(shippedPane) }, filepath.Join(home, ".Trash"), time.Now())
 }
 
-// sharedDir says whether a record other than key's has dir. Every record left
+// sharedDir says whether a record other than key's has dir, or one inside it or around it. Every record left
 // in the directory belongs to a worker that isn't shipped. One that can't be
 // read counts as a match (fail closed).
 func sharedDir(reports, key, dir string) bool {
@@ -47,7 +47,7 @@ func sharedDir(reports, key, dir string) bool {
 		if _, err := os.ReadFile(filepath.Join(reports, e.Name())); err != nil {
 			return true
 		}
-		if r := agent.ReadReport(reports, e.Name()); r == nil || r.Dir == dir {
+		if r := agent.ReadReport(reports, e.Name()); r == nil || (r.Dir != "" && (inside(dir, r.Dir) || inside(r.Dir, dir))) {
 			return true
 		}
 	}
@@ -176,6 +176,18 @@ func cleanupWorktree(dir string, panes func() ([]string, error), trash string, n
 	if _, err := os.Stat(filepath.Join(gitDir, "locked")); err == nil {
 		return keep("the worktree is locked", nil)
 	}
+	if _, err := os.Stat(filepath.Join(gitDir, "modules")); err == nil {
+		return keep("it has submodules, whose git data lives in the worktree's git dir", nil)
+	}
+	wts, err := git(dir, "worktree", "list", "--porcelain")
+	if err != nil {
+		return keep("can't list worktrees", err)
+	}
+	for _, l := range strings.Split(wts, "\n") {
+		if p, ok := strings.CutPrefix(l, "worktree "); ok && !strings.EqualFold(p, dir) && inside(dir, p) {
+			return keep("another worktree is inside it: "+p, nil)
+		}
+	}
 	ref, err := git(dir, "symbolic-ref", "-q", "HEAD")
 	if err != nil || !strings.HasPrefix(ref, "refs/heads/") {
 		return keep("HEAD is detached", nil)
@@ -233,8 +245,12 @@ func cleanupWorktree(dir string, panes func() ([]string, error), trash string, n
 		return keep("can't move it to the Trash", err)
 	}
 	lines := []string{"removed worktree " + filepath.Base(dir) + " (in the Trash as " + filepath.Base(dest) + ")"}
-	if _, err := exec.Command("git", "--git-dir="+common, "worktree", "prune").Output(); err != nil {
-		lines = append(lines, "git worktree prune failed: "+err.Error())
+	// Drop this worktree's git entry only: `git worktree prune` would also drop
+	// the entries of other worktrees whose folder is merely missing (an unplugged drive).
+	if filepath.Dir(gitDir) == filepath.Join(common, "worktrees") {
+		if err := os.RemoveAll(gitDir); err != nil {
+			lines = append(lines, "couldn't remove its git entry: "+err.Error())
+		}
 	}
 	switch {
 	case branch == "main" || branch == "master":

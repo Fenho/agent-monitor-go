@@ -232,7 +232,7 @@ func cleanupWorktree(dir string, panes func() ([]string, error), trash string, n
 	if err := os.Rename(dir, dest); err != nil { // never copy-and-delete: another volume keeps it
 		return keep("can't move it to the Trash", err)
 	}
-	lines := []string{"removed worktree " + dir + " (moved to " + dest + ")"}
+	lines := []string{"removed worktree " + filepath.Base(dir) + " (in the Trash as " + filepath.Base(dest) + ")"}
 	if _, err := exec.Command("git", "--git-dir="+common, "worktree", "prune").Output(); err != nil {
 		lines = append(lines, "git worktree prune failed: "+err.Error())
 	}

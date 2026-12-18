@@ -47,9 +47,13 @@ func WriteReport(dir, key string, r Report) error {
 		ts = r.TS.Unix()
 	}
 	one := func(s string) string { return strings.Join(strings.Fields(s), " ") }
+	wdir := r.Dir
+	if strings.ContainsAny(wdir, "\r\n") { // a line break would corrupt the record; no dir means never cleaned up
+		wdir = ""
+	}
 	return writeFile(filepath.Join(dir, key), "status="+r.Status+"\nts="+strconv.FormatInt(ts, 10)+
 		"\nsession="+r.Session+"\nwindow="+r.Window+"\nmsg="+msg+
-		"\ntask="+one(r.Task)+"\ncli="+r.CLI+"\nmodel="+r.Model+"\neffort="+r.Effort+"\ntype="+r.Type+"\ndir="+one(r.Dir)+
+		"\ntask="+one(r.Task)+"\ncli="+r.CLI+"\nmodel="+r.Model+"\neffort="+r.Effort+"\ntype="+r.Type+"\ndir="+wdir+
 		"\ndispatched="+strconv.FormatInt(r.Dispatched, 10)+"\nrounds="+strconv.Itoa(r.Rounds)+"\nblocked="+strconv.Itoa(r.Blocked)+"\nwaited="+strconv.FormatInt(r.Waited, 10)+"\n")
 }
 

@@ -199,12 +199,15 @@ agent conversations in those panes.
   directory the worker was dispatched into; handoff keeps it; older records
   have none) and an empty `status`; an empty status counts as no report.
 - **Worktree cleanup** (on ship, after the pane is closed). The worker's `dir`
-  is moved to the macOS Trash (`~/.Trash/<folder>-<date>-<time>`), `git worktree
-  prune` runs, and its local branch is deleted, only if ALL hold; otherwise
+  is moved to the macOS Trash (`~/.Trash/<folder>-<date>-<time>`, never onto something
+  already there), its own git entry (`<common dir>/worktrees/<name>`, not a global
+  `git worktree prune`) is removed, and its local branch is deleted, only if ALL hold; otherwise
   nothing is touched and the footer says why:
   - the record has a `dir`; `dir` is the top of a *linked* worktree (git dir ≠
-    common dir; never a main checkout), not locked, on a branch (not detached);
-  - no other record (they all belong to unshipped workers) has the same `dir`,
+    common dir; never a main checkout), not locked, with no submodules and no other worktree inside it, on a branch
+    (not detached);
+  - no other record (they all belong to unshipped workers) has the same `dir`, or one
+    inside it or around it,
     and an unreadable record counts as one that does; no tmux pane other than
     the shipped one's, orchestrator included, has its cwd inside it;
   - `git status --porcelain --untracked-files=all` is empty and `git ls-files -v`

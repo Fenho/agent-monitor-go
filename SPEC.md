@@ -112,7 +112,10 @@ ORCHESTRATOR | WORKING | NEEDS YOU | READY. Nothing is moved by hand.
 - `f` on a worker asks `Ship <task>? y accepted · r rejected · any other key
   cancels` and *ships* it: a row with that verdict is appended to
   `$DATA_DIR/scorecard.md` (see below), the pane is killed and its record
-  deleted. The row is written first; if that fails the pane is left alone.
+  deleted. The row is written first; if that fails the pane is left alone. Then
+  ship cleans up the worker's git worktree (§4b, *Worktree cleanup*) and shows
+  one line per outcome in the footer (`removed worktree …`, `removed branch …`,
+  `kept worktree: <reason>`, `kept branch …`).
   `f` does nothing on orchestrators and standing agents.
 - Scorecard rows are `| Shipped | Session | Task | Type | CLI | Model | Effort | Rounds
   | Blocked | Verdict | Branch | Working | Waited | Ready | Total |`, so the orchestrator can
@@ -192,8 +195,35 @@ agent conversations in those panes.
   session only, never saved. Any other case gets no flag.
 - The worker's record is the report file `$DATA_DIR/reports/<pane id without
   %>`. Dispatch creates it with `task`, `cli`, `model`, `effort`, `type`, `dispatched`
-  (unix), `session`, `window` and an empty `status`; an empty status counts as
-  no report.
+  (unix), `session`, `window`, `dir` (the canonical path, symlinks resolved, of the
+  directory the worker was dispatched into; handoff keeps it; older records
+  have none) and an empty `status`; an empty status counts as no report.
+- **Worktree cleanup** (on ship, after the pane is closed). The worker's `dir`
+  is moved to the macOS Trash (`~/.Trash/<folder>-<date>-<time>`), `git worktree
+  prune` runs, and its local branch is deleted, only if ALL hold; otherwise
+  nothing is touched and the footer says why:
+  - the record has a `dir`; `dir` is the top of a *linked* worktree (git dir ≠
+    common dir; never a main checkout), not locked, on a branch (not detached);
+  - no other record (they all belong to unshipped workers) has the same `dir`,
+    and an unreadable record counts as one that does; no tmux pane other than
+    the shipped one's, orchestrator included, has its cwd inside it;
+  - `git status --porcelain --untracked-files=all` is empty and `git ls-files -v`
+    shows no `assume-unchanged` (lowercase) or `skip-worktree` (`S`) file.
+    Ignored files do not block (node_modules, `.env`, build output): the Trash
+    is the safety net for them;
+  - the work is on the remote main, after `git fetch origin main`: the branch
+    tip is an ancestor of the fetched SHA, or (GitHub only) `gh pr view
+    <branch> --json state,baseRefName,headRefOid,mergeCommit` says MERGED into
+    `main`, `headRefOid` equals the tip now, and the merge commit is an
+    ancestor of the fetched main. No `git cherry` test: it misses conflict
+    resolutions. Any git/gh failure keeps.
+  Just before the move, the pane check, HEAD and cleanliness are checked
+  again. The move is a rename (a Trash on another volume keeps the worktree);
+  the branch is then deleted with `git update-ref -d refs/heads/<branch>
+  <checked tip>`, which fails (`kept branch …: moved`) if it moved, and `main`
+  or `master` are never deleted. No remote branch is ever deleted. Not
+  cleaned: workers shipped before this existed. No lock against a dispatch
+  racing the ship; the Trash makes that recoverable.
 - `agent-monitor report <done|blocked> <message...>` is run by a worker from
   its pane. It updates the record (`status`, `ts`, `session`, `window`, `msg`:
   key=value lines, `msg` on one line), keeps the other keys, adds 1 to

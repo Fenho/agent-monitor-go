@@ -215,7 +215,7 @@ agent conversations in those panes.
   (cut before the worker protocol and after any earlier takeover preamble)
   under orders to continue from the Progress section, `git log`, `git status`
   and `git diff`, plus the worker protocol. The record's status and message are
-  cleared, and `cli`/`model`/`effort` become `old→new` (an omitted `--effort` is `default`). The worker protocol has workers
+  cleared, and `cli`/`model`/`effort` become `old→new` (an omitted `--effort` reads `default` in a change, and stays empty if never changed). The worker protocol has workers
   commit each step and keep the plan's `## Progress` section current for this.
 - `agent-monitor watch [--interval 30s]` reports workers whose CLI stopped on a
   usage limit, since they can't. `~/.tmux.conf` starts it (`run-shell -b

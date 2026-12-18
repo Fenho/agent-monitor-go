@@ -553,7 +553,16 @@ func TestWorkerCommandEffort(t *testing.T) {
 			t.Errorf("workerCommand(%+v) = %q, %v; want %q", c.w, got, err, c.want)
 		}
 	}
-	if got := handedOff("medium", "high"); got != "medium→high" {
-		t.Errorf("handedOff effort = %q", got)
+	for _, c := range [][3]string{
+		{"medium", "high", "medium→high"},
+		{"", "", ""},
+		{"", "high", "default→high"},
+		{"medium", "", "medium→default"},
+		{"medium→high", "high", "medium→high"},
+		{"low", "low", "low"},
+	} {
+		if got := handedEffort(c[0], c[1]); got != c[2] {
+			t.Errorf("handedEffort(%q, %q) = %q, want %q", c[0], c[1], got, c[2])
+		}
 	}
 }

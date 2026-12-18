@@ -304,7 +304,7 @@ func Handoff(dataDir, callerPane, name string, w Worker) (string, error) {
 		return "", err
 	}
 	r := *old
-	r.CLI, r.Model, r.Effort = handedOff(old.CLI, w.CLI), handedOff(old.Model, w.Model), handedOff(old.Effort, cmp.Or(w.Effort, "default"))
+	r.CLI, r.Model, r.Effort = handedOff(old.CLI, w.CLI), handedOff(old.Model, w.Model), handedEffort(old.Effort, w.Effort)
 	r.Status, r.Msg, r.TS = "", "", time.Time{}
 	if err := agent.WriteReport(agent.ReportsDir(dataDir), key, r); err != nil {
 		return "", fmt.Errorf("worker restarted in %s but its record was not updated: %w", pane, err)
@@ -328,12 +328,25 @@ func takeoverPrompt(saved, from string) string {
 		takeoverMark + task
 }
 
-// handedOff records a handoff in the scorecard: "claude→codex".
+// handedOff records a handoff in the scorecard: "claude→codex". Same as the
+// one now running: unchanged.
 func handedOff(from, to string) string {
-	if from == "" || from == to {
+	switch {
+	case from == "":
 		return to
+	case lastOf(from) == to:
+		return from
 	}
 	return from + "→" + to
+}
+
+// handedEffort is handedOff for effort, where empty means the CLI's default:
+// that reads "default" in a change and stays empty when it never changed.
+func handedEffort(from, to string) string {
+	if lastOf(cmp.Or(from, "default")) == cmp.Or(to, "default") {
+		return from
+	}
+	return handedOff(cmp.Or(from, "default"), cmp.Or(to, "default"))
 }
 
 // Role is the calling pane's role, so an agent can tell whether to plan and

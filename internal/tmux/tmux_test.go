@@ -532,3 +532,28 @@ func TestNotifyOutOfUsage(t *testing.T) {
 		t.Errorf("second run-out: typed %d, want 2", typed())
 	}
 }
+
+func TestWorkerCommandEffort(t *testing.T) {
+	for _, c := range []struct {
+		w    Worker
+		want string // empty: must fail
+	}{
+		{Worker{CLI: "claude", Effort: "low"}, `claude --permission-mode auto -n 'fix-it' --effort low "$(cat '/p.md')"`},
+		{Worker{CLI: "claude", Model: "opus", Effort: "xhigh"}, `claude --permission-mode auto -n 'fix-it' --model opus --effort xhigh "$(cat '/p.md')"`},
+		{Worker{CLI: "agy", Model: "m", Effort: "max"}, `agy --mode auto --model m --effort max -i "$(cat '/p.md')"`},
+		{Worker{Effort: "medium"}, `agy --mode auto --effort medium -i "$(cat '/p.md')"`},
+		{Worker{CLI: "codex", Model: "gpt-5", Effort: "high"}, `codex --model gpt-5 -c 'model_reasoning_effort="high"' -- "$(cat '/p.md')"`},
+		{Worker{CLI: "claude", Effort: "extreme"}, ""},
+		{Worker{CLI: "codex", Effort: "none"}, ""},
+		{Worker{CLI: "agy", Effort: "low; rm"}, ""},
+		{Worker{CLI: "claude", Effort: "LOW"}, ""},
+	} {
+		got, err := workerCommand("fix-it", "/p.md", c.w)
+		if (err != nil) != (c.want == "") || got != c.want {
+			t.Errorf("workerCommand(%+v) = %q, %v; want %q", c.w, got, err, c.want)
+		}
+	}
+	if got := handedOff("medium", "high"); got != "medium→high" {
+		t.Errorf("handedOff effort = %q", got)
+	}
+}

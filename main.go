@@ -127,8 +127,8 @@ func main() {
 	}
 }
 
-// runWorkflow runs `dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <m>] [--type <t>] [--mcp <server>]... [--prompt-file <path>]` (prompt from the file, else stdin) or
-// `report <done|blocked> <message...>`, `role` or `handoff <name> [--cli] [--model]` as the calling tmux pane.
+// runWorkflow runs `dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <m>] [--effort <l>] [--type <t>] [--mcp <server>]... [--prompt-file <path>]` (prompt from the file, else stdin) or
+// `report <done|blocked> <message...>`, `role` or `handoff <name> [--cli] [--model] [--effort]` as the calling tmux pane.
 func runWorkflow(dataDir, cmd string, args []string) (string, error) {
 	pane, err := tmux.CallerPane()
 	if err != nil {
@@ -164,13 +164,16 @@ func runWorkflow(dataDir, cmd string, args []string) (string, error) {
 		case args[i] == "--model" && i+1 < len(args):
 			i++
 			w.Model = args[i]
+		case args[i] == "--effort" && i+1 < len(args):
+			i++
+			w.Effort = args[i]
 		case args[i] == "--type" && i+1 < len(args):
 			i++
 			w.Type = args[i]
 		case name == "":
 			name = args[i]
 		default:
-			return "", fmt.Errorf("usage: agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <model>] [--type <task type>] [--mcp <server>]... [--prompt-file <path> | < prompt]")
+			return "", fmt.Errorf("usage: agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <model>] [--effort <level>] [--type <task type>] [--mcp <server>]... [--prompt-file <path> | < prompt]")
 		}
 	}
 	if cmd == "handoff" {

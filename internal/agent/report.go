@@ -27,6 +27,7 @@ type Report struct {
 	Task       string // dispatch name
 	CLI        string // claude, agy or codex
 	Model      string // may be empty
+	Effort     string // may be empty: the CLI's default
 	Type       string // task type, may be empty
 	Dispatched int64  // unix seconds
 	Rounds     int    // `done` reports so far
@@ -47,7 +48,7 @@ func WriteReport(dir, key string, r Report) error {
 	one := func(s string) string { return strings.Join(strings.Fields(s), " ") }
 	return writeFile(filepath.Join(dir, key), "status="+r.Status+"\nts="+strconv.FormatInt(ts, 10)+
 		"\nsession="+r.Session+"\nwindow="+r.Window+"\nmsg="+msg+
-		"\ntask="+one(r.Task)+"\ncli="+r.CLI+"\nmodel="+r.Model+"\ntype="+r.Type+
+		"\ntask="+one(r.Task)+"\ncli="+r.CLI+"\nmodel="+r.Model+"\neffort="+r.Effort+"\ntype="+r.Type+
 		"\ndispatched="+strconv.FormatInt(r.Dispatched, 10)+"\nrounds="+strconv.Itoa(r.Rounds)+"\nblocked="+strconv.Itoa(r.Blocked)+"\nwaited="+strconv.FormatInt(r.Waited, 10)+"\n")
 }
 
@@ -78,6 +79,8 @@ func ReadReport(dir, key string) *Report {
 			r.CLI = v
 		case "model":
 			r.Model = v
+		case "effort":
+			r.Effort = v
 		case "type":
 			r.Type = v
 		case "dispatched":

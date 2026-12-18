@@ -238,6 +238,9 @@ func (m Model) footer() string {
 			f = "  " + errStyle.Render(fmt.Sprintf("Ship %s? y accepted · r rejected · any other key cancels", shipName(*a)))
 		}
 	}
+	if m.shipNote != "" {
+		f += "  " + dimStyle.Render(m.shipNote)
+	}
 	if m.saveErr != nil {
 		f += "  " + errStyle.Render(m.saveErr.Error())
 	}

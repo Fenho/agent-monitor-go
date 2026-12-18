@@ -44,6 +44,7 @@ type Model struct {
 	w, h           int
 	err            error  // scan failure
 	saveErr        error  // last failure writing stages/journal/scorecard, shown in the footer
+	shipNote       string // what the last ship did with the worker's worktree, shown in the footer
 	digits         string // grid address typed so far, e.g. "1" or "12"
 	shipping       string // pane id awaiting a verdict to ship
 	stickyStage    int    // preferred board column while moving vertically across project rows
@@ -60,6 +61,7 @@ type (
 	shippedMsg     struct {
 		pane string
 		err  error
+		note string // what ship did with the worktree
 	}
 	refreshedMsg struct {
 		projects []agent.Project
@@ -184,7 +186,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.refresh()
 
 	case shippedMsg:
-		m.saveErr = msg.err
+		m.saveErr, m.shipNote = msg.err, msg.note
 		if msg.err == nil {
 			delete(m.stages, msg.pane)
 			if err := agent.SaveStages(stagesPath(m.cfg), m.stages, m.projects); err != nil {
@@ -200,13 +202,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 // ship records a finished task with the user's verdict in the scorecard and
-// closes its pane. The scorecard row is written first: if that fails, the agent is left running.
+// closes its pane, then moves its git worktree to the Trash when that is safe.
+// The scorecard row is written first: if that fails, the agent is left running.
 func (m Model) ship(a agent.Agent, verdict string) tea.Cmd {
 	cfg := m.cfg
 	return func() tea.Msg {
 		fail := func(what string, err error) tea.Msg {
 			return shippedMsg{pane: a.PaneID, err: fmt.Errorf("ship %s: %s: %w", a.Title, what, err)}
 		}
+		rec := agent.ReadReport(agent.ReportsDir(cfg.DataDir), strings.TrimPrefix(a.PaneID, "%"))
 		start, err := tmux.ProcessStart(a.AgentPID)
 		if err != nil {
 			return fail("agent start time", err)
@@ -224,12 +228,13 @@ func (m Model) ship(a agent.Agent, verdict string) tea.Cmd {
 		if err := agent.RemoveReport(agent.ReportsDir(cfg.DataDir), strings.TrimPrefix(a.PaneID, "%")); err != nil {
 			return fail("removing report", err)
 		}
-		return shippedMsg{pane: a.PaneID}
+		return shippedMsg{pane: a.PaneID, note: strings.Join(tmux.Cleanup(cfg.DataDir, a.PaneID, rec), "; ")}
 	}
 }
 
 func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	k := msg.String()
+	m.shipNote = ""
 	if m.shipping != "" { // y accepts, r rejects, any other key cancels
 		pane := m.shipping
 		m.shipping = ""

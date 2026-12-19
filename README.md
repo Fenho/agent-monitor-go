@@ -136,9 +136,9 @@ the same name and changes nothing; `agent-monitor move <tmux session> --yes` mov
 ```
 $ agent-monitor move proj
 tmux session proj → a new Rex session named proj:
-  w1 (claude, worker) in ~/src/proj-w1, conversation 6383b799-…: moves
-  cx (codex, no role) in ~/src/proj, conversation 01a28fa3-…: moves
-  orch (claude, orchestrator) in ~/src/proj, conversation f7c70801-…: moves
+  w1 (claude, worker) in ~/src/proj-w1, conversation 1b2c3d4e-…: moves
+  cx (codex, no role) in ~/src/proj, conversation 5f6a7b8c-…: moves
+  orch (claude, orchestrator) in ~/src/proj, conversation 9d0e1f2a-…: moves
   sh.0 (zsh): stays in tmux
 dry run: nothing changed. Run again with --yes to move.
 ```

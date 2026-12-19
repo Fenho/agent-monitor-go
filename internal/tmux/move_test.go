@@ -514,13 +514,13 @@ func TestMoveLooksAgainBeforeEnding(t *testing.T) {
 // fresh only when Codex never wrote a rollout for it.
 func TestMoveCodexWithoutIndexedID(t *testing.T) {
 	s := newMoveSetup(t)
-	s.paneLine["%3"] = "%3\t103\tproj\t3\tcx\tcodex\t/proj\t0\t01a28fa3-4bec-7f13-b6c9-59f53... | proj\t1\t0\t"
+	s.paneLine["%3"] = "%3\t103\tproj\t3\tcx\tcodex\t/proj\t0\taaaaaaaa-bbbb-cccc-dddd-eeeee... | proj\t1\t0\t"
 	s.answer("%1", "%2", "%3")
 	var out bytes.Buffer
 	if err := Move(s.tmuxData, s.rexData, s.st, "proj", false, &out); err != nil || !strings.Contains(out.String(), "cx (codex, no role) in /proj, never used: opens a fresh codex") {
 		t.Errorf("never-used Codex: %v\n%s", err, out.String())
 	}
-	writeLines(t, filepath.Join(os.Getenv("CODEX_HOME"), "sessions", "2026", "12", "19", "rollout-2026-12-19T15-49-33-01a28fa3-4bec-7f13-b6c9-59f53500cde2.jsonl"), "{}")
+	writeLines(t, filepath.Join(os.Getenv("CODEX_HOME"), "sessions", "2026", "01", "01", "rollout-2026-01-01T00-00-00-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.jsonl"), "{}")
 	if err := Move(s.tmuxData, s.rexData, s.st, "proj", false, &out); err == nil || !strings.Contains(err.Error(), "cx has a conversation agent-monitor can't name") {
 		t.Errorf("used Codex without an id: %v", err)
 	}

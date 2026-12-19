@@ -134,15 +134,22 @@ ORCHESTRATOR | WORKING | NEEDS YOU | READY. Nothing is moved by hand.
   session, in a STANDING row under FREE.
 - A FREE row on top lists sessions with no agent; `Enter` there jumps to the
   session's first window, top-left pane.
-- Rows are FREE, STANDING (each only when non-empty), then every project with a
-  non-standing agent. `j/k` move between rows, `h/l` within one.
+- A BACKGROUND row lists Claude background jobs (`claude agents --json`, kind
+  `background`) that no pane is attached to, with their folder. They belong to
+  no session: Claude doesn't record which one started them. `Enter` attaches
+  one (`claude attach -- <session id>`) in a new window of the session the
+  dashboard was opened from. A job a pane is attached to shows as that pane's
+  card instead.
+- Rows are FREE, STANDING, BACKGROUND (each only when non-empty), then every
+  project with a non-standing agent. `j/k` move between rows, `h/l` within one.
 - On open, select the current tmux pane's agent, then the most recently
   visited live agent if the current pane has no card. With no matching visit,
   open on the first project. Dashboard opens, jumps and `seen` hooks record
   visits.
-- Typing a card's address jumps to it: `<row><col>` (row 0-7 among project
+- Typing a card's address jumps to it: `<row><col>` (row 0-6 among project
   rows, column 0-3), plus a third digit for the task when the cell holds several.
-  `8<i>` is the i-th STANDING agent, `9<i>` the i-th FREE session. `Esc`
+  `7<i>` is the i-th BACKGROUND job, `8<i>` the i-th STANDING agent, `9<i>` the
+  i-th FREE session. `Esc`
   cancels a half-typed address.
 
 ## 4a. Crash recovery (save / restore)

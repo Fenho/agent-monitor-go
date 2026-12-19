@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -431,9 +432,9 @@ func TestVerticalStickyColumn(t *testing.T) {
 	at("%3")
 }
 
-// Detached background cards have no pane: selecting one must not highlight
-// the others.
-func TestDetachedBackgroundCardsSelectAlone(t *testing.T) {
+// Claude background jobs no pane is attached to get their own BACKGROUND row
+// (addresses 7x), not a project's, and are selected one at a time.
+func TestBackgroundRow(t *testing.T) {
 	profile := lipgloss.ColorProfile()
 	t.Cleanup(func() { lipgloss.SetColorProfile(profile) })
 	lipgloss.SetColorProfile(termenv.ANSI256)
@@ -441,23 +442,39 @@ func TestDetachedBackgroundCardsSelectAlone(t *testing.T) {
 	m := New(Config{DataDir: t.TempDir()})
 	m.w, m.h = 160, 40
 	m.loaded = true
-	m.projects = []agent.Project{{Session: "p", Agents: []agent.Agent{
-		{PaneID: "%1", Label: "main"},
-		{Background: true, SessionID: "s1", Label: "bg one"},
-		{Background: true, SessionID: "s2", Label: "bg two"},
-	}}}
-	for col, want := range []string{"main", "bg one", "bg two"} {
-		m.row, m.col = 0, col
+	m.projects = []agent.Project{
+		{Session: "", Agents: []agent.Agent{ // as Scan returns them: no session
+			{Background: true, SessionID: "s1", Label: "bg one", Path: "/docs"},
+			{Background: true, SessionID: "s2", Label: "bg two", Path: "/docs"},
+		}},
+		{Session: "p", Agents: []agent.Agent{{PaneID: "%1", Label: "main"}}},
+	}
+	if got := m.rows(); !slices.Equal(got, []int{backgroundRow, 1}) {
+		t.Fatalf("rows = %v, want BACKGROUND then p only", got)
+	}
+	v := m.view()
+	if !strings.Contains(v, "BACKGROUND · 2") || !strings.Contains(v, "70") || !strings.Contains(v, "71") || !strings.Contains(v, "(docs)") {
+		t.Errorf("no BACKGROUND row:\n%s", v)
+	}
+	for _, tc := range []struct {
+		row, col int
+		want     string
+	}{{0, 0, "bg one"}, {0, 1, "bg two"}, {1, 0, "main"}} {
+		m.row, m.col = tc.row, tc.col
 		var sel []string
 		for _, l := range strings.Split(m.view(), "\n") {
 			for _, name := range []string{"main", "bg one", "bg two"} {
-				if i := strings.Index(l, name); i >= 0 && strings.Contains(l[max(0, i-30):i], "7m") {
+				if i := strings.Index(l, name); i >= 0 && strings.Contains(l[max(0, i-12):i], "\x1b[7m") {
 					sel = append(sel, name)
 				}
 			}
 		}
-		if len(sel) != 1 || sel[0] != want {
-			t.Errorf("col %d: highlighted %q, want only %q", col, sel, want)
+		if len(sel) != 1 || sel[0] != tc.want {
+			t.Errorf("row %d col %d: highlighted %q, want only %q", tc.row, tc.col, sel, tc.want)
 		}
+	}
+	m.row, m.col = 0, 0
+	if m = press(m, "f"); m.shipping != "" {
+		t.Error("f must not ship a background job")
 	}
 }

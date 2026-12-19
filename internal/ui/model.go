@@ -320,20 +320,23 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 // Row ids: a project index, or one of these.
 const (
-	noRow       = -3
-	freeRow     = -2
-	standingRow = -1
+	noRow         = -4
+	freeRow       = -3
+	standingRow   = -2
+	backgroundRow = -1
 )
 
-// rows lists the visible rows top to bottom: FREE and STANDING when non-empty,
-// then each project that still has a non-standing agent.
+// rows lists the visible rows top to bottom: FREE, STANDING and BACKGROUND
+// when non-empty, then each project that still has a non-standing agent.
 func (m Model) rows() []int {
 	var r []int
 	if len(m.free) > 0 {
 		r = append(r, freeRow)
 	}
-	if len(m.rowAgents(standingRow)) > 0 {
-		r = append(r, standingRow)
+	for _, id := range []int{standingRow, backgroundRow} {
+		if len(m.rowAgents(id)) > 0 {
+			r = append(r, id)
+		}
 	}
 	for i := range m.projects {
 		if len(m.rowAgents(i)) > 0 {
@@ -360,11 +363,13 @@ func (m *Model) clamp() {
 	m.col = max(0, min(m.col, n-1))
 }
 
-// Reserved first address digits for the flat rows: 8<i> is the i-th STANDING
-// agent, 9<i> the i-th FREE session. Board rows therefore stop at 7.
+// Reserved first address digits for the flat rows: 7<i> is the i-th
+// BACKGROUND job, 8<i> the i-th STANDING agent, 9<i> the i-th FREE session.
+// Board rows therefore stop at 6.
 const (
-	standingDigit = 8
-	freeDigit     = 9
+	backgroundDigit = 7
+	standingDigit   = 8
+	freeDigit       = 9
 )
 
 // typeDigit extends the grid address. <row><col> names a cell; when the cell
@@ -385,9 +390,9 @@ func (m Model) typeDigit(k string) (tea.Model, tea.Cmd) {
 			return m, jumpSession(m.free[c])
 		}
 		return m, nil
-	case standingDigit:
+	case standingDigit, backgroundDigit:
 		m.digits = ""
-		if as := m.rowAgents(standingRow); c < len(as) {
+		if as := m.rowAgents(map[int]int{standingDigit: standingRow, backgroundDigit: backgroundRow}[r]); c < len(as) {
 			return m, m.jumpAgent(as[c])
 		}
 		return m, nil
@@ -416,7 +421,7 @@ func (m Model) projectRows() []int {
 // cell is the agents in project row r (0-based among projectRows), column c.
 func (m Model) cell(r, c int) []agent.Agent {
 	pr := m.projectRows()
-	if r >= len(pr) || r >= standingDigit {
+	if r >= len(pr) || r >= backgroundDigit {
 		return nil
 	}
 	return slices.DeleteFunc(m.rowAgents(pr[r]), func(a agent.Agent) bool { return m.colOf(a) != c })
@@ -603,21 +608,22 @@ func (m Model) colOf(a agent.Agent) int {
 }
 
 // rowAgents is a row's agents in on-screen order. Projects: their non-standing
-// agents by column, then scan order. STANDING: standing agents of every project.
+// agents by column, then scan order. STANDING: standing agents of every
+// project. BACKGROUND: Claude background jobs no pane is attached to.
 func (m Model) rowAgents(id int) []agent.Agent {
 	var as []agent.Agent
 	switch {
-	case id == standingRow:
+	case id == standingRow || id == backgroundRow:
 		for _, p := range m.projects {
 			for _, a := range p.Agents {
-				if m.roleOf(a) == agent.Standing {
+				if detached(a) == (id == backgroundRow) && (id == backgroundRow || m.roleOf(a) == agent.Standing) {
 					as = append(as, a)
 				}
 			}
 		}
 	case id >= 0 && id < len(m.projects):
 		for _, a := range m.projects[id].Agents {
-			if m.roleOf(a) != agent.Standing {
+			if m.roleOf(a) != agent.Standing && !detached(a) {
 				as = append(as, a)
 			}
 		}
@@ -625,6 +631,9 @@ func (m Model) rowAgents(id int) []agent.Agent {
 	}
 	return as
 }
+
+// detached is a Claude background job no pane is attached to.
+func detached(a agent.Agent) bool { return a.Background && a.PaneID == "" }
 
 func (m Model) agentByPane(pane string) *agent.Agent {
 	for _, p := range m.projects {

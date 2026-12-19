@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -53,8 +54,9 @@ func claudeAttachment(cmd string) string {
 	return ""
 }
 
-// Match attached clients first. A detached job belongs to a tmux session
-// only when its working directory identifies that session unambiguously.
+// placeClaudeBackgrounds matches background jobs to the panes attached to
+// them. The rest are detached: they belong to no session (Claude doesn't say
+// which one started them), so they have no Session and show on their own row.
 func placeClaudeBackgrounds(jobs []claudeBackground, panes []pane, clients map[string]string) (map[string]claudeBackground, []agent.Agent) {
 	attached := map[string]claudeBackground{}
 	var detached []agent.Agent
@@ -63,20 +65,14 @@ func placeClaudeBackgrounds(jobs []claudeBackground, panes []pane, clients map[s
 			continue
 		}
 		found := false
-		var project *pane
-		ambiguous := false
 		for _, p := range panes {
 			if id := clients[p.id]; id == job.ID || id == job.SessionID {
 				attached[p.id] = job
 				found = true
 			}
-			if job.CWD != "" && p.path == job.CWD {
-				ambiguous = ambiguous || (project != nil && project.sessionKey != p.sessionKey)
-				project = &p
-			}
 		}
-		if !found && project != nil && !ambiguous {
-			a := agent.Agent{Kind: agent.KindClaude, Session: project.session, SessionKey: project.sessionKey, Path: job.CWD}
+		if !found {
+			a := agent.Agent{Kind: agent.KindClaude, Path: job.CWD}
 			job.apply(&a)
 			detached = append(detached, a)
 		}
@@ -102,9 +98,17 @@ func (job claudeBackground) apply(a *agent.Agent) {
 	}
 }
 
-// OpenClaudeBackground attaches to a detached job from a new window.
+// OpenClaudeBackground attaches to a detached job from a new window of the
+// session the dashboard was opened from.
 func OpenClaudeBackground(a agent.Agent) (string, error) {
 	key := cmp.Or(a.SessionKey, a.Session)
+	if key == "" {
+		k, _, err := mux.sessionOf(mux.current())
+		if err != nil {
+			return "", fmt.Errorf("no session to open it in: %w", err)
+		}
+		key = k
+	}
 	paneID, err := mux.newWindow(key, "claude-bg", a.Path, "claude", "attach", "--", a.SessionID)
 	if err != nil {
 		return "", err

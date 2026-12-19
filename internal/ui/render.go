@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -75,6 +76,7 @@ func (m Model) view() string {
 	b.WriteString("  " + titleStyle.Render("Agent Dashboard") + "   " + m.countsLine() + "\n\n")
 	b.WriteString(m.freeLine())
 	b.WriteString(m.standingLine())
+	b.WriteString(m.backgroundLine())
 
 	if len(m.projects) == 0 {
 		b.WriteString(dimStyle.Render("  No agents found in any tmux session.") + "\n\n")
@@ -111,7 +113,7 @@ func (m Model) view() string {
 					addr += fmt.Sprint(t)
 				}
 				j := slices.IndexFunc(m.rowAgents(i), func(b agent.Agent) bool { return b.PaneID == a.PaneID && b.SessionID == a.SessionID }) // detached bg cards share PaneID ""
-				if r >= standingDigit {
+				if r >= backgroundDigit {
 					addr = "" // rows 8/9 are reserved for STANDING/FREE
 				}
 				card := m.addrLabel(addr, 4) + m.renderAgent(a, i == m.cur() && j == m.col, colW-4)
@@ -277,6 +279,22 @@ func (m Model) standingLine() string {
 			m.renderAgent(a, m.cur() == standingRow && i == m.col, 40) + dimStyle.Render(" ("+a.Session+")")
 	}
 	return "  " + laneLabel.Render(fmt.Sprintf("STANDING · %d", len(as))) + "  " +
+		strings.Join(cards, dimStyle.Render("  ·  ")) + "\n\n"
+}
+
+// backgroundLine lists Claude background jobs no pane is attached to: they
+// belong to no session. Enter attaches one in a new window.
+func (m Model) backgroundLine() string {
+	as := m.rowAgents(backgroundRow)
+	if len(as) == 0 {
+		return ""
+	}
+	cards := make([]string, len(as))
+	for i, a := range as {
+		cards[i] = m.addrLabel(fmt.Sprintf("%d%d", backgroundDigit, i), 3) +
+			m.renderAgent(a, m.cur() == backgroundRow && i == m.col, 40) + dimStyle.Render(" ("+filepath.Base(a.Path)+")")
+	}
+	return "  " + laneLabel.Render(fmt.Sprintf("BACKGROUND · %d", len(as))) + "  " +
 		strings.Join(cards, dimStyle.Render("  ·  ")) + "\n\n"
 }
 

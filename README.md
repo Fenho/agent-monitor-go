@@ -28,8 +28,8 @@ When you have 5–15 coding agents scattered across tmux sessions, it's easy to 
 - **Multi-agent discovery** — Automatically finds Claude Code (`claude`), Antigravity CLI (`agy`), Gemini CLI (`gemini`), and Codex CLI (`codex`) across all tmux sessions. Antigravity and Gemini cards have blue dots, and Codex cards have purple dots. `agy` cards pull conversation titles from Antigravity's local summary DB.
 - **Reasoning effort** — Each card shows the effort its agent runs at (`low`, `med`, `high`, `xhigh`, `max`). Codex and `agy` need no setup; Claude Code needs [a status line line](#optional-claude-codes-effort).
 - **Live state tracking** — Shows `THINKING`, `WAITING` (questions & permission prompts), unseen `DONE`, and `IDLE` states with time-based color escalation. Works out of the box via pane-scan fallback, or instantaneously with lifecycle hooks.
-- **Orchestrator workflow** — Each project has one orchestrator agent (`o`); it launches workers in new windows with `agent-monitor dispatch`, and they report back with `agent-monitor report`. Columns are derived from agent state and reports, never moved by hand. `f` ships a worker: you answer `y` (accepted) or `r` (rejected), it appends a row (task, type, CLI, model, effort, rounds, verdict, working/ready/total times) to `~/.local/share/agent-monitor/scorecard.md` and closes the pane, then moves the worker's git worktree to the Trash and deletes its local branch when that is safe (see below). Always-on agents go in `STANDING` (`s`).
-- **Two-keystroke jumping** — Navigate with `h/j/k/l` or type a card's grid address (`01`, `12`, `80` for standing, `90` for free sessions) to switch tmux client, window, and pane immediately.
+- **Orchestrator workflow** — Each project has one orchestrator agent (`o`); it launches workers in new windows with `agent-monitor dispatch`, and they report back with `agent-monitor report`. Columns are derived from agent state and reports, never moved by hand. `f` ships a worker: you answer `y` (accepted) or `r` (rejected), it appends a row (task, type, CLI, model, effort, rounds, verdict, working/ready/total times) to `~/.local/share/agent-monitor/scorecard.md` and closes the pane, then moves the worker's git worktree to the Trash and deletes its local branch when that is safe (see below). Always-on agents go in `STANDING` (`s`). Claude background jobs no pane is attached to (`claude agents`) are listed in `BACKGROUND`: they belong to no session, and `Enter` attaches one in a new window.
+- **Two-keystroke jumping** — Navigate with `h/j/k/l` or type a card's grid address (`01`, `12`, `70` for background, `80` for standing, `90` for free sessions) to switch tmux client, window, and pane immediately.
 - **Crash recovery** — Integrates with `tmux-resurrect` so `claude --resume`, `agy --resume`, `gemini --resume`, and `codex resume` restore your conversations, roles, reports, and tracked times after a reboot.
 
 ---
@@ -170,8 +170,8 @@ dry run: nothing changed. Run again with --yes to move.
 |---|---|
 | `h` / `l` or `←` / `→` | Jump between columns (or step across `FREE` / `STANDING`) |
 | `j` / `k` or `↑` / `↓` | Move through stacked cards in a cell, then between project rows |
-| `00`–`79` (+ 3rd digit if stacked) | Jump straight to a card by its grid address (`<row><col>[<idx>]`) |
-| `80`–`89` / `90`–`99` | Jump to a `STANDING` agent (`8x`) or `FREE` session (`9x`) |
+| `00`–`69` (+ 3rd digit if stacked) | Jump straight to a card by its grid address (`<row><col>[<idx>]`) |
+| `70`–`79` / `80`–`89` / `90`–`99` | Jump to a `BACKGROUND` job (`7x`, attaches it in a new window), a `STANDING` agent (`8x`) or a `FREE` session (`9x`) |
 | `Enter` | Jump to the selected agent pane (or free session) |
 | `o` | Toggle the selected agent as its project's `ORCHESTRATOR` (one per project) |
 | `f` | Ship the selected worker: `y` accepted, `r` rejected, other key cancels (no-op on orchestrator / standing) |

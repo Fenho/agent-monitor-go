@@ -236,21 +236,26 @@ func resumeLine(kind agent.Kind, sessionID string, flags []string) string {
 // Reading stops at the first word that isn't an option: the prompt.
 var (
 	keptFlags = map[agent.Kind]map[string]bool{
-		agent.KindClaude:      {"--permission-mode": true, "--model": true, "--effort": true, "--settings": true, "--dangerously-skip-permissions": false},
-		agent.KindCodex:       {"-m": true, "--model": true, "-c": true, "--config": true, "-s": true, "--sandbox": true, "-a": true, "--ask-for-approval": true, "--full-auto": false, "--dangerously-bypass-approvals-and-sandbox": false},
+		agent.KindClaude: {"--permission-mode": true, "--model": true, "--effort": true, "--settings": true, "--add-dir": true,
+			"--dangerously-skip-permissions": false},
+		agent.KindCodex: {"-m": true, "--model": true, "-c": true, "--config": true, "-s": true, "--sandbox": true, "-a": true,
+			"--ask-for-approval": true, "-p": true, "--profile": true, "--enable": true, "--disable": true, "--add-dir": true,
+			"--full-auto": false, "--dangerously-bypass-approvals-and-sandbox": false, "--yolo": false},
 		agent.KindAntigravity: {"--mode": true, "--model": true, "--effort": true, "--settings": true},
 	}
 	dropFlags = map[string]bool{"-n": true, "--name": true, "-r": true, "--resume": true, "--session-id": true, "--conversation": true, "-i": true, "--prompt-interactive": true}
 )
 
-// agentFlags picks keptFlags out of an agent's command line, quoted for a shell.
-// ponytail: splits on spaces, as ps prints it; a value with a space is cut short.
-func agentFlags(kind agent.Kind, cmdline string) []string {
-	words := strings.Fields(cmdline)
+// agentFlags picks keptFlags out of an agent's argv, quoted for a shell.
+func agentFlags(kind agent.Kind, argv []string) []string {
+	words := argv
 	if len(words) > 0 && isJSRuntime(strings.ToLower(filepath.Base(words[0]))) {
 		_, words = firstNonFlagArg(words[1:]) // the script
 	} else if len(words) > 0 {
 		words = words[1:]
+	}
+	if kind == agent.KindCodex && len(words) > 0 && words[0] == "resume" {
+		words = words[1:] // a resumed Codex: its options follow
 	}
 	var out []string
 	for i := 0; i < len(words); i++ {
@@ -260,13 +265,14 @@ func agentFlags(kind agent.Kind, cmdline string) []string {
 		}
 		name, _, inline := strings.Cut(w, "=")
 		takes, keep := keptFlags[kind][name]
+		hasValue := !inline && i+1 < len(words)
 		switch {
-		case keep && takes && !inline && i+1 < len(words):
+		case keep && takes && hasValue:
 			out = append(out, shellWord(w), shellWord(words[i+1]))
 			i++
 		case keep:
 			out = append(out, shellWord(w))
-		case dropFlags[name] && !inline:
+		case dropFlags[name] && hasValue && !strings.HasPrefix(words[i+1], "-"):
 			i++
 		}
 	}

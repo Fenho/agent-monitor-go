@@ -147,7 +147,8 @@ dry run: nothing changed. Run again with --yes to move.
   on a question, not its pane's foreground program, or whose conversation can't be
   found (Gemini never can) blocks it, and the output says which. Shells, dev servers
   and background Claude sessions stay in tmux. A Claude or Codex never typed into
-  has nothing to resume and opens fresh.
+  has nothing to resume and opens fresh. Each agent is looked at again just before
+  it ends: one that got busy meanwhile stops the move, still running.
 - Workers go first and the orchestrator last. Each agent ends by `SIGTERM`
   (nothing is typed into it) in a pane set to `remain-on-exit`, so the pane, the
   session and the tmux server stay, and resumes in a new Rex window of the same
@@ -156,8 +157,9 @@ dry run: nothing changed. Run again with --yes to move.
 - Roles, worker records, the journal, worker prompts (for `handoff`) and the Codex
   binding move to `$DATA_DIR/rex/`; nothing else in either backend changes, and the
   moved panes leave tmux-resurrect's resume file. A Rex dashboard can stay open.
-- If an agent doesn't start in Rex, it is resumed back in its tmux pane and the move
-  stops; run it again to move the rest. It refuses to move the session it runs
+- If an agent doesn't start in Rex, it is resumed back in its tmux pane (without
+  the carried-over flags if they fail too) with its role and record, and the move
+  stops; run it again to move the rest. Two moves can't run at once. It refuses to move the session it runs
   from, and a name that more than one Rex session has. Rex must be running.
 
 ---

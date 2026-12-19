@@ -33,9 +33,10 @@ type pane struct {
 	path         string
 	codexSession string
 	visible      bool // session is attached and window is active
+	dead         bool // its program exited (remain-on-exit): pid is stale
 }
 
-const paneFormat = "#{pane_id}\t#{pane_pid}\t#{session_name}\t#{window_index}\t#{window_name}\t#{pane_current_command}\t#{pane_current_path}\t#{pane_index}\t#{pane_title}\t#{session_attached}\t#{window_active}\t#{@agent-monitor-codex-session}"
+const paneFormat = "#{pane_id}\t#{pane_pid}\t#{session_name}\t#{window_index}\t#{window_name}\t#{pane_current_command}\t#{pane_current_path}\t#{pane_index}\t#{pane_title}\t#{session_attached}\t#{window_active}\t#{@agent-monitor-codex-session}\t#{pane_dead}"
 
 // processes the dashboard's own helper binaries should never be mistaken for an
 // agent even though their names contain "claude".
@@ -87,6 +88,9 @@ func listPanes() ([]pane, error) {
 		})
 		if len(f) > 11 {
 			panes[len(panes)-1].codexSession = f[11]
+		}
+		if len(f) > 12 {
+			panes[len(panes)-1].dead = f[12] == "1"
 		}
 	}
 	return panes, nil
@@ -348,6 +352,9 @@ func scan(m Mux, stateDir, dataDir string, readOnly bool) (projects, free []agen
 		names[p.sessionKey] = p.session
 		if m.Name() == "rex" {
 			live = append(live, p.id)
+		}
+		if p.dead {
+			continue // its pid may belong to another process by now
 		}
 		apid, kind := procs.agentPID(p.pid)
 		if apid == "" {

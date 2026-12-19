@@ -328,16 +328,24 @@ reports, the workflow and the board are shared, behind one multiplexer seam.
   without writing the state dir. Moves all agents or none: working, waiting,
   not the terminal's foreground process group (`ps -o pgid=,tpgid=`), or no
   conversation (no Claude session file; no agy id; Gemini; a Codex whose title
-  shows no thread id) blocks, and the blockers are named. A Claude without a
-  transcript (`projects/*/<id>.jsonl`) and a Codex without an id open fresh.
+  shows no thread id, or whose thread has a rollout file but no indexed id)
+  blocks, and the blockers are named. A Claude without a transcript
+  (`projects/*/<id>.jsonl`) and a Codex without a rollout open fresh. Dead tmux
+  panes (`#{pane_dead}`) are never agents: their pid may be another process's.
+  Flags are read from the exact argv (`kern.procargs2`). One move at a time
+  (`$DATA_DIR/rex/move.lock`).
   Without `--yes` it prints the plan and stops. With it, per agent, orchestrator
-  last: read its role and report; `set-option -p remain-on-exit on`; SIGTERM and
+  last: read its role and report; look at its screen and foreground again
+  (busy: stop, it keeps running); `set-option -p remain-on-exit on`; SIGTERM and
   wait for the pid to go; open it (`rex session new <name> --window <window>` the
   first time, else `rex window new`) with `$SHELL -ic 'exec <resume>'`, where the
   resume command keeps the CLI's permission mode, model, effort and settings
   flags; wait for an agent of that kind to run in the block and still run 3 s
-  later. On failure: close the block, `respawn-pane -k` the tmux pane with the
-  resume command, confirm, and stop with the count moved and "run it again".
+  later. On failure: close the block (if that fails, stop without resuming in
+  tmux, so it never runs twice), put back a pruned tmux role or report,
+  `respawn-pane -k` the tmux pane with the resume command (then without the
+  carried flags), confirm, and stop with the count moved and "run it again".
+  An agent that opened in Rex has its records settled even if a later step failed.
   Then `MovePane` from `$DATA_DIR` to `$DATA_DIR/rex` under the block id, write
   `<new pid> <thread>` to Rex `codex-sessions`, copy the worker's prompts named
   for the Rex session. At the end, for what moved: rewrite role and report in Rex

@@ -28,6 +28,7 @@ type moveSetup struct {
 	ended                   []string
 	watched                 int
 	capture                 map[string]string // pane -> screen
+	paneLine                map[string]string // pane -> list-panes line, replacing the default
 	rexSessions, failWindow string
 }
 
@@ -39,7 +40,7 @@ const (
 func newMoveSetup(t *testing.T) *moveSetup {
 	f := newFake(t)
 	s := &moveSetup{f: f, tmuxData: t.TempDir(), rexData: t.TempDir(), st: t.TempDir(),
-		capture: map[string]string{}, rexSessions: `{"sessions":[]}`}
+		capture: map[string]string{}, paneLine: map[string]string{}, rexSessions: `{"sessions":[]}`}
 	claude := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "sessions")
 	_ = os.MkdirAll(claude, 0o755)
 	_ = os.MkdirAll(filepath.Join(claude, "..", "projects", "-proj"), 0o755)
@@ -61,15 +62,17 @@ func newMoveSetup(t *testing.T) *moveSetup {
 	_ = agent.WriteReport(agent.ReportsDir(s.rexData), "block:y", agent.Report{Task: "y"})
 	writeLines(t, filepath.Join(s.st, "2"), "state=done")
 
+	t.Setenv("CODEX_HOME", t.TempDir())
 	Use(poisonMux{})
-	oldWait, oldPoll, oldSettle, oldRetry, oldEnd, oldAlive, oldWatch := moveWait, movePoll, moveSettle, moveRetry, endAgent, pidAlive, startRexWatch
+	oldWait, oldPoll, oldSettle, oldRetry, oldEnd, oldAlive, oldWatch, oldArgv := moveWait, movePoll, moveSettle, moveRetry, endAgent, pidAlive, startRexWatch, argvOf
+	argvOf = func(_, cmdline string) []string { return strings.Fields(cmdline) } // the fake pids are real ones' too
 	moveWait, movePoll, moveSettle, moveRetry = 50*time.Millisecond, time.Millisecond, 0, 0
 	endAgent = func(pid string) error { s.ended = append(s.ended, pid); return nil }
 	pidAlive = func(pid string) bool { return !slices.Contains(s.ended, pid) }
 	startRexWatch = func() { s.watched++ }
 	t.Cleanup(func() {
 		Use(tmuxMux{})
-		moveWait, movePoll, moveSettle, moveRetry, endAgent, pidAlive, startRexWatch = oldWait, oldPoll, oldSettle, oldRetry, oldEnd, oldAlive, oldWatch
+		moveWait, movePoll, moveSettle, moveRetry, endAgent, pidAlive, startRexWatch, argvOf = oldWait, oldPoll, oldSettle, oldRetry, oldEnd, oldAlive, oldWatch, oldArgv
 	})
 	return s
 }
@@ -95,6 +98,9 @@ func (s *moveSetup) answer(panes ...string) {
 	}
 	var lines []string
 	for _, id := range panes {
+		if l, ok := s.paneLine[id]; ok {
+			all[id] = l
+		}
 		lines = append(lines, all[id])
 	}
 	tm := []string{"list-panes -a", strings.Join(lines, "\\n")}
@@ -274,9 +280,11 @@ func TestMoveSession(t *testing.T) {
 			_ = os.Remove(filepath.Join(agent.ReportsDir(s.tmuxData), "2"))
 		case "101":
 			_ = os.Remove(filepath.Join(agent.ReportsDir(s.rexData), "block:w1"))
+			writeLines(t, filepath.Join(s.rexData, "stages"), "block:x=STANDING") // drops block:cx's role
 		}
 		return end(pid)
 	}
+	writeLines(t, filepath.Join(s.tmuxData, "stages"), "%1=ORCHESTRATOR", "%3=STANDING", "%5=ORCHESTRATOR")
 	otherRole := agent.LoadStages(filepath.Join(s.tmuxData, "stages"))["%5"]
 	var out bytes.Buffer
 	if err := Move(s.tmuxData, s.rexData, s.st, "proj", true, &out); err != nil {
@@ -314,7 +322,7 @@ func TestMoveSession(t *testing.T) {
 	// Records: the moved ones are in Rex under their blocks, gone from tmux;
 	// the rest of either backend is as it was.
 	rexRoles := agent.LoadStages(filepath.Join(s.rexData, "stages"))
-	if rexRoles["block:orch"] != agent.Orchestrator || rexRoles["block:x"] != agent.Standing || len(rexRoles) != 2 {
+	if rexRoles["block:orch"] != agent.Orchestrator || rexRoles["block:cx"] != agent.Standing || rexRoles["block:x"] != agent.Standing || len(rexRoles) != 3 {
 		t.Errorf("Rex roles = %v", rexRoles)
 	}
 	if got := agent.LoadStages(filepath.Join(s.tmuxData, "stages")); len(got) != 1 || got["%5"] != otherRole {
@@ -353,7 +361,7 @@ func TestMoveSession(t *testing.T) {
 	if s.watched != 1 {
 		t.Errorf("Rex watch started %d times", s.watched)
 	}
-	if !strings.Contains(out.String(), "left in tmux: panes %2 %3 %1") {
+	if !strings.Contains(out.String(), "left in tmux: panes %2 %3 %1, their agents ended") {
 		t.Errorf("output:\n%s", out.String())
 	}
 }
@@ -389,14 +397,20 @@ func TestMoveFailureResumesInTmuxAndRerunFinishes(t *testing.T) {
 	s.failWindow = ""
 	s.rexSessions = `{"sessions":[{"session_id":"` + moveSess + `","label":"proj"}]}`
 	s.answer("%1", "%4")
-	s.f.on("tmux", "list-panes -a", "%1\t100\tproj\t1\torch\tzsh\t/proj\t0\tClaude\t1\t1\t\\n%2\t999\tproj\t2\tw1\tclaude\t/proj\t0\tClaude\t1\t0\t\\n%3\t998\tproj\t3\tcx\tcodex\t/proj\t0\tcodex\t1\t0\t",
-		"capture-pane", idleTail)
+	// Dead panes keep their pids, which other processes may have now: here
+	// they still look like agents.
+	s.paneLine["%2"] = "%2\t102\tproj\t2\tw1\tclaude\t/proj\t0\tClaude\t1\t0\t\t1"
+	s.paneLine["%3"] = "%3\t103\tproj\t3\tcx\tcodex\t/proj\t0\tcodex\t1\t0\t103 thr-1\t1"
+	s.answer("%1", "%2", "%3", "%4")
 	out.Reset()
 	if err := Move(s.tmuxData, s.rexData, s.st, "proj", true, &out); err != nil {
 		t.Fatalf("second run: %v\n%s", err, out.String())
 	}
 	if !slices.Equal(s.ended, []string{"101"}) {
 		t.Errorf("second run ended %v", s.ended)
+	}
+	if !strings.Contains(out.String(), "w1.0 (ended): stays in tmux") {
+		t.Errorf("dead pane not listed as ended:\n%s", out.String())
 	}
 	if agent.LoadStages(filepath.Join(s.rexData, "stages"))["block:orch"] != agent.Orchestrator {
 		t.Error("orchestrator role not in Rex after the second run")
@@ -414,11 +428,100 @@ func TestAgentFlags(t *testing.T) {
 		{agent.KindClaude, "claude --resume abc --dangerously-skip-permissions", "--dangerously-skip-permissions"},
 		{agent.KindClaude, "node /x/claude-code/cli.js --model=opus", "'--model=opus'"},
 		{agent.KindCodex, `codex -m gpt -c model_reasoning_effort="high" -- prompt`, `-m gpt -c 'model_reasoning_effort="high"'`},
-		{agent.KindCodex, "codex resume -m gpt -- id", ""},
+		{agent.KindCodex, "codex resume -m gpt -- id", "-m gpt"},
+		{agent.KindCodex, "codex --yolo -p work", "--yolo -p work"},
+		{agent.KindClaude, "claude --add-dir ../x -r --permission-mode auto", "--add-dir '../x' --permission-mode auto"},
 		{agent.KindAntigravity, "agy --mode auto --model m -i do it", "--mode auto --model m"},
 	} {
-		if got := strings.Join(agentFlags(tc.kind, tc.cmd), " "); got != tc.want {
+		if got := strings.Join(agentFlags(tc.kind, strings.Fields(tc.cmd)), " "); got != tc.want {
 			t.Errorf("agentFlags(%q) = %q, want %q", tc.cmd, got, tc.want)
 		}
+	}
+}
+
+// Exact argv keeps a value with spaces whole.
+func TestAgentFlagsExactArgv(t *testing.T) {
+	got := agentFlags(agent.KindAntigravity, []string{"agy", "--settings", `{"trustedWorkspaces":["/My Projects/r"]}`, "-i", "go"})
+	if want := []string{"--settings", `'{"trustedWorkspaces":["/My Projects/r"]}'`}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if args := argvOf(fmt.Sprint(os.Getpid()), ""); len(args) == 0 || !strings.HasSuffix(args[0], ".test") {
+		t.Errorf("argvOf(this test) = %q", args)
+	}
+}
+
+// A failure in the middle: what moved stays in Rex, the failed agent comes
+// back in tmux with the records a tmux dashboard pruned meanwhile, and the
+// orchestrator is never touched.
+func TestMoveFailureInTheMiddle(t *testing.T) {
+	s := newMoveSetup(t)
+	writeLines(t, filepath.Join(s.tmuxData, "stages"), "%1=ORCHESTRATOR", "%3=STANDING", "%5=ORCHESTRATOR")
+	s.failWindow = "cx"
+	s.answer("%1", "%2", "%3", "%4")
+	s.f.on("tmux", "list-panes -a", "%1\t100\tproj\t1\torch\tzsh\t/proj\t0\tClaude\t1\t1\t\\n%2\t102\tproj\t2\tw1\tclaude\t/proj\t0\tClaude\t1\t0\t\\n%3\t103\tproj\t3\tcx\tcodex\t/proj\t0\tcodex\t1\t0\t103 thr-1",
+		"capture-pane", idleTail, "display-message -p -t %3 #{pane_pid}", "103")
+	end := endAgent
+	endAgent = func(pid string) error {
+		if pid == "103" { // a role change in the tmux dashboard drops panes without an agent
+			writeLines(t, filepath.Join(s.tmuxData, "stages"), "%1=ORCHESTRATOR", "%5=ORCHESTRATOR")
+		}
+		return end(pid)
+	}
+	var out bytes.Buffer
+	err := Move(s.tmuxData, s.rexData, s.st, "proj", true, &out)
+	if err == nil || !strings.Contains(err.Error(), "restored cx in tmux (pane %3)") {
+		t.Fatalf("err = %v\n%s", err, out.String())
+	}
+	if !slices.Equal(s.ended, []string{"102", "103"}) {
+		t.Errorf("ended %v: the orchestrator must keep running", s.ended)
+	}
+	if got := agent.LoadStages(filepath.Join(s.tmuxData, "stages")); got["%3"] != agent.Standing || got["%1"] != agent.Orchestrator {
+		t.Errorf("tmux roles after the failure = %v", got)
+	}
+	if agent.ReadReport(agent.ReportsDir(s.rexData), "block:w1") == nil {
+		t.Error("the worker that moved lost its record")
+	}
+}
+
+// Just before an agent ends it is looked at again: one that got busy since
+// the scan stops the move with it still running.
+func TestMoveLooksAgainBeforeEnding(t *testing.T) {
+	s := newMoveSetup(t)
+	s.answer("%1", "%2", "%3", "%4")
+	end := endAgent
+	endAgent = func(pid string) error {
+		if pid == "102" {
+			s.capture["%1"] = "working\\nesc to interrupt\\n"
+			s.answer("%1", "%2", "%3", "%4")
+		}
+		return end(pid)
+	}
+	err := Move(s.tmuxData, s.rexData, s.st, "proj", true, &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "orch got busy since the scan") {
+		t.Fatalf("err = %v", err)
+	}
+	if !slices.Equal(s.ended, []string{"102", "103"}) {
+		t.Errorf("ended %v", s.ended)
+	}
+	for _, c := range s.calls()["tmux"] {
+		if strings.Join(c, " ") == "set-option -p -t %1 remain-on-exit on" {
+			t.Error("the busy orchestrator's pane was changed")
+		}
+	}
+}
+
+// A Codex that shows its thread id but whose id isn't in the session index:
+// fresh only when Codex never wrote a rollout for it.
+func TestMoveCodexWithoutIndexedID(t *testing.T) {
+	s := newMoveSetup(t)
+	s.paneLine["%3"] = "%3\t103\tproj\t3\tcx\tcodex\t/proj\t0\t01a28fa3-4bec-7f13-b6c9-59f53... | proj\t1\t0\t"
+	s.answer("%1", "%2", "%3")
+	var out bytes.Buffer
+	if err := Move(s.tmuxData, s.rexData, s.st, "proj", false, &out); err != nil || !strings.Contains(out.String(), "cx (codex, no role) in /proj, never used: opens a fresh codex") {
+		t.Errorf("never-used Codex: %v\n%s", err, out.String())
+	}
+	writeLines(t, filepath.Join(os.Getenv("CODEX_HOME"), "sessions", "2026", "12", "19", "rollout-2026-12-19T15-49-33-01a28fa3-4bec-7f13-b6c9-59f53500cde2.jsonl"), "{}")
+	if err := Move(s.tmuxData, s.rexData, s.st, "proj", false, &out); err == nil || !strings.Contains(err.Error(), "cx has a conversation agent-monitor can't name") {
+		t.Errorf("used Codex without an id: %v", err)
 	}
 }

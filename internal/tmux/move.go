@@ -85,14 +85,21 @@ func Move(tmuxData, rexData, stateDir, session string, yes bool, w io.Writer) er
 		return nil
 	}
 
+	unlock, err := lockMove(rexData)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	var moved []movedPane
 	defer func() { finishMove(w, tmuxData, rexData, stateDir, session, moved) }()
 	for _, it := range items {
 		m, err := moveOne(src, dst, tmuxData, rexData, stateDir, session, &key, it)
+		if m.nu != "" {
+			moved = append(moved, m) // it runs in Rex: settle its records whatever else failed
+		}
 		if err != nil {
 			return fmt.Errorf("%w\nmoved before it: %d agent(s). Run `agent-monitor move %s --yes` again to move the rest", err, len(moved), session)
 		}
-		moved = append(moved, m)
 		fmt.Fprintf(w, "moved %s (%s) → Rex %s\n", it.a.WindowName, it.kind(), m.nu)
 	}
 	return nil
@@ -162,8 +169,13 @@ func moveItems(agents []agent.Agent, panes []pane, roles map[string]agent.Role) 
 				it.sid = "" // never typed into: no transcript to resume
 			}
 		case agent.KindCodex:
-			if it.sid == "" && codexThreadPrefix(titles[a.PaneID]) == "" {
+			prefix := codexThreadPrefix(titles[a.PaneID])
+			switch {
+			case it.sid != "":
+			case prefix == "":
 				it.blocker = `shows no thread id in its title, so its conversation is unknown (put "thread-id" first in tui.terminal_title in ~/.codex/config.toml)`
+			case codexUsed(prefix):
+				it.blocker = "has a conversation agent-monitor can't name (thread " + prefix + "...)"
 			}
 		default:
 			if it.sid == "" {
@@ -178,7 +190,7 @@ func moveItems(agents []agent.Agent, panes []pane, roles map[string]agent.Role) 
 		case !foreground(a.AgentPID):
 			it.blocker = "is not its pane's foreground program (suspended, or under another program)"
 		}
-		it.line = resumeLine(a.Kind, it.sid, agentFlags(a.Kind, procs.cmd[a.AgentPID]))
+		it.line = resumeLine(a.Kind, it.sid, agentFlags(a.Kind, argvOf(a.AgentPID, procs.cmd[a.AgentPID])))
 		items = append(items, it)
 	}
 	slices.SortStableFunc(items, func(x, y moveItem) int {
@@ -186,13 +198,37 @@ func moveItems(agents []agent.Agent, panes []pane, roles map[string]agent.Role) 
 	})
 	for _, p := range panes {
 		if what := p.command; !isAgent[p.id] {
-			if !pidAlive(p.pid) {
+			if p.dead {
 				what = "ended"
 			}
 			stay = append(stay, fmt.Sprintf("%s.%s (%s)", p.windowName, p.paneIndex, what))
 		}
 	}
 	return items, stay
+}
+
+// codexUsed says whether a rollout file exists for the thread whose id starts
+// with prefix: Codex writes one once the thread is typed into.
+func codexUsed(prefix string) bool {
+	m, _ := filepath.Glob(filepath.Join(envDir("CODEX_HOME", ".codex"), "sessions", "*", "*", "*", "rollout-*"+prefix+"*.jsonl"))
+	return len(m) > 0
+}
+
+// lockMove keeps two moves from running at once (they would both create the
+// Rex session).
+func lockMove(rexData string) (func(), error) {
+	if err := os.MkdirAll(rexData, 0o755); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(rexData, "move.lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, errors.New("another move is running")
+	}
+	return func() { f.Close() }, nil
 }
 
 func boolInt(b bool) int {
@@ -269,6 +305,15 @@ type movedPane struct {
 func moveOne(src tmuxMux, dst rexMux, tmuxData, rexData, stateDir, session string, key *string, it moveItem) (movedPane, error) {
 	old, kind := it.a.PaneID, it.a.Kind
 	m := movedPane{old: old, window: it.a.WindowName, rec: readRecords(tmuxData, old)}
+	// The scan may be a minute old by now: look again just before ending it.
+	scr := src.capture(old)
+	st := state.FromPane(scr)
+	if kind == agent.KindCodex {
+		st = state.FromCodexPane(scr)
+	}
+	if st == state.Thinking || st == state.Waiting || !foreground(it.a.AgentPID) {
+		return m, fmt.Errorf("%s got busy since the scan (working, at a question, or not in the foreground): it still runs in tmux", it.a.WindowName)
+	}
 	if _, err := tmuxOut("set-option", "-p", "-t", old, "remain-on-exit", "on"); err != nil {
 		return m, err
 	}
@@ -280,14 +325,21 @@ func moveOne(src tmuxMux, dst rexMux, tmuxData, rexData, stateDir, session strin
 	}
 
 	nu, newPID, err := openInRex(dst, session, key, it)
+	if errors.Is(err, errMayRunInRex) {
+		return m, err // resumed in tmux too, it would run twice
+	}
 	if err != nil {
-		if _, rerr := tmuxOut("respawn-pane", "-k", "-t", old, "-c", it.dir, it.line); rerr != nil {
-			return m, fmt.Errorf("%w; and resuming it back in tmux pane %s failed too: %v (resume it by hand: cd %s && %s)", err, old, rerr, shellQuote(it.dir), it.line)
+		putBack(tmuxData, old, m.rec) // a tmux dashboard prunes them while no agent runs there
+		// Without the flags too: a flag read wrong may be why Rex failed.
+		for _, line := range slices.Compact([]string{it.line, resumeLine(kind, it.sid, nil)}) {
+			if _, rerr := tmuxOut("respawn-pane", "-k", "-t", old, "-c", it.dir, line); rerr != nil {
+				continue
+			}
+			if _, ok := waitAgent(func() string { p, _ := src.panePID(old); return p }, kind); ok {
+				return m, fmt.Errorf("%w; restored %s in tmux (pane %s)", err, it.a.WindowName, old)
+			}
 		}
-		if _, ok := waitAgent(func() string { p, _ := src.panePID(old); return p }, kind); !ok {
-			return m, fmt.Errorf("%w; resumed back in tmux pane %s, but it isn't running there (resume it by hand: cd %s && %s)", err, old, shellQuote(it.dir), it.line)
-		}
-		return m, fmt.Errorf("%w; restored %s in tmux (pane %s)", err, it.a.WindowName, old)
+		return m, fmt.Errorf("%w; and resuming it back in tmux pane %s failed too (resume it by hand: cd %s && %s)", err, old, shellQuote(it.dir), it.line)
 	}
 	m.nu = nu
 	if err := agent.MovePane(tmuxData, rexData, stateDir, old, nu); err != nil {
@@ -313,17 +365,32 @@ func openInRex(dst rexMux, session string, key *string, it moveItem) (block, pid
 		block, err = dst.newWindow(*key, it.a.WindowName, it.dir, it.line)
 	}
 	if err != nil {
-		if block != "" {
-			_ = dst.close(block)
-		}
 		return "", "", fmt.Errorf("opening %s in Rex: %w", it.a.WindowName, err)
 	}
 	pid, ok := waitAgent(func() string { child, _, _ := process(block); return child.pid() }, it.a.Kind)
 	if !ok {
-		_ = dst.close(block)
+		if cerr := dst.close(block); cerr != nil {
+			return "", "", fmt.Errorf("%s did not start in Rex (%s), and its block %s did not close (%v): %w", it.a.WindowName, it.line, block, cerr, errMayRunInRex)
+		}
 		return "", "", fmt.Errorf("%s did not start in Rex (%s)", it.a.WindowName, it.line)
 	}
 	return block, pid, nil
+}
+
+// errMayRunInRex: an agent's Rex block may still run it, so it isn't resumed in tmux.
+var errMayRunInRex = errors.New("look there before resuming it anywhere")
+
+// putBack writes a pane's role and report again where they were pruned.
+func putBack(dataDir, id string, rec paneRecords) {
+	stages := filepath.Join(dataDir, "stages")
+	if roles := agent.LoadStages(stages); rec.role != agent.Worker && roles[id] != rec.role {
+		roles[id] = rec.role
+		_ = agent.WriteStages(stages, roles)
+	}
+	if key := strings.TrimPrefix(id, "%"); rec.report != nil && agent.ReadReport(agent.ReportsDir(dataDir), key) == nil {
+		_ = os.MkdirAll(agent.ReportsDir(dataDir), 0o755)
+		_ = os.WriteFile(filepath.Join(agent.ReportsDir(dataDir), key), rec.report, 0o644)
+	}
 }
 
 func waitFor(ok func() bool) bool {
@@ -370,17 +437,9 @@ func readRecords(dataDir, id string) paneRecords {
 // settleRecords makes Rex hold m's records under its new block and tmux none
 // under its old pane.
 func settleRecords(tmuxData, rexData string, m movedPane) error {
+	putBack(rexData, m.nu, m.rec)
 	var errs []error
-	stages := filepath.Join(rexData, "stages")
-	if roles := agent.LoadStages(stages); m.rec.role != agent.Worker && roles[m.nu] != m.rec.role {
-		roles[m.nu] = m.rec.role
-		errs = append(errs, agent.WriteStages(stages, roles))
-	}
-	if m.rec.report != nil && agent.ReadReport(agent.ReportsDir(rexData), m.nu) == nil {
-		errs = append(errs, os.MkdirAll(agent.ReportsDir(rexData), 0o755),
-			os.WriteFile(filepath.Join(agent.ReportsDir(rexData), m.nu), m.rec.report, 0o644))
-	}
-	stages = filepath.Join(tmuxData, "stages")
+	stages := filepath.Join(tmuxData, "stages")
 	if roles := agent.LoadStages(stages); roles[m.old] != agent.Worker {
 		delete(roles, m.old)
 		errs = append(errs, agent.WriteStages(stages, roles))
@@ -442,7 +501,7 @@ func finishMove(w io.Writer, tmuxData, rexData, stateDir, session string, moved 
 	for _, m := range moved {
 		ids = append(ids, m.old)
 	}
-	fmt.Fprintf(w, "left in tmux: panes %s, ended. Close tmux session %s when you're happy: tmux kill-session -t =%s\n",
+	fmt.Fprintf(w, "left in tmux: panes %s, their agents ended. Close tmux session %s when you're happy: tmux kill-session -t =%s\n",
 		strings.Join(ids, " "), session, session)
 }
 

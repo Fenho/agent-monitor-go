@@ -185,8 +185,11 @@ func moveItems(agents []agent.Agent, panes []pane, roles map[string]agent.Role) 
 		return boolInt(x.role == agent.Orchestrator) - boolInt(y.role == agent.Orchestrator)
 	})
 	for _, p := range panes {
-		if !isAgent[p.id] {
-			stay = append(stay, fmt.Sprintf("%s.%s (%s)", p.windowName, p.paneIndex, p.command))
+		if what := p.command; !isAgent[p.id] {
+			if !pidAlive(p.pid) {
+				what = "ended"
+			}
+			stay = append(stay, fmt.Sprintf("%s.%s (%s)", p.windowName, p.paneIndex, what))
 		}
 	}
 	return items, stay

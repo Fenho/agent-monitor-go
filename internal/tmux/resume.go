@@ -199,7 +199,7 @@ func resumeCommand(kind agent.Kind, cwd, sessionID string) string {
 }
 
 // resumeLine is the command that resumes conversation sessionID (a fresh
-// Codex when empty), with flags (already quoted) from the agent's own command
+// Codex or Claude when empty), with flags (already quoted) from the agent's own command
 // line; see keptFlags.
 func resumeLine(kind agent.Kind, sessionID string, flags []string) string {
 	f := ""
@@ -223,6 +223,9 @@ func resumeLine(kind agent.Kind, sessionID string, flags []string) string {
 		}
 		return "gemini " + f + "--resume"
 	default:
+		if sessionID == "" {
+			return strings.TrimSpace("claude " + f)
+		}
 		return "claude " + f + "--resume " + shellQuote(sessionID)
 	}
 }

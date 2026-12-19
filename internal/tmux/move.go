@@ -118,9 +118,13 @@ func (it moveItem) kind() string {
 func (it moveItem) String() string {
 	conv := "conversation " + it.sid
 	if it.sid == "" {
-		conv = "never used: opens a fresh codex"
+		conv = "never used: opens a fresh " + it.kind()
 	}
-	s := fmt.Sprintf("%s (%s, %s) in %s, %s", it.a.WindowName, it.kind(), strings.ToLower(it.role.String()), it.dir, conv)
+	role := strings.ToLower(it.role.String())
+	if it.role == agent.Worker && it.a.Report == nil {
+		role = "no role"
+	}
+	s := fmt.Sprintf("%s (%s, %s) in %s, %s", it.a.WindowName, it.kind(), role, it.dir, conv)
 	if it.blocker != "" {
 		return s + ": BLOCKED, " + it.blocker
 	}
@@ -153,6 +157,9 @@ func moveItems(agents []agent.Agent, panes []pane, roles map[string]agent.Role) 
 			it.sid = cs.SessionID
 			if cs.Cwd != "" {
 				it.dir = cs.Cwd
+			}
+			if t, _ := filepath.Glob(filepath.Join(claudeDir(), "projects", "*", cs.SessionID+".jsonl")); it.blocker == "" && len(t) == 0 {
+				it.sid = "" // never typed into: no transcript to resume
 			}
 		case agent.KindCodex:
 			if it.sid == "" && codexThreadPrefix(titles[a.PaneID]) == "" {

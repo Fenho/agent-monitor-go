@@ -42,8 +42,10 @@ func newMoveSetup(t *testing.T) *moveSetup {
 		capture: map[string]string{}, rexSessions: `{"sessions":[]}`}
 	claude := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "sessions")
 	_ = os.MkdirAll(claude, 0o755)
+	_ = os.MkdirAll(filepath.Join(claude, "..", "projects", "-proj"), 0o755)
 	for pid, conv := range map[string]string{"101": "conv-orch", "102": "conv-w1", "105": "conv-other", "301": "conv-w1", "303": "conv-orch"} {
 		_ = os.WriteFile(filepath.Join(claude, pid+".json"), []byte(`{"sessionId":"`+conv+`","cwd":"/proj"}`), 0o644)
+		_ = os.WriteFile(filepath.Join(claude, "..", "projects", "-proj", conv+".jsonl"), []byte("{}\n"), 0o644)
 	}
 	f.on("ps",
 		"-axo", "100 1 -zsh\\n101 100 claude --model opus\\n102 1 claude --permission-mode auto -n w1 --model opus do the task\\n"+
@@ -180,7 +182,7 @@ func TestMoveDryRunChangesNothing(t *testing.T) {
 	}
 	for _, want := range []string{
 		"w1 (claude, worker) in /proj, conversation conv-w1: moves",
-		"cx (codex, worker) in /proj, conversation thr-1: moves",
+		"cx (codex, no role) in /proj, conversation thr-1: moves",
 		"orch (claude, orchestrator) in /proj, conversation conv-orch: moves",
 		"sh.0 (zsh): stays in tmux",
 		"a new Rex session named proj",
@@ -192,6 +194,16 @@ func TestMoveDryRunChangesNothing(t *testing.T) {
 	}
 	if strings.Index(out.String(), "orch (") < strings.Index(out.String(), "cx (") {
 		t.Errorf("orchestrator not last:\n%s", out.String())
+	}
+
+	// A Claude never typed into has no transcript: it opens fresh.
+	_ = os.Remove(filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "projects", "-proj", "conv-orch.jsonl"))
+	out.Reset()
+	if err := Move(s.tmuxData, s.rexData, s.st, "proj", false, &out); err != nil || !strings.Contains(out.String(), "orch (claude, orchestrator) in /proj, never used: opens a fresh claude: moves") {
+		t.Errorf("fresh Claude: %v\n%s", err, out.String())
+	}
+	if got := resumeLine(agent.KindClaude, "", []string{"--model", "opus"}); got != "claude --model opus" {
+		t.Errorf("fresh Claude line = %q", got)
 	}
 }
 

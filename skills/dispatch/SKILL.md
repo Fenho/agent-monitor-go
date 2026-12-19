@@ -25,7 +25,8 @@ exclusions, up to five observable proof checks with where to see each one,
 decisions with recommendations, risk and rollback, affected areas and migration,
 agent time from the scorecard (label guesses), user review time, outside waits,
 council sign-off and strongest dissent, and the plan path. Use this same brief
-to judge completion.
+to judge completion. Each check should expose a failure of the goal. If the
+brief leaves the decision unclear, revise it before asking for approval.
 
 ## Choose a worker
 
@@ -34,11 +35,13 @@ codex), prefer capacity in both the short and weekly windows. Protect your
 own capacity. Unknown usage means check availability. With no model preferences
 use the CLI default and omit model and effort flags.
 
-Check `${DATA_DIR:-~/.local/share/agent-monitor}/scorecard.md`. Prefer fewer
-rounds and blocks, weigh rejections and later bugs, and spread work across
-models with fewer than three results for this type. Compare effort too.
-Working time excludes measured waits, ready time runs from report to ship.
-For large read-only questions when quota is tight, use the council helper.
+Check `${DATA_DIR:-~/.local/share/agent-monitor}/scorecard.md`. Compare
+models and effort for the same task type. Rounds count done reports, blocked
+counts requests for help, and verdicts include rejections and later bugs.
+Treat sparse results as uncertain. Working time excludes measured waits.
+Ready time runs from report to ship. Older rows may lack Waited or Effort.
+For large read-only questions when quota is tight, write a question file and
+run the council helper from the checkout with choices ordered by capacity.
 
 ## Launch
 
@@ -46,7 +49,7 @@ Use separate worktrees or serialize overlapping tasks. Write a prompt in a
 private temporary file outside the checkout. Name the approved plan as the
 contract and paste its proof checks in order. Require the worker to give a
 location for each result. Use a short unique window name and a one-word type
-such as bug, backend, ui, research, refactor or infra. Run one plain command
+such as backend, ui, bug, refactor, plan, research, game, infra or other. Run one plain command
 from the project, without redirects, pipes or shell wrappers.
 
 ```sh
@@ -57,7 +60,7 @@ Directory defaults to the current directory. Add `--model <model>` and
 `--effort <level>` when configured. Only use `--mcp <server>` for Claude
 with explicit user approval. Leave trust prompts to the user.
 Dispatch marks you as orchestrator and adds the reporting protocol. Say what
-you launched, CLI, model and why.
+you launched, CLI, model and why, including any quota trade-off.
 
 ## Reports and recovery
 
@@ -67,12 +70,15 @@ you launched, CLI, model and why.
 - Relay blocked reports. Only answer decisions already recorded in the plan.
   The user answers new questions in the worker window. To forward their fixes
   use `tmux send-keys -t '=<session>:<name>' -l '<text>'`, wait 0.3 seconds,
-  then send Enter separately. Under Rex use rex send and rex send-key enter
-  for the recorded session and block. Expect a new report.
+  then send Enter separately. Under Rex use the recorded IDs with
+  `printf %s '<text>' | rex send -s <session> -b <block>`, then wait 0.3
+  seconds before `rex send-key -s <session> -b <block> enter`. Expect a new report.
 - For status read this session's records in the data directory under reports/
   (rex/reports/ on Rex). Use the session printed at dispatch. Codex's
   shared server can give a different session via tmux display-message.
-  Dashboard access is prefix+a in tmux. A Rex report to a shell is saved only.
+  Dashboard access is prefix+a in tmux. Rex starts watch on dispatch,
+  saves reports to a bare shell without typing them, and needs Remote Control
+  enabled for cross-session dashboard jumps.
 - Watch flags usage limits. Confirm the pane actually stopped with
   `tmux capture-pane -p -t '=<session>:<name>'` or the corresponding Rex view.
   Check usage again, then run `agent-monitor handoff <name> --cli <cli>`

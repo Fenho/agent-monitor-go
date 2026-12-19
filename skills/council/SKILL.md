@@ -15,7 +15,8 @@ to the workflow. Commented examples are inactive. Never put private notes in the
 ## Choose seats
 
 Honor an explicit seat count or selection. Otherwise skip small obvious changes
-and say why. Use Skeptic and the project seat for ordinary plans, adding
+and say why. Schema, endpoint and screen changes warrant review.
+Use Skeptic and the project seat for ordinary plans, adding
 Architect for data, module or interface changes. For sensitive data, security,
 auth, money, migrations and hard-to-undo changes use all five.
 
@@ -46,7 +47,11 @@ Run the installed helper as one plain command with absolute file arguments.
 ```
 
 The helper uses agy plan mode with a read command list, Claude with a tool
-allow list and Codex read-only mode. Use this brief with each seat's own angle.
+allow list and Codex read-only mode. The helper tries the next choice after
+a failure, timeout or exhausted quota. If agy reports `jetski: no output
+produced`, check which command it tried. For a verified read-only command,
+review the narrow prefix in `readonly.json` and retry once if permitted.
+Use this brief with each seat's own angle.
 
 > Independently review the plan at <absolute path> as <seat>. Focus on <angle>.
 > Read only the relevant code and docs to check specific claims. Make no changes.
@@ -65,6 +70,7 @@ drop unsupported findings. Mark failed or off-format seats absent with reasons,
 record the actual choices that answered and disclose single-provider reviews.
 Apply uncontroversial changes. Append a Council review table to the plan
 with seat, model, sign-off and change, plus rejected findings and why.
-Keep Later items separate. Rerun only affected seats if a blocker reshaped
-the plan, at most once. Surface blockers, decisions with recommendations,
+Offer Later items as separate tasks. If a blocker reshaped the plan,
+tell the seats that raised it what changed and rerun them once. If the
+scope keeps growing, pause for the user's decision. Surface blockers, decisions with recommendations,
 outside questions and strongest dissent in the approval brief.

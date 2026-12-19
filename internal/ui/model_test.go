@@ -430,3 +430,34 @@ func TestVerticalStickyColumn(t *testing.T) {
 	m = press(m, "k", "j")
 	at("%3")
 }
+
+// Detached background cards have no pane: selecting one must not highlight
+// the others.
+func TestDetachedBackgroundCardsSelectAlone(t *testing.T) {
+	profile := lipgloss.ColorProfile()
+	t.Cleanup(func() { lipgloss.SetColorProfile(profile) })
+	lipgloss.SetColorProfile(termenv.ANSI256)
+
+	m := New(Config{DataDir: t.TempDir()})
+	m.w, m.h = 160, 40
+	m.loaded = true
+	m.projects = []agent.Project{{Session: "p", Agents: []agent.Agent{
+		{PaneID: "%1", Label: "main"},
+		{Background: true, SessionID: "s1", Label: "bg one"},
+		{Background: true, SessionID: "s2", Label: "bg two"},
+	}}}
+	for col, want := range []string{"main", "bg one", "bg two"} {
+		m.row, m.col = 0, col
+		var sel []string
+		for _, l := range strings.Split(m.view(), "\n") {
+			for _, name := range []string{"main", "bg one", "bg two"} {
+				if i := strings.Index(l, name); i >= 0 && strings.Contains(l[max(0, i-30):i], "7m") {
+					sel = append(sel, name)
+				}
+			}
+		}
+		if len(sel) != 1 || sel[0] != want {
+			t.Errorf("col %d: highlighted %q, want only %q", col, sel, want)
+		}
+	}
+}

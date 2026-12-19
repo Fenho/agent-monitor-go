@@ -110,7 +110,7 @@ func (m Model) view() string {
 				if len(cell) > 1 {
 					addr += fmt.Sprint(t)
 				}
-				j := slices.IndexFunc(m.rowAgents(i), func(b agent.Agent) bool { return b.PaneID == a.PaneID })
+				j := slices.IndexFunc(m.rowAgents(i), func(b agent.Agent) bool { return b.PaneID == a.PaneID && b.SessionID == a.SessionID }) // detached bg cards share PaneID ""
 				if r >= standingDigit {
 					addr = "" // rows 8/9 are reserved for STANDING/FREE
 				}

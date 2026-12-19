@@ -153,7 +153,7 @@ func codexRules(dir string, cmds [][]string) edit {
 			return "", err
 		}
 		var patterns [][]any
-		rule := regexp.MustCompile(`(?s)prefix_rule\s*\(\s*pattern\s*=\s*(\[.*?\])\s*,\s*decision\s*=\s*["']allow["']`)
+		rule := regexp.MustCompile(`(?s)prefix_rule\s*\(\s*pattern\s*=\s*(\[[^()]*?\])\s*,\s*decision\s*=\s*["']allow["']\s*,?\s*\)`)
 		for _, file := range files {
 			data, err := os.ReadFile(file)
 			if err != nil {
@@ -161,13 +161,15 @@ func codexRules(dir string, cmds [][]string) edit {
 			}
 			clean := regexp.MustCompile(`(?m)^\s*#.*$`).ReplaceAllString(string(data), "")
 			matches := rule.FindAllStringSubmatch(clean, -1)
-			if filepath.Base(file) == "agent-monitor.rules" && strings.TrimSpace(rule.ReplaceAllString(clean, "")) != "" && len(matches) == 0 && strings.TrimSpace(clean) != "" {
+			if filepath.Base(file) == "agent-monitor.rules" && strings.TrimSpace(rule.ReplaceAllString(clean, "")) != "" {
 				return "", errors.New("unrecognized rules file")
 			}
 			for _, match := range matches {
 				var p []any
 				if json.Unmarshal([]byte(strings.ReplaceAll(match[1], "'", "\"")), &p) == nil {
 					patterns = append(patterns, p)
+				} else if filepath.Base(file) == "agent-monitor.rules" {
+					return "", errors.New("invalid command pattern")
 				}
 			}
 		}

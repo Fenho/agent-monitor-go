@@ -110,3 +110,64 @@ func TestUsage(t *testing.T) {
 		t.Fatal(string(data), e)
 	}
 }
+
+func TestProjectCheckout(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	git := func(args ...string) {
+		c := exec.Command("git", args...)
+		c.Dir = dir
+		if data, e := c.CombinedOutput(); e != nil {
+			t.Fatal(string(data), e)
+		}
+	}
+	git("init", "a/app")
+	git("-C", "a/app", "-c", "user.name=Example", "-c", "user.email=example@example.invalid", "commit", "--allow-empty", "-m", "initial")
+	git("-C", "a/app", "worktree", "add", "--detach", filepath.Join(dir, "linked"))
+	git("init", "b/app")
+	notes := func(path string) string {
+		t.Chdir(filepath.Join(dir, path))
+		_, file, e := Project()
+		if e != nil {
+			t.Fatal(e)
+		}
+		return file
+	}
+	if notes("a/app") != notes("linked") || notes("a/app") == notes("b/app") {
+		t.Fatal("checkout mapping")
+	}
+}
+
+func TestExistingRules(t *testing.T) {
+	dir := t.TempDir()
+	cmds := [][]string{{"agent-monitor", "role"}, {"agent-monitor", "usage"}}
+	existing := "prefix_rule(pattern=[\"agent-monitor\",[\"role\",\"watch\"]], decision=\"allow\")\n"
+	if e := os.WriteFile(dir+"/default.rules", []byte(existing), 0600); e != nil {
+		t.Fatal(e)
+	}
+	next, e := codexRules(dir, cmds)("")
+	if e != nil || strings.Contains(next, "role") || !strings.Contains(next, "usage") {
+		t.Fatal(next, e)
+	}
+	bad := existing + "broken("
+	if e := os.WriteFile(dir+"/agent-monitor.rules", []byte(bad), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := codexRules(dir, cmds)(bad); e == nil {
+		t.Fatal("accepted malformed rules")
+	}
+}
+
+func TestPreview(t *testing.T) {
+	p := t.TempDir() + "/settings.json"
+	if e := os.WriteFile(p, []byte(`{"env":{"TOKEN":"unrelated"}}`), 0600); e != nil {
+		t.Fatal(e)
+	}
+	var out bytes.Buffer
+	s := installer{dry: true, seen: map[string]bool{}, out: &out, bin: "agent-monitor"}
+	s.file(p, s.hooks("claude"))
+	if strings.Contains(out.String(), "unrelated") || !strings.Contains(out.String(), "agent-monitor hook") {
+		t.Fatal(out.String())
+	}
+}

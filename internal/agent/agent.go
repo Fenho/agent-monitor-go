@@ -194,18 +194,7 @@ func OrchestratorOf(m map[string]Role, sessionPanes []string) string {
 
 // LogStage appends a role change to the journal.
 func LogStage(path, pane string, r Role, t time.Time) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		return err
-	}
-	if _, err := fmt.Fprintf(f, "%d %s %s\n", t.Unix(), pane, r); err != nil {
-		f.Close()
-		return err
-	}
-	return f.Close()
+	return appendFile(path, fmt.Sprintf("%d %s %s\n", t.Unix(), pane, r))
 }
 
 // events is a pane's journal times, oldest first.
@@ -397,54 +386,91 @@ func SaveStages(path string, roles map[string]Role, live []string) error {
 
 // MovePane re-keys what is kept about pane old to pane nu, for a Rex worker
 // restarted in a new block: its role, journal lines, report, state file
-// (stateDir/<key>) and codex-session line. The rest is left alone.
-func MovePane(dataDir, stateDir, old, nu string) error {
-	stages := filepath.Join(dataDir, "stages")
-	roles := LoadStages(stages)
+// (stateDir/<key>) and codex-session line. The rest is left alone. srcDir and
+// dstDir are the data dirs old and nu belong to: the same one for a restart,
+// tmux's and Rex's for a move.
+func MovePane(srcDir, dstDir, stateDir, old, nu string) error {
+	roles, dstRoles := LoadStages(filepath.Join(srcDir, "stages")), LoadStages(filepath.Join(dstDir, "stages"))
+	if srcDir == dstDir {
+		dstRoles = roles
+	}
 	if r, ok := roles[old]; ok {
 		delete(roles, old)
-		roles[nu] = r
-		if err := WriteStages(stages, roles); err != nil {
+		dstRoles[nu] = r
+		if err := WriteStages(filepath.Join(dstDir, "stages"), dstRoles); err != nil {
 			return err
 		}
+		if srcDir != dstDir {
+			if err := WriteStages(filepath.Join(srcDir, "stages"), roles); err != nil {
+				return err
+			}
+		}
 	}
-	journal := filepath.Join(dataDir, "stage-events")
+	journal := filepath.Join(srcDir, "stage-events")
 	if data, err := os.ReadFile(journal); err == nil {
-		var b strings.Builder
+		var keep, moved strings.Builder
 		for _, line := range strings.Split(string(data), "\n") {
 			if f := strings.Fields(line); len(f) == 3 {
 				if f[1] == old {
 					f[1] = nu
+					if srcDir != dstDir {
+						moved.WriteString(strings.Join(f, " ") + "\n")
+						continue
+					}
 				}
-				b.WriteString(strings.Join(f, " ") + "\n")
+				keep.WriteString(strings.Join(f, " ") + "\n")
 			}
 		}
-		if err := writeFile(journal, b.String()); err != nil {
+		if moved.Len() > 0 {
+			if err := appendFile(filepath.Join(dstDir, "stage-events"), moved.String()); err != nil {
+				return err
+			}
+		}
+		if err := writeFile(journal, keep.String()); err != nil {
 			return err
 		}
 	}
 	ok, nk := strings.TrimPrefix(old, "%"), strings.TrimPrefix(nu, "%")
-	for _, dir := range []string{ReportsDir(dataDir), stateDir} {
-		if dir == "" {
+	for _, d := range [][2]string{{ReportsDir(srcDir), ReportsDir(dstDir)}, {stateDir, stateDir}} {
+		if d[0] == "" {
 			continue
 		}
-		dst := filepath.Join(dir, nk)
-		if _, err := os.Stat(dst); err == nil && dir == stateDir {
-			_ = os.Remove(filepath.Join(dir, ok)) // the new CLI's hooks already wrote its own
+		dst := filepath.Join(d[1], nk)
+		if _, err := os.Stat(dst); err == nil && d[0] == stateDir {
+			_ = os.Remove(filepath.Join(d[0], ok)) // the new CLI's hooks already wrote its own
 			continue
 		}
-		if err := os.Rename(filepath.Join(dir, ok), dst); err != nil && !os.IsNotExist(err) {
+		if err := os.MkdirAll(d[1], 0o755); err != nil {
+			return err
+		}
+		if err := os.Rename(filepath.Join(d[0], ok), dst); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 	}
-	codex := filepath.Join(dataDir, "codex-sessions")
+	codex := filepath.Join(srcDir, "codex-sessions")
 	if v, found := ReadKV(codex)[old]; found {
-		if err := SetKV(codex, nu, v); err != nil {
+		if err := SetKV(filepath.Join(dstDir, "codex-sessions"), nu, v); err != nil {
 			return err
 		}
 		return SetKV(codex, old, "")
 	}
 	return nil
+}
+
+// appendFile adds data to the end of path.
+func appendFile(path, data string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(data); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // ReadKV reads a file of "<key>\t<value>" lines, as Rex keeps per-block values.

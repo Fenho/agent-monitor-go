@@ -345,6 +345,42 @@ func (r rexMux) findWindow(key, name string) (string, string, error) {
 // (a server started at login has no ~/.zshrc variables), with exec so Rex
 // sees the CLI itself.
 func (r rexMux) newWindow(key, name, dir string, cmd ...string) (string, error) {
+	var w struct {
+		Blocks []string `json:"block_ids"`
+	}
+	if err := rexJSON(&w, append([]string{"window", "new", name, "-s", key, "-c", dir, "--focus=false", "--json", "--"}, execArgv(cmd)...)...); err != nil {
+		return "", err
+	}
+	if len(w.Blocks) == 0 {
+		return "", fmt.Errorf("rex window new: no block in %q", name)
+	}
+	return w.Blocks[0], nil
+}
+
+// newSession creates session label with one window running cmd, as newWindow
+// runs it, and returns the session's key and the window's block.
+func (r rexMux) newSession(label, window, dir string, cmd ...string) (key, block string, err error) {
+	var s struct {
+		ID      string `json:"session_id"`
+		Windows []struct {
+			Blocks []string `json:"block_ids"`
+		} `json:"initial_windows"`
+	}
+	if err := rexJSON(&s, append([]string{"session", "new", label, "--window", window, "-c", dir, "--json", "--"}, execArgv(cmd)...)...); err != nil {
+		return "", "", err
+	}
+	if s.ID == "" || len(s.Windows) == 0 || len(s.Windows[0].Blocks) == 0 {
+		return s.ID, "", fmt.Errorf("rex session new: no block in %q", label)
+	}
+	sessionsMu.Lock()
+	sessionOf[s.Windows[0].Blocks[0]] = s.ID
+	sessionsMu.Unlock()
+	return s.ID, s.Windows[0].Blocks[0], nil
+}
+
+// execArgv runs cmd (one shell line, or words passed as they are) as
+// `$SHELL -ic "exec <line>"`.
+func execArgv(cmd []string) []string {
 	line := cmd[0]
 	if len(cmd) > 1 {
 		q := make([]string, len(cmd))
@@ -353,17 +389,7 @@ func (r rexMux) newWindow(key, name, dir string, cmd ...string) (string, error) 
 		}
 		line = strings.Join(q, " ")
 	}
-	sh := cmp.Or(os.Getenv("SHELL"), "/bin/zsh")
-	var w struct {
-		Blocks []string `json:"block_ids"`
-	}
-	if err := rexJSON(&w, "window", "new", name, "-s", key, "-c", dir, "--focus=false", "--json", "--", sh, "-ic", "exec "+line); err != nil {
-		return "", err
-	}
-	if len(w.Blocks) == 0 {
-		return "", fmt.Errorf("rex window new: no block in %q", name)
-	}
-	return w.Blocks[0], nil
+	return []string{cmp.Or(os.Getenv("SHELL"), "/bin/zsh"), "-ic", "exec " + line}
 }
 
 // restart: Rex can't respawn a block, so cmd starts in a new window of the
@@ -378,8 +404,8 @@ func (r rexMux) restart(id, dir, cmd string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := agent.MovePane(r.dataDir, r.stateDir, id, nu); err != nil {
-		_ = agent.MovePane(r.dataDir, r.stateDir, nu, id) // put back what moved
+	if err := agent.MovePane(r.dataDir, r.dataDir, r.stateDir, id, nu); err != nil {
+		_ = agent.MovePane(r.dataDir, r.dataDir, r.stateDir, nu, id) // put back what moved
 		if cerr := r.close(nu); cerr != nil {
 			return "", fmt.Errorf("moving records to %s: %w; and closing it: %v", nu, err, cerr)
 		}

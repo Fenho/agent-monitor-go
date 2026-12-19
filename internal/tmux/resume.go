@@ -192,26 +192,90 @@ func Restore(resumePath, stagesPath, journalPath, reportsDir string) (int, error
 }
 
 func resumeCommand(kind agent.Kind, cwd, sessionID string) string {
-	cd := "cd " + shellQuote(cwd) + " && "
+	if kind == agent.KindCodex && sessionID == "" {
+		return ""
+	}
+	return "cd " + shellQuote(cwd) + " && " + resumeLine(kind, sessionID, nil)
+}
+
+// resumeLine is the command that resumes conversation sessionID (a fresh
+// Codex when empty), with flags (already quoted) from the agent's own command
+// line; see keptFlags.
+func resumeLine(kind agent.Kind, sessionID string, flags []string) string {
+	f := ""
+	if len(flags) > 0 {
+		f = strings.Join(flags, " ") + " "
+	}
 	switch kind {
 	case agent.KindAntigravity:
 		if sessionID != "" {
-			return cd + "agy --remote-control --resume " + shellQuote(sessionID)
+			return "agy --remote-control " + f + "--resume " + shellQuote(sessionID)
 		}
-		return cd + "agy --remote-control --continue"
+		return "agy --remote-control " + f + "--continue"
 	case agent.KindCodex:
 		if sessionID == "" {
-			return ""
+			return strings.TrimSpace("codex " + f)
 		}
-		return cd + "codex resume -- " + shellQuote(sessionID)
+		return "codex resume " + f + "-- " + shellQuote(sessionID)
 	case agent.KindGemini:
 		if sessionID != "" {
-			return cd + "gemini --resume " + shellQuote(sessionID)
+			return "gemini " + f + "--resume " + shellQuote(sessionID)
 		}
-		return cd + "gemini --resume"
+		return "gemini " + f + "--resume"
 	default:
-		return cd + "claude --resume " + shellQuote(sessionID)
+		return "claude " + f + "--resume " + shellQuote(sessionID)
 	}
+}
+
+// keptFlags are the options a resumed agent keeps from its command line (its
+// permission mode, model, effort, settings), each with whether it takes a
+// value. dropFlags take a value that goes too (the old conversation, a name).
+// Reading stops at the first word that isn't an option: the prompt.
+var (
+	keptFlags = map[agent.Kind]map[string]bool{
+		agent.KindClaude:      {"--permission-mode": true, "--model": true, "--effort": true, "--settings": true, "--dangerously-skip-permissions": false},
+		agent.KindCodex:       {"-m": true, "--model": true, "-c": true, "--config": true, "-s": true, "--sandbox": true, "-a": true, "--ask-for-approval": true, "--full-auto": false, "--dangerously-bypass-approvals-and-sandbox": false},
+		agent.KindAntigravity: {"--mode": true, "--model": true, "--effort": true, "--settings": true},
+	}
+	dropFlags = map[string]bool{"-n": true, "--name": true, "-r": true, "--resume": true, "--session-id": true, "--conversation": true, "-i": true, "--prompt-interactive": true}
+)
+
+// agentFlags picks keptFlags out of an agent's command line, quoted for a shell.
+// ponytail: splits on spaces, as ps prints it; a value with a space is cut short.
+func agentFlags(kind agent.Kind, cmdline string) []string {
+	words := strings.Fields(cmdline)
+	if len(words) > 0 && isJSRuntime(strings.ToLower(filepath.Base(words[0]))) {
+		_, words = firstNonFlagArg(words[1:]) // the script
+	} else if len(words) > 0 {
+		words = words[1:]
+	}
+	var out []string
+	for i := 0; i < len(words); i++ {
+		w := words[i]
+		if !strings.HasPrefix(w, "-") || w == "--" {
+			break
+		}
+		name, _, inline := strings.Cut(w, "=")
+		takes, keep := keptFlags[kind][name]
+		switch {
+		case keep && takes && !inline && i+1 < len(words):
+			out = append(out, shellWord(w), shellWord(words[i+1]))
+			i++
+		case keep:
+			out = append(out, shellWord(w))
+		case dropFlags[name] && !inline:
+			i++
+		}
+	}
+	return out
+}
+
+// shellWord quotes s for a shell only when it needs it.
+func shellWord(s string) string {
+	if plainWord.MatchString(s) {
+		return s
+	}
+	return shellQuote(s)
 }
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }

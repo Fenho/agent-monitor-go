@@ -225,7 +225,7 @@ func TestMovePane(t *testing.T) {
 	_ = SetKV(filepath.Join(data, "codex-sessions"), "block:a", "1 thr")
 	_ = os.WriteFile(filepath.Join(states, "block:a"), []byte("state=done\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(states, "block:b"), []byte("state=thinking\n"), 0o644) // the new CLI's own
-	if err := MovePane(data, states, "block:a", "block:b"); err != nil {
+	if err := MovePane(data, data, states, "block:a", "block:b"); err != nil {
 		t.Fatal(err)
 	}
 	if LoadStages(filepath.Join(data, "stages"))["block:b"] != Standing || ReadReport(ReportsDir(data), "block:b") == nil ||
@@ -237,5 +237,32 @@ func TestMovePane(t *testing.T) {
 	}
 	if ReadReport(ReportsDir(data), "block:a") != nil || len(ReadKV(filepath.Join(data, "codex-sessions"))) != 1 {
 		t.Error("old records left")
+	}
+}
+
+// Across data dirs (a move from tmux to Rex) only old's records leave src.
+func TestMovePaneAcrossDirs(t *testing.T) {
+	src, dst, states := t.TempDir(), t.TempDir(), t.TempDir()
+	_ = WriteStages(filepath.Join(src, "stages"), map[string]Role{"%1": Orchestrator, "%2": Standing})
+	_ = WriteStages(filepath.Join(dst, "stages"), map[string]Role{"block:x": Orchestrator})
+	_ = LogStage(filepath.Join(src, "stage-events"), "%1", Orchestrator, time.Unix(100, 0))
+	_ = LogStage(filepath.Join(src, "stage-events"), "%2", Standing, time.Unix(200, 0))
+	_ = WriteReport(ReportsDir(src), "1", Report{Task: "t"})
+	_ = WriteReport(ReportsDir(src), "2", Report{Task: "u"})
+	if err := MovePane(src, dst, states, "%1", "block:b"); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadStages(filepath.Join(dst, "stages")); got["block:b"] != Orchestrator || got["block:x"] != Orchestrator {
+		t.Errorf("dst roles = %v", got)
+	}
+	if got := LoadStages(filepath.Join(src, "stages")); len(got) != 1 || got["%2"] != Standing {
+		t.Errorf("src roles = %v", got)
+	}
+	if Started(filepath.Join(dst, "stage-events"), "block:b", time.Now()).Unix() != 100 ||
+		len(events(filepath.Join(src, "stage-events"), "%1")) != 0 || len(events(filepath.Join(src, "stage-events"), "%2")) != 1 {
+		t.Error("journal lines not moved")
+	}
+	if ReadReport(ReportsDir(dst), "block:b") == nil || ReadReport(ReportsDir(src), "1") != nil || ReadReport(ReportsDir(src), "2") == nil {
+		t.Error("reports not moved")
 	}
 }

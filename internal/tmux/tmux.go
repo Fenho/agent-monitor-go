@@ -312,6 +312,12 @@ func branchOf(path string, cache map[string]string) string {
 // live is the panes whose records to keep: under tmux the agents' panes (its
 // pane ids are reused), under Rex every block (a restarted CLI leaves a shell).
 func Scan(stateDir, dataDir string) (projects, free []agent.Project, live []string, err error) {
+	return scan(mux, stateDir, dataDir, false)
+}
+
+// scan is Scan on backend m; readOnly leaves the state dir alone (Scan
+// clears Done for visible panes otherwise).
+func scan(m Mux, stateDir, dataDir string, readOnly bool) (projects, free []agent.Project, live []string, err error) {
 	var (
 		panes      []pane
 		procs      procTree
@@ -319,7 +325,7 @@ func Scan(stateDir, dataDir string) (projects, free []agent.Project, live []stri
 		claudeJobs []claudeBackground
 	)
 	wg0.Add(3)
-	go func() { defer wg0.Done(); panes, err = mux.listPanes() }()
+	go func() { defer wg0.Done(); panes, err = m.listPanes() }()
 	go func() { defer wg0.Done(); procs = snapshotProcs() }()
 	go func() { defer wg0.Done(); claudeJobs = claudeBackgroundSessions() }()
 	wg0.Wait()
@@ -340,14 +346,14 @@ func Scan(stateDir, dataDir string) (projects, free []agent.Project, live []stri
 
 	for _, p := range panes {
 		names[p.sessionKey] = p.session
-		if mux.Name() == "rex" {
+		if m.Name() == "rex" {
 			live = append(live, p.id)
 		}
 		apid, kind := procs.agentPID(p.pid)
 		if apid == "" {
 			continue
 		}
-		if mux.Name() != "rex" {
+		if m.Name() != "rex" {
 			live = append(live, p.id)
 		}
 		found = append(found, foundPane{p: p, pid: apid, kind: kind})
@@ -386,7 +392,7 @@ func Scan(stateDir, dataDir string) (projects, free []agent.Project, live []stri
 		wg.Add(1)
 		go func(i int, id string) {
 			defer wg.Done()
-			tails[i] = mux.capture(id)
+			tails[i] = m.capture(id)
 		}(i, fp.p.id)
 	}
 	for i, path := range uniquePaths {
@@ -451,7 +457,7 @@ func Scan(stateDir, dataDir string) (projects, free []agent.Project, live []stri
 			// prefer the live pane; if the pane is visible, mark Done as seen.
 			if paneSt == state.Thinking || paneSt == state.Waiting {
 				st, ts = paneSt, time.Time{}
-			} else if p.visible {
+			} else if p.visible && !readOnly {
 				_ = state.ClearDone(stateDir, paneKey, conversationKey)
 				st, ts = state.Idle, time.Time{}
 			}

@@ -265,9 +265,13 @@ func ThreadPane(id string) string {
 // startWatch starts `agent-monitor watch` for Rex, detached; its lock keeps
 // one running. tmux starts it from ~/.tmux.conf instead.
 var startWatch = func() {
-	if mux.Name() != "rex" {
-		return
+	if mux.Name() == "rex" {
+		startRexWatch()
 	}
+}
+
+// startRexWatch starts the Rex watch whatever backend is in use (see Move).
+var startRexWatch = func() {
 	exe, err := os.Executable()
 	if err != nil {
 		return

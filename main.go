@@ -126,6 +126,32 @@ func main() {
 		return
 	}
 
+	// `move <tmux session> [--yes]` reopens a tmux session's agents in Rex;
+	// see internal/tmux/move.go.
+	if len(os.Args) > 1 && os.Args[1] == "move" {
+		var session string
+		yes := false
+		for _, a := range os.Args[2:] {
+			switch {
+			case a == "--yes":
+				yes = true
+			case session == "" && !strings.HasPrefix(a, "-"):
+				session = a
+			default:
+				session = ""
+			}
+		}
+		if session == "" || len(os.Args) > 4 {
+			fmt.Fprintln(os.Stderr, "usage: agent-monitor move <tmux session> [--yes]")
+			os.Exit(2)
+		}
+		if err := tmux.Move(root, rexData, cfg.StateDir, session, yes, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "agent-monitor:", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	// `watch` tells orchestrators about workers out of usage; started from
 	// ~/.tmux.conf, or by dispatch under Rex, it lives as long as the server.
 	if len(os.Args) > 1 && os.Args[1] == "watch" {

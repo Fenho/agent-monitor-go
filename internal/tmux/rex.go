@@ -354,6 +354,9 @@ func (r rexMux) newWindow(key, name, dir string, cmd ...string) (string, error) 
 	if len(w.Blocks) == 0 {
 		return "", fmt.Errorf("rex window new: no block in %q", name)
 	}
+	sessionsMu.Lock()
+	sessionOf[w.Blocks[0]] = key
+	sessionsMu.Unlock()
 	return w.Blocks[0], nil
 }
 

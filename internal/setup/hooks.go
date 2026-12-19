@@ -48,7 +48,7 @@ func section(root object, key string) (object, error) {
 	return obj, nil
 }
 
-var hookCommand = regexp.MustCompile(`^(?:exec\s+)?(?:.*[/])?agent-monitor["']?\s+hook(?:\s|$)`)
+var hookCommand = regexp.MustCompile(`^(?:exec\s+)?(?:"[^"]*/|'[^']*/|[^\s"']*/)?agent-monitor["']?\s+hook(?:\s+[a-zA-Z0-9_-]+)*$`)
 
 // Remove only monitor commands, including those sharing a matcher with other tools.
 func cleanHooks(entries any) ([]any, error) {

@@ -2,6 +2,7 @@ package setup
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -79,18 +80,51 @@ func (s *installer) file(path string, modify edit) {
 	}
 	desc := "Create " + path + "\n" + next
 	if exists {
-		cmd := exec.Command("diff", "-U0", path, "-")
-		cmd.Stdin = strings.NewReader(next)
-		diff, err := cmd.Output()
-		var exit *exec.ExitError
-		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
-			s.skip(path, fmt.Errorf("could not preview changes: %v", err))
-			return
+		if s.yes && !s.dry {
+			desc = "Update " + path
+		} else {
+			source := path
+			// Normalize compact JSON before diffing so unrelated credentials stay private.
+			if json.Valid(old) && json.Valid([]byte(next)) {
+				dec := json.NewDecoder(strings.NewReader(string(old)))
+				dec.UseNumber()
+				var v any
+				if e := dec.Decode(&v); e != nil {
+					s.skip(path, e)
+					return
+				}
+				normalized, _ := json.MarshalIndent(v, "", "  ")
+				dir, e := os.MkdirTemp("", "preview")
+				if e != nil {
+					s.skip(path, e)
+					return
+				}
+				defer os.RemoveAll(dir)
+				source = filepath.Join(dir, "old")
+				if e = os.WriteFile(source, append(normalized, 10), 0600); e != nil {
+					s.skip(path, e)
+					return
+				}
+			}
+			cmd := exec.Command("diff", "-U0", source, "-")
+			cmd.Stdin = strings.NewReader(next)
+			diff, err := cmd.Output()
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+				s.skip(path, fmt.Errorf("could not preview changes: %v", err))
+				return
+			}
+			desc = strings.Replace(string(diff), source, path, 1)
 		}
-		desc = string(diff)
 	}
 	if !s.approve(desc) {
 		return
+	}
+	if !exists {
+		if _, e := os.Lstat(path); !os.IsNotExist(e) {
+			s.skip(path, errors.New("created during setup"))
+			return
+		}
 	}
 	if exists {
 		current, err := os.ReadFile(path)
@@ -161,6 +195,10 @@ func (s *installer) link(path, target string) {
 		return
 	}
 	if !s.approve("Link " + path + " -> " + target) {
+		return
+	}
+	if now, e := os.Readlink(path); now != old || (e != nil && !os.IsNotExist(e)) {
+		s.skip(path, errors.New("changed during setup"))
 		return
 	}
 	if old != "" {

@@ -34,7 +34,7 @@ When you have 5–15 coding agents scattered across tmux sessions, it's easy to 
 
 ---
 
-## Quick start
+## Getting started
 
 ### Requirements
 
@@ -54,6 +54,47 @@ git clone https://github.com/Fenho/agent-monitor-go.git
 cd agent-monitor-go
 go build -o agent-monitor .
 ```
+
+For the tmux workflow, install Python 3, jq (for Claude), Git and at least
+one signed-in worker CLI (claude, codex or agy). Keep the binary next to
+the checkout's skills directory. Add the export below to your shell startup
+file as well. Run setup from the checkout.
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+./agent-monitor setup --yes
+agent-monitor setup --yes
+```
+
+The second run should print `0 files changed`. Omit `--yes` to review each
+change or use `--dry-run` to preview. Setup saves the first original as
+`.bak`. Check the output for conflicts, existing status-line instructions
+and the tmux reload command. With `--yes` it only prints runtime commands.
+A new tmux server loads the config and starts watch automatically. If you
+use Codex, trust the hooks in `/hooks` and restart the CLI.
+
+1. In a sample project with a README, start a tmux session and open your
+   agent CLI. Press prefix+a, select the agent and press `o`, then quit
+   the dashboard with `q`. If prefix+a was taken, run `agent-monitor`
+   in a second window. Start a fresh conversation so the agent checks its role.
+2. Ask it to use dispatch and council for a one-seat Skeptic review of a
+   read-only task to identify the README heading. Approve the brief and
+   have it dispatch a worker called `heading`. For example, with Claude
+   and the task saved in task.txt the orchestrator runs
+   `agent-monitor dispatch heading --cli claude --prompt-file task.txt`.
+3. Check the worker's `[report]` against the README. Open the dashboard,
+   select the worker, press `f` then `y` to accept. Check the scorecard
+   in `~/.local/share/agent-monitor/scorecard.md`.
+
+Setup links the executable and skills into your home directory. Rebuild
+after pulling Go changes. Skill edits take effect through the links.
+Optional preferences live under `${XDG_CONFIG_HOME:-~/.config}/agent-monitor`.
+Edit models.md and rules.md or leave the comments alone. Run
+`agent-monitor project` and put the first line of output at the top of
+the file named on the second line, followed by project notes and a council
+seat. Linked worktrees share those notes. Check quotas with `agent-monitor usage`.
+
+## Manual setup reference
 
 ### Bind as a tmux popup
 

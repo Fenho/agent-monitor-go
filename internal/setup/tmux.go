@@ -77,7 +77,7 @@ func tmuxConfig(old, bin string, resurrect bool) (string, error) {
 	}
 	popup := "bind a display-popup -E -w 90% -h 80% " + bin
 	monitor := regexp.MustCompile(`(?:^|[\s"'])(?:[^\s"']*/)?agent-monitor["']?\s+(watch|seen|save|restore)\b`)
-	binding := regexp.MustCompile(`^bind(?:-key)?\s+a\s`)
+	binding := regexp.MustCompile(`^bind(?:-key)?\s+(?:(?:-T\s+prefix|-r)\s+)*["']?a["']?\s`)
 	executable := regexp.MustCompile(`(?:[^\s"']*/)?agent-monitor$`)
 	var keep []string
 	pos := -1
@@ -96,7 +96,25 @@ func tmuxConfig(old, bin string, resurrect bool) (string, error) {
 			}
 		}
 		if m := monitor.FindStringSubmatch(t); m != nil {
-			if strings.Contains(t, ";") {
+			op := strings.Fields(t)[0]
+			switch m[1] {
+			case "watch":
+				if op != "run" && op != "run-shell" {
+					keep = append(keep, line)
+					continue
+				}
+			case "seen":
+				if op != "set-hook" {
+					keep = append(keep, line)
+					continue
+				}
+			default:
+				if !strings.Contains(t, "@resurrect-hook-post-"+m[1]+"-all") {
+					keep = append(keep, line)
+					continue
+				}
+			}
+			if strings.Contains(t, ";") || strings.Contains(t, " # ") {
 				return "", fmt.Errorf("check compound command %q manually", t)
 			}
 			if m[1] == "watch" || m[1] == "seen" || resurrect {

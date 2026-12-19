@@ -12,3 +12,6 @@
 .DS_Store
 .idea/
 .vscode/
+
+# Plans and proof hold private notes; this repo is public.
+plans/

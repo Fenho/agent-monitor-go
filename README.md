@@ -128,6 +128,38 @@ it the dashboard stays open and says so. Differences from tmux:
 - Rex resumes Claude after a restart itself; Codex and agy are not resumed, and
   `save`/`restore` are tmux-only.
 
+#### Moving a tmux session to Rex
+
+`agent-monitor move <tmux session>` shows what would move to the Rex session of
+the same name and changes nothing; `agent-monitor move <tmux session> --yes` moves it:
+
+```
+$ agent-monitor move proj
+tmux session proj → a new Rex session named proj:
+  w1 (claude, worker) in ~/src/proj-w1, conversation 6383b799-…: moves
+  cx (codex, no role) in ~/src/proj, conversation 01a28fa3-…: moves
+  orch (claude, orchestrator) in ~/src/proj, conversation f7c70801-…: moves
+  sh.0 (zsh): stays in tmux
+dry run: nothing changed. Run again with --yes to move.
+```
+
+- It moves every agent of the session or none: an agent that is working, waiting
+  on a question, not its pane's foreground program, or whose conversation can't be
+  found (Gemini never can) blocks it, and the output says which. Shells, dev servers
+  and background Claude sessions stay in tmux. A Claude or Codex never typed into
+  has nothing to resume and opens fresh.
+- Workers go first and the orchestrator last. Each agent ends by `SIGTERM`
+  (nothing is typed into it) in a pane set to `remain-on-exit`, so the pane, the
+  session and the tmux server stay, and resumes in a new Rex window of the same
+  name, folder, permission mode, model and effort. tmux panes are never closed:
+  close the session yourself when you're happy.
+- Roles, worker records, the journal, worker prompts (for `handoff`) and the Codex
+  binding move to `$DATA_DIR/rex/`; nothing else in either backend changes, and the
+  moved panes leave tmux-resurrect's resume file. A Rex dashboard can stay open.
+- If an agent doesn't start in Rex, it is resumed back in its tmux pane and the move
+  stops; run it again to move the rest. It refuses to move the session it runs
+  from, and a name that more than one Rex session has. Rex must be running.
+
 ---
 
 ## Keybindings
@@ -365,6 +397,7 @@ Subcommands:
 - `agent-monitor scan` — Print discovered agents as JSON (handy for debugging/scripting)
 - `agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <m>] [--effort <level>] [--type <t>] [--mcp <server>]... [--prompt-file <path>]` / `report <done|blocked> <message>` / `role` / `handoff <name> [--cli] [--model] [--effort]` — Orchestrator workflow (see above)
 - `agent-monitor watch [--interval 30s]` — Report workers that ran out of usage to their orchestrator (see above)
+- `agent-monitor move <tmux session> [--yes]` — Reopen a tmux session's agents in Rex (see above)
 - `agent-monitor save` / `restore` — `tmux-resurrect` crash recovery hooks
 - `agent-monitor hook` / `seen [pane_id]` — Lifecycle hook receiver and `DONE` acknowledger
 

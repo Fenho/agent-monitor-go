@@ -321,6 +321,29 @@ reports, the workflow and the board are shared, behind one multiplexer seam.
 - **Claude background sessions** open in a new Rex window with `claude attach`.
 - **Not done under Rex:** one board of tmux and Rex agents together, resuming
   Codex or agy after a Rex restart (Rex resumes Claude), `save`/`restore`.
+- **move `<tmux session>` [--yes]:** reads tmux and acts on Rex through its own
+  backend values, whatever backend is in use. Refuses when Rex isn't running,
+  when it runs inside the session (process ancestry, or the Codex thread in a
+  pane title), and when more than one Rex session has the name. Scans tmux
+  without writing the state dir. Moves all agents or none: working, waiting,
+  not the terminal's foreground process group (`ps -o pgid=,tpgid=`), or no
+  conversation (no Claude session file; no agy id; Gemini; a Codex whose title
+  shows no thread id) blocks, and the blockers are named. A Claude without a
+  transcript (`projects/*/<id>.jsonl`) and a Codex without an id open fresh.
+  Without `--yes` it prints the plan and stops. With it, per agent, orchestrator
+  last: read its role and report; `set-option -p remain-on-exit on`; SIGTERM and
+  wait for the pid to go; open it (`rex session new <name> --window <window>` the
+  first time, else `rex window new`) with `$SHELL -ic 'exec <resume>'`, where the
+  resume command keeps the CLI's permission mode, model, effort and settings
+  flags; wait for an agent of that kind to run in the block and still run 3 s
+  later. On failure: close the block, `respawn-pane -k` the tmux pane with the
+  resume command, confirm, and stop with the count moved and "run it again".
+  Then `MovePane` from `$DATA_DIR` to `$DATA_DIR/rex` under the block id, write
+  `<new pid> <thread>` to Rex `codex-sessions`, copy the worker's prompts named
+  for the Rex session. At the end, for what moved: rewrite role and report in Rex
+  and remove them from tmux, twice 3 s apart (dashboards prune meanwhile); drop
+  the moved panes from the resume file; start the Rex watch if a worker moved.
+  tmux panes are never closed.
 
 ## 5. Time tracking
 

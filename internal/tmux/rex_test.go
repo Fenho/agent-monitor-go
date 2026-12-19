@@ -318,3 +318,16 @@ func TestRexNoTypingOverSuspendedAgent(t *testing.T) {
 		t.Error("typed into the shell")
 	}
 }
+
+// Ship cleanup under tmux must see a Rex pane working in the worktree, and the reverse.
+func TestOtherPaneDirsSeesBothBackends(t *testing.T) {
+	f, _ := newRexFake(t, "", "")
+	f.on("tmux", "list-sessions", "proj", "list-panes -a", "%3\\t100\\tproj\\t1\\tw1\\tzsh\\t/tmp/tm\\t0\\ttitle\\t1\\t1\\t\\n")
+	for _, m := range []Mux{tmuxMux{}, NewRex("", "", "", "")} {
+		Use(m)
+		dirs, err := otherPaneDirs("%9")
+		if err != nil || !slices.Contains(dirs, "/tmp/work") || !slices.Contains(dirs, "/tmp/tm") {
+			t.Errorf("%s: dirs = %q, %v", m.Name(), dirs, err)
+		}
+	}
+}

@@ -208,8 +208,9 @@ agent conversations in those panes.
     (not detached);
   - no other record (they all belong to unshipped workers) has the same `dir`, or one
     inside it or around it,
-    and an unreadable record counts as one that does; no tmux pane other than
-    the shipped one's, orchestrator included, has its cwd inside it;
+    and an unreadable record counts as one that does; no pane other than
+    the shipped one's, in tmux or (when running) Rex, orchestrator included,
+    has its cwd inside it;
   - `git status --porcelain --untracked-files=all` is empty and `git ls-files -v`
     shows no `assume-unchanged` (lowercase) or `skip-worktree` (`S`) file.
     Ignored files do not block (node_modules, `.env`, build output): the Trash

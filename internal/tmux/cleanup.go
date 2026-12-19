@@ -54,16 +54,30 @@ func sharedDir(reports, key, dir string) bool {
 	return false
 }
 
-// otherPaneDirs lists the cwd of every tmux pane except the shipped one's.
+// otherPaneDirs lists the cwd of every pane except the shipped one's, in this
+// backend and in the other one if it is running (a tmux pane and a Rex pane can
+// work in the same worktree). An error from a backend that is running keeps the
+// worktree.
 func otherPaneDirs(shippedPane string) ([]string, error) {
-	out, err := tmuxOut("list-panes", "-a", "-F", "#{pane_id}\t#{pane_current_path}")
+	other := Mux(tmuxMux{})
+	if mux.Name() == "tmux" {
+		other = rexMux{}
+	}
+	panes, err := mux.listPanes()
 	if err != nil {
 		return nil, err
 	}
+	if other.alive() {
+		more, err := other.listPanes()
+		if err != nil {
+			return nil, err
+		}
+		panes = append(panes, more...)
+	}
 	var dirs []string
-	for _, l := range strings.Split(out, "\n") {
-		if id, d, _ := strings.Cut(l, "\t"); id != shippedPane && d != "" {
-			dirs = append(dirs, d)
+	for _, p := range panes {
+		if p.id != shippedPane && p.path != "" {
+			dirs = append(dirs, p.path)
 		}
 	}
 	return dirs, nil

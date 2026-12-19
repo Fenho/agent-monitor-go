@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""ask <comma-separated choices> <brief> <report>, in the checkout being reviewed."""
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+directory = Path(__file__).resolve().parent
+
+
+def command(choice, prompt, result):
+    model, _, effort = choice.partition("@")
+    cli, _, name = model.partition(":")
+    if cli not in ("agy", "claude", "codex"):
+        cli, name = "agy", model  # legacy unqualified agy model
+    if cli == "codex":
+        args = ["codex", "exec", "--ephemeral", "-s", "read-only",
+                "--skip-git-repo-check", "-o", result]
+        if name:
+            args += ["-m", name]
+        if effort:
+            args += ["-c", "model_reasoning_effort=" + effort]
+        return args + [prompt]
+    if cli == "claude":
+        tools = (directory / "readonly-claude.txt").read_text().strip()
+        args = ["claude", "-p", prompt, "--allowedTools", tools, "--permission-mode", "dontAsk"]
+        if effort:
+            args += ["--effort", effort]
+    else:
+        args = ["agy", "--mode", "plan", "--settings", directory / "readonly.json", "-p", prompt]
+    return args + (["--model", name] if name else [])
+
+
+def review(choices, brief, report):
+    prompt = Path(brief).read_text()
+    env = os.environ.copy()
+    for key in ("TMUX_PANE", "CODEX_THREAD_ID", "REX_BLOCK"):
+        env.pop(key, None)
+    failures = []
+    for choice in choices.split(","):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = Path(tmp) / "answer"
+            args = command(choice, prompt, result)
+            try:
+                run = subprocess.run(args, env=env, stdin=subprocess.DEVNULL, timeout=600,
+                                     capture_output=True, text=True, errors="replace")
+                answer = result.read_text() if args[0] == "codex" and result.exists() else run.stdout
+                if (not run.returncode and answer.strip() and
+                        not re.search(r"^(error:|jetski: no output|RESOURCE_EXHAUSTED|usage limit|limit reached|quota)", answer.strip(), re.I)):
+                    previous = " (after " + ", ".join(failures) + ")" if failures else ""
+                    Path(report).write_text(f"Answered by {choice}{previous}\n\n{answer}\n")
+                    return 0
+                reason = (run.stderr or answer or "no output").strip()[:120]
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                reason = str(exc) if isinstance(exc, OSError) else "timed out"
+            failures.append(choice + " failed (" + " ".join(reason.split()) + ")")
+    Path(report).write_text("Absent: " + ", ".join(failures) + "\n")
+    return 1
+
+
+if len(sys.argv) != 4:
+    sys.exit(__doc__)
+sys.exit(review(*sys.argv[1:]))

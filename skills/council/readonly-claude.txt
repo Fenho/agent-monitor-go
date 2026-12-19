@@ -1,0 +1,1 @@
+Read,Grep,Glob,Bash(rg:*),Bash(grep:*),Bash(ls:*),Bash(head:*),Bash(tail:*),Bash(wc:*),Bash(cat:*),Bash(find:*),Bash(stat:*),Bash(git log:*),Bash(git show:*),Bash(git diff:*),Bash(git grep:*),Bash(git ls-files:*),Bash(git status:*),Bash(git blame:*)

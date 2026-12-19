@@ -54,7 +54,7 @@ const outOfUsage = "out of usage: "
 // Blocked count is not touched: the model didn't get stuck.
 // Two scans at once may both send it; rare and harmless.
 func NotifyOutOfUsage(dataDir string, projects []agent.Project) error {
-	exe, err := os.Executable()
+	exe, err := workflowExecutable()
 	if err != nil {
 		return err
 	}

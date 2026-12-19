@@ -1,0 +1,1 @@
+{"permissions":{"allow":["command(rg)","command(grep)","command(ls)","command(head)","command(tail)","command(wc)","command(cat)","command(find)","command(sed)","command(stat)","command(git log)","command(git show)","command(git diff)","command(git grep)","command(git ls-files)","command(git status)","command(git blame)"]}}

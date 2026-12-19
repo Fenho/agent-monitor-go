@@ -32,6 +32,21 @@ func tmuxOut(args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
+// Match the installed allow rules even on systems where Executable resolves links.
+func workflowExecutable() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	link := filepath.Join(os.Getenv("HOME"), ".local", "bin", "agent-monitor")
+	if a, e := os.Stat(link); e == nil {
+		if b, e := os.Stat(exe); e == nil && os.SameFile(a, b) {
+			return link, nil
+		}
+	}
+	return exe, nil
+}
+
 // workerProtocol is appended to every worker's prompt.
 func workerProtocol(exe, name string) string {
 	return fmt.Sprintf(`---
@@ -202,7 +217,7 @@ func Dispatch(dataDir, callerPane, name, dir, prompt string, w Worker) (string, 
 	if slices.Contains(wins, name) {
 		return "", fmt.Errorf("window %q already exists in session %q", name, session)
 	}
-	exe, err := os.Executable()
+	exe, err := workflowExecutable()
 	if err != nil {
 		return "", err
 	}
@@ -280,7 +295,7 @@ func Handoff(dataDir, callerPane, name string, w Worker) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	exe, err := os.Executable()
+	exe, err := workflowExecutable()
 	if err != nil {
 		return "", err
 	}

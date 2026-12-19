@@ -18,11 +18,38 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/Fenho/agent-monitor-go/internal/setup"
 	"github.com/Fenho/agent-monitor-go/internal/tmux"
 	"github.com/Fenho/agent-monitor-go/internal/ui"
 )
 
 func main() {
+	if len(os.Args) > 1 {
+		var err error
+		switch os.Args[1] {
+		case "usage":
+			err = setup.Usage()
+		case "project":
+			var root, file string
+			root, file, err = setup.Project()
+			if err == nil {
+				fmt.Println(root)
+				fmt.Println(file)
+			}
+		default:
+			run()
+			return
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "agent-monitor:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	run()
+}
+
+func run() {
 	root := envStr("DATA_DIR", "")
 	cfg := ui.Config{
 		StateDir:        envStr("STATE_DIR", "/tmp/claude-agent-states"),

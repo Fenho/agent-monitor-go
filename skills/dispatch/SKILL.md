@@ -1,0 +1,81 @@
+---
+name: dispatch
+description: Plan and delegate approved tasks as a project orchestrator. Use for dispatch, handoff, incoming [report] messages and worker status.
+---
+
+# Dispatch
+
+Before planning or launching, run `agent-monitor project` in the working directory.
+It resolves the main checkout via `git rev-parse --git-common-dir` and prints the
+canonical path and the project notes filename. Read that file if present and check
+that its first line matches the path. Also read `models.md` and `rules.md` in
+`${XDG_CONFIG_HOME:-~/.config}/agent-monitor/` if present. Apply these preferences
+to the workflow. Commented examples are inactive. Never put private notes in the repo.
+
+## Plan and agree
+
+Keep plans and decisions on disk so the orchestrator or worker can restart.
+Use the project's convention or plans/<task>.md. Include the goal, decisions,
+acceptance checks and proof. Explore open questions with subagents and run the
+council skill on the draft. Obtain user approval before launching. For an
+already approved plan proceed with the agreed scope.
+
+Show one screen in plain language. Give the task and goal, why it matters,
+exclusions, up to five observable proof checks with where to see each one,
+decisions with recommendations, risk and rollback, affected areas and migration,
+agent time from the scorecard (label guesses), user review time, outside waits,
+council sign-off and strongest dissent, and the plan path. Use this same brief
+to judge completion.
+
+## Choose a worker
+
+Run `agent-monitor usage`. Among installed, available CLIs (claude, agy,
+codex), prefer capacity in both the short and weekly windows. Protect your
+own capacity. Unknown usage means check availability. With no model preferences
+use the CLI default and omit model and effort flags.
+
+Check `${DATA_DIR:-~/.local/share/agent-monitor}/scorecard.md`. Prefer fewer
+rounds and blocks, weigh rejections and later bugs, and spread work across
+models with fewer than three results for this type. Compare effort too.
+Working time excludes measured waits, ready time runs from report to ship.
+For large read-only questions when quota is tight, use the council helper.
+
+## Launch
+
+Use separate worktrees or serialize overlapping tasks. Write a prompt in a
+private temporary file outside the checkout. Name the approved plan as the
+contract and paste its proof checks in order. Require the worker to give a
+location for each result. Use a short unique window name and a one-word type
+such as bug, backend, ui, research, refactor or infra. Run one plain command
+from the project, without redirects, pipes or shell wrappers.
+
+```sh
+agent-monitor dispatch <name> --type <type> --cli <cli> --dir <worktree> --prompt-file <file>
+```
+
+Directory defaults to the current directory. Add `--model <model>` and
+`--effort <level>` when configured. Only use `--mcp <server>` for Claude
+with explicit user approval. Leave trust prompts to the user.
+Dispatch marks you as orchestrator and adds the reporting protocol. Say what
+you launched, CLI, model and why.
+
+## Reports and recovery
+
+- For a done report, read the proof and present the original checks with
+  locations and any gaps. Leave acceptance to the user. Keep your context
+  small by relying on plans, records and proof instead of worker transcripts.
+- Relay blocked reports. Only answer decisions already recorded in the plan.
+  The user answers new questions in the worker window. To forward their fixes
+  use `tmux send-keys -t '=<session>:<name>' -l '<text>'`, wait 0.3 seconds,
+  then send Enter separately. Under Rex use rex send and rex send-key enter
+  for the recorded session and block. Expect a new report.
+- For status read this session's records in the data directory under reports/
+  (rex/reports/ on Rex). Use the session printed at dispatch. Codex's
+  shared server can give a different session via tmux display-message.
+  Dashboard access is prefix+a in tmux. A Rex report to a shell is saved only.
+- Watch flags usage limits. Confirm the pane actually stopped with
+  `tmux capture-pane -p -t '=<session>:<name>'` or the corresponding Rex view.
+  Check usage again, then run `agent-monitor handoff <name> --cli <cli>`
+  with configured model and effort options. This resumes the original task
+  from disk and retains rounds and history. Explain the switch. If your own
+  quota is running low, warn the user so they can restart you.

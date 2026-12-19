@@ -27,6 +27,8 @@ func main() {
 	if len(os.Args) > 1 {
 		var err error
 		switch os.Args[1] {
+		case "setup":
+			err = setup.Run(os.Args[2:], os.Stdin, os.Stdout)
 		case "usage":
 			err = setup.Usage()
 		case "project":

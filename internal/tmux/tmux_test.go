@@ -15,7 +15,7 @@ import (
 func TestIsClaudeCmd(t *testing.T) {
 	claude := []string{
 		"/usr/local/bin/claude",
-		"node /Users/x/.claude/local/cli.js --foo",
+		"node /Users/me/.claude/local/cli.js --foo",
 		"Claude", // case-insensitive
 	}
 	for _, c := range claude {
@@ -46,16 +46,16 @@ func TestClassifyCmd(t *testing.T) {
 	}{
 		{"/usr/local/bin/claude", agent.KindClaude},
 		{"claude --resume abc", agent.KindClaude},
-		{"node /Users/x/.claude/local/cli.js --foo", agent.KindClaude},
-		{"/Users/x/.local/share/claude/versions/2.1.334 --resume foo", agent.KindClaude},
+		{"node /Users/me/.claude/local/cli.js --foo", agent.KindClaude},
+		{"/Users/me/.local/share/claude/versions/2.1.334 --resume foo", agent.KindClaude},
 		{"Claude", agent.KindClaude},
 		{"agy", agent.KindAntigravity},
-		{"/Users/x/.local/bin/agy --resume 9b0cc715", agent.KindAntigravity},
+		{"/Users/me/.local/bin/agy --resume abcd1234", agent.KindAntigravity},
 		{"antigravity --mode plan", agent.KindAntigravity},
 		{"gemini", agent.KindGemini},
 		{"/opt/homebrew/bin/gemini --resume", agent.KindGemini},
 		{"node /opt/homebrew/bin/gemini --yolo", agent.KindGemini},
-		{"node /Users/x/node_modules/@google/gemini-cli/dist/index.js", agent.KindGemini},
+		{"node /Users/me/node_modules/@google/gemini-cli/dist/index.js", agent.KindGemini},
 		{"codex resume session-id", agent.KindCodex},
 		{"/opt/codex-aarch64-apple-darwin", agent.KindCodex},
 		{"node /opt/node_modules/@openai/codex/bin/codex.js --model gpt -- exec prompt", agent.KindCodex},
@@ -64,7 +64,7 @@ func TestClassifyCmd(t *testing.T) {
 		{"codex exec", ""},
 		{"codex -V", ""},
 		// Dispatched workers carry their prompt, which names agent-monitor.
-		{"claude --permission-mode auto -n VEN-10 /full-auto VEN-10\\012- Done: run `/x/agent-monitor report done`", agent.KindClaude},
+		{"claude --permission-mode auto -n BUG-10 /full-auto BUG-10\\012- Done: run `/x/agent-monitor report done`", agent.KindClaude},
 		{"agy --mode auto -i do it, then run /x/agent-monitor report done", agent.KindAntigravity},
 		{"node /x/agent-monitor.js", ""},
 		// Non-agents and management subcommands
@@ -74,7 +74,7 @@ func TestClassifyCmd(t *testing.T) {
 		{"claude-dashboard", ""},
 		{"bash -c claude-state-hook", ""},
 		{"vim notes.md", ""},
-		{"vim /Users/x/.gemini/settings.json", ""},
+		{"vim /Users/me/.gemini/settings.json", ""},
 		{"grep agy notes.md", ""},
 		{"grep claude foo.txt", ""},
 		{"agy --help", ""},
@@ -94,7 +94,7 @@ func TestAgentPIDWalksTreeBFS(t *testing.T) {
 	tr := procTree{
 		cmd: map[string]string{
 			"100": "-zsh",
-			"200": "node /Users/x/.claude/cli.js",
+			"200": "node /Users/me/.claude/cli.js",
 			"300": "sleep 5",
 			"400": "-zsh",
 			"500": "agy",
@@ -120,16 +120,16 @@ func TestAgentPIDWalksTreeBFS(t *testing.T) {
 
 func TestParseLsofConversations(t *testing.T) {
 	out := "p10713\n" +
-		"n/Users/fenho/.gemini/antigravity-cli/settings.json\n" +
-		"n/Users/fenho/.gemini/antigravity-cli/conversations/9b0cc715-df1c.db-wal\n" +
-		"n/Users/fenho/.gemini/antigravity-cli/conversations/9b0cc715-df1c.db\n" +
+		"n/Users/me/.gemini/antigravity-cli/settings.json\n" +
+		"n/Users/me/.gemini/antigravity-cli/conversations/abcd1234-df1c.db-wal\n" +
+		"n/Users/me/.gemini/antigravity-cli/conversations/abcd1234-df1c.db\n" +
 		"p20000\n" +
-		"n/Users/fenho/.gemini/antigravity-cli/presence/aaaa-bbbb.lock\n" +
+		"n/Users/me/.gemini/antigravity-cli/presence/aaaa-bbbb.lock\n" +
 		"p30000\n" +
-		"n/Users/fenho/.gemini/antigravity-cli/brain/cccc-dddd/.user_uploaded\n"
+		"n/Users/me/.gemini/antigravity-cli/brain/cccc-dddd/.user_uploaded\n"
 	got := parseLsofConversations(out)
-	if got["10713"] != "9b0cc715-df1c" {
-		t.Errorf("10713 = %q, want 9b0cc715-df1c", got["10713"])
+	if got["10713"] != "abcd1234-df1c" {
+		t.Errorf("10713 = %q, want abcd1234-df1c", got["10713"])
 	}
 	if got["20000"] != "aaaa-bbbb" {
 		t.Errorf("20000 = %q, want aaaa-bbbb", got["20000"])
@@ -276,7 +276,7 @@ func TestWorkerCommandAndProtocol(t *testing.T) {
 	}{
 		{Worker{CLI: "claude"}, `claude --permission-mode auto -n 'fix-it' "$(cat '/p.md')"`},
 		{Worker{CLI: "claude", Model: "haiku"}, `claude --permission-mode auto -n 'fix-it' --model haiku "$(cat '/p.md')"`},
-		{Worker{CLI: "claude", MCP: []string{"vikunja", "db_2"}}, `claude --permission-mode auto -n 'fix-it' --settings '{"enabledMcpjsonServers":["vikunja","db_2"]}' "$(cat '/p.md')"`},
+		{Worker{CLI: "claude", MCP: []string{"tracker", "db_2"}}, `claude --permission-mode auto -n 'fix-it' --settings '{"enabledMcpjsonServers":["tracker","db_2"]}' "$(cat '/p.md')"`},
 		{Worker{CLI: "claude", Model: "opus", MCP: []string{"v"}}, `claude --permission-mode auto -n 'fix-it' --model opus --settings '{"enabledMcpjsonServers":["v"]}' "$(cat '/p.md')"`},
 		{Worker{}, `agy --mode auto -i "$(cat '/p.md')"`},
 		{Worker{CLI: "agy"}, `agy --mode auto -i "$(cat '/p.md')"`},
@@ -328,20 +328,20 @@ func TestDispatchAndReportRejectBadInput(t *testing.T) {
 }
 
 func TestAgyTrust(t *testing.T) {
-	trusted := []string{"/Users/x/documents/app", "/Users/x/Documents/other"}
+	trusted := []string{"/Users/me/documents/app", "/Users/me/Documents/other"}
 	for _, c := range []struct {
 		name, dir, common string
 		want              bool
 	}{
-		{"worktree of trusted repo", "/Users/x/wt/a", "/Users/x/Documents/other/.git", true},
-		{"untrusted repo", "/Users/x/wt/a", "/Users/x/Documents/nope/.git", false},
-		{"dir already trusted", "/Users/x/Documents/other", "/Users/x/Documents/other/.git", false},
-		{"different case", "/Users/x/wt/a", "/Users/x/Documents/App/.git", true},
-		{"single quote", "/Users/x/wt/it's", "/Users/x/Documents/other/.git", false},
-		{"double quote", "/Users/x/wt/a\"b", "/Users/x/Documents/other/.git", false},
-		{"backslash", "/Users/x/wt/a\\b", "/Users/x/Documents/other/.git", false},
-		{"control char", "/Users/x/wt/a\nb", "/Users/x/Documents/other/.git", false},
-		{"bare repo", "/Users/x/wt/a", "/Users/x/Documents/other.git", false},
+		{"worktree of trusted repo", "/Users/me/wt/a", "/Users/me/Documents/other/.git", true},
+		{"untrusted repo", "/Users/me/wt/a", "/Users/me/Documents/nope/.git", false},
+		{"dir already trusted", "/Users/me/Documents/other", "/Users/me/Documents/other/.git", false},
+		{"different case", "/Users/me/wt/a", "/Users/me/Documents/App/.git", true},
+		{"single quote", "/Users/me/wt/it's", "/Users/me/Documents/other/.git", false},
+		{"double quote", "/Users/me/wt/a\"b", "/Users/me/Documents/other/.git", false},
+		{"backslash", "/Users/me/wt/a\\b", "/Users/me/Documents/other/.git", false},
+		{"control char", "/Users/me/wt/a\nb", "/Users/me/Documents/other/.git", false},
+		{"bare repo", "/Users/me/wt/a", "/Users/me/Documents/other.git", false},
 	} {
 		if got := agyTrust(c.dir, c.common, trusted); got != c.want {
 			t.Errorf("%s: agyTrust = %v, want %v", c.name, got, c.want)
@@ -372,12 +372,12 @@ func TestCodexHookTransitions(t *testing.T) {
 }
 
 func TestPaneForThread(t *testing.T) {
-	id := "01a27aff-8b41-7c52-8cfb-26b0ad2192bf"
-	listing := "%1\tzsh\n%2\t01a27aff-1111-7c52-8cfb-26b0a... | other | agendalo\n%3\t01a27aff-8b41-7c52-8cfb-26b0a... | Checking ... | agendalo\n%4\t01a2"
+	id := "01a20000-2222-7333-8444-555555555555"
+	listing := "%1\tzsh\n%2\t01a20000-1111-7333-8444-55555... | other | demo\n%3\t01a20000-2222-7333-8444-55555... | Checking ... | demo\n%4\t01a2"
 	if got := paneForThread(listing, id); got != "%3" {
 		t.Errorf("paneForThread = %q, want %%3", got)
 	}
-	if got := paneForThread("%4\t01a2 | short\n%5\tRun test setup | agendalo", id); got != "" {
+	if got := paneForThread("%4\t01a2 | short\n%5\tRun test setup | demo", id); got != "" {
 		t.Errorf("paneForThread matched %q, want none", got)
 	}
 }
@@ -398,13 +398,13 @@ func TestRole(t *testing.T) {
 }
 
 func TestTakeoverPrompt(t *testing.T) {
-	saved := "/full-auto CAJ-6 docs/plans/x.md\n\n" + workerProtocol("/am", "CAJ-6")
+	saved := "/full-auto DOC-6 docs/plans/x.md\n\n" + workerProtocol("/am", "DOC-6")
 	first := takeoverPrompt(saved, "claude claude-sonnet-5-5-medium")
-	if !strings.Contains(first, "(claude claude-sonnet-5-5-medium)") || !strings.HasSuffix(first, takeoverMark+"/full-auto CAJ-6 docs/plans/x.md") {
+	if !strings.Contains(first, "(claude claude-sonnet-5-5-medium)") || !strings.HasSuffix(first, takeoverMark+"/full-auto DOC-6 docs/plans/x.md") {
 		t.Fatalf("first takeover:\n%s", first)
 	}
-	second := takeoverPrompt(first+"\n\n"+workerProtocol("/am", "CAJ-6"), "codex")
-	if strings.Count(second, "You are taking over") != 1 || !strings.HasSuffix(second, takeoverMark+"/full-auto CAJ-6 docs/plans/x.md") {
+	second := takeoverPrompt(first+"\n\n"+workerProtocol("/am", "DOC-6"), "codex")
+	if strings.Count(second, "You are taking over") != 1 || !strings.HasSuffix(second, takeoverMark+"/full-auto DOC-6 docs/plans/x.md") {
 		t.Fatalf("second takeover stacked or lost the task:\n%s", second)
 	}
 	if got := handedOff("claude", "codex"); got != "claude→codex" {

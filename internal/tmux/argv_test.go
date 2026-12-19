@@ -296,8 +296,8 @@ func TestTmuxArgvSeenJumpAttach(t *testing.T) {
 	}
 	f.want("tmux", [][]string{a("display-message", "-p", "-t", "%3", "#{session_attached}\t#{window_active}")}, false)
 
-	t.Setenv("CODEX_THREAD_ID", "01a27aff-8b41-7c52-8cfb-26b0ad2192bf")
-	f.on("tmux", "list-panes -a", "%1\\tzsh\\n%6\\t01a27aff-8b41-7c52-8cfb-26b0a... | x")
+	t.Setenv("CODEX_THREAD_ID", "01a20000-2222-7333-8444-555555555555")
+	f.on("tmux", "list-panes -a", "%1\\tzsh\\n%6\\t01a20000-2222-7333-8444-55555... | x")
 	if p, err := CallerPane(); err != nil || p != "%6" {
 		t.Errorf("CallerPane = %q, %v", p, err)
 	}

@@ -1,22 +1,22 @@
 {
   "blocks": [
     {
-      "block_id": "block:01a28121-9622-71a1-819e-588549664eac",
+      "block_id": "block:33333333-2222-7333-8444-555555555555",
       "label": "shell",
       "creator_name": "com.superlogical.terminal",
       "flavor": "com.superlogical.terminal.shell",
-      "host_id": "a51cf077-c067-4b23-94ce-9616faa80f9d",
+      "host_id": "00000011-2222-7333-8444-555555555555",
       "placement": "placed",
-      "window_id": "window:01a28121-963f-7395-b37b-c0c51fd1ac8e"
+      "window_id": "window:00000012-2222-7333-8444-555555555555"
     },
     {
-      "block_id": "block:01a28122-3aad-722a-b99f-2b35f7235ec7",
+      "block_id": "block:44444444-2222-7333-8444-555555555555",
       "label": "shell",
       "creator_name": "com.superlogical.terminal",
       "flavor": "com.superlogical.terminal.shell",
-      "host_id": "a51cf077-c067-4b23-94ce-9616faa80f9d",
+      "host_id": "00000011-2222-7333-8444-555555555555",
       "placement": "placed",
-      "window_id": "window:01a28122-3ac0-7a41-ac78-c64cafbfcd63"
+      "window_id": "window:00000014-2222-7333-8444-555555555555"
     }
   ]
 }

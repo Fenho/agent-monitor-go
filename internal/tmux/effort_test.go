@@ -55,7 +55,7 @@ func TestCodexEffortFromLastTurnContextInRollout(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("CODEX_HOME", home)
 	put(t, filepath.Join(home, "config.toml"), "model_reasoning_effort = \"low\"\n")
-	id := "01a27ef0-c54d-74b3-b1d2-02dd6c337552"
+	id := "11111111-2222-7333-8444-555555555555"
 	title := id[:29] + "... | Run the plan | repo"
 	check(t, codexEffort("", title), "low") // no rollout yet: config
 

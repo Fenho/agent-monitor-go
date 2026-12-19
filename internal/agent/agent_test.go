@@ -101,7 +101,7 @@ func TestScorecard(t *testing.T) {
 	t0 := time.Unix(1_000_000, 0)
 	at := func(min int) time.Time { return t0.Add(time.Duration(min) * time.Minute) }
 
-	a := Agent{Kind: KindAntigravity, Session: "6 privanza", Title: "Fix | tooltip", Branch: "main",
+	a := Agent{Kind: KindAntigravity, Session: "6 sample", Title: "Fix | tooltip", Branch: "main",
 		Report: &Report{Status: StatusDone, TS: at(80)}}
 	_ = AppendScorecard(hist, a, Accepted, t0, at(95))
 	a.Report = &Report{Status: StatusBlocked, TS: at(80), Task: "t1", CLI: "claude", Model: "haiku", Type: "bugfix", Rounds: 2, Blocked: 1, Waited: 600} // blocked: no ready time; 10m waiting

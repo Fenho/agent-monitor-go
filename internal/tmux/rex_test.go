@@ -15,9 +15,9 @@ import (
 // 1.0.1 (testdata/rex): a session "proj" with Claude in its first window and
 // Codex in window "cx".
 const (
-	rexSess   = "session:01a28121-9620-7b42-9dea-e812e11e7e6d"
-	rexClaude = "block:01a28121-9622-71a1-819e-588549664eac"
-	rexCodex  = "block:01a28122-3aad-722a-b99f-2b35f7235ec7"
+	rexSess   = "session:22222222-2222-7333-8444-555555555555"
+	rexClaude = "block:33333333-2222-7333-8444-555555555555"
+	rexCodex  = "block:44444444-2222-7333-8444-555555555555"
 )
 
 func newRexFake(t *testing.T, from, client string) (*fake, string) {
@@ -87,7 +87,7 @@ func TestRexWorkflow(t *testing.T) {
 	if _, err := Dispatch(data, rexClaude, "fix-it", dir, "do it", Worker{CLI: "claude"}); err != nil {
 		t.Fatal(err)
 	}
-	prompts, _ := filepath.Glob(filepath.Join(data, "prompts", "session:01a28121-9620-7b42-9dea-e812e11e7e6d-fix-it-*.md"))
+	prompts, _ := filepath.Glob(filepath.Join(data, "prompts", "session:22222222-2222-7333-8444-555555555555-fix-it-*.md"))
 	if len(prompts) != 1 {
 		t.Fatalf("prompts: %v", prompts)
 	}
@@ -141,7 +141,7 @@ func TestRexWorkflow(t *testing.T) {
 	// handoff: a new window of the same name; records move; the old block closes.
 	_ = agent.WriteStages(filepath.Join(data, "stages"), map[string]agent.Role{rexClaude: agent.Orchestrator, rexCodex: agent.Standing})
 	_ = agent.LogStage(filepath.Join(data, "stage-events"), rexCodex, agent.Worker, time.Unix(100, 0))
-	_ = os.WriteFile(filepath.Join(data, "prompts", "session:01a28121-9620-7b42-9dea-e812e11e7e6d-cx-1.md"), []byte("task\n\n"+workerProtocol("/am", "cx")), 0o644)
+	_ = os.WriteFile(filepath.Join(data, "prompts", "session:22222222-2222-7333-8444-555555555555-cx-1.md"), []byte("task\n\n"+workerProtocol("/am", "cx")), 0o644)
 	if _, err := Handoff(data, rexClaude, "cx", Worker{CLI: "claude"}); err != nil {
 		t.Fatal(err)
 	}

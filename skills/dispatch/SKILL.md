@@ -20,13 +20,24 @@ acceptance checks and proof. Explore open questions with subagents and run the
 council skill on the draft. Obtain user approval before launching. For an
 already approved plan proceed with the agreed scope.
 
-Show one screen in plain language. Give the task and goal, why it matters,
-exclusions, up to five observable proof checks with where to see each one,
-decisions with recommendations, risk and rollback, affected areas and migration,
-agent time from the scorecard (label guesses), user review time, outside waits,
-council sign-off and strongest dissent, and the plan path. Use this same brief
-to judge completion. Each check should expose a failure of the goal. If the
-brief leaves the decision unclear, revise it before asking for approval.
+Use this one-screen brief for approval and completion. Keep it in plain
+language. Include at most five checks, each capable of exposing a failure
+of the goal. Revise an unclear brief before asking for approval.
+
+```md
+**<task id> — <title>**
+Goal — <what changes and for whom>
+Why — <what goes wrong today>
+Out of scope — <deliberate exclusions>
+Proof
+1. <observable result> (<test, screenshot, video, URL or command>)
+Decisions for you — <each with a recommendation, or none>
+Risk — <low, medium or high, worst realistic failure and rollback>
+Size — <areas, migration, agent time from scorecard or labeled guess,
+        user decisions and review time, outside waits>
+Council — <sign-offs, strongest dissent and how it was resolved>
+Plan — <path>
+```
 
 ## Choose a worker
 
@@ -47,7 +58,8 @@ run the council helper from the checkout with choices ordered by capacity.
 
 Use separate worktrees or serialize overlapping tasks. Write a prompt in a
 private temporary file outside the checkout. Name the approved plan as the
-contract and paste its proof checks in order. Require the worker to give a
+contract and paste its proof checks in order. Never paraphrase the plan into
+the prompt. Require the worker to give a
 location for each result. Use a short unique window name and a one-word type
 such as backend, ui, bug, refactor, plan, research, game, infra or other. Run one plain command
 from the project, without redirects, pipes or shell wrappers.
@@ -65,7 +77,8 @@ you launched, CLI, model and why, including any quota trade-off.
 ## Reports and recovery
 
 - For a done report, read the proof and present the original checks with
-  locations and any gaps. Leave acceptance to the user. Keep your context
+  locations and any gaps. Only the user judges whether an unanswered
+  check is acceptable and decides whether to ship. Keep your context
   small by relying on plans, records and proof instead of worker transcripts.
 - Relay blocked reports. Only answer decisions already recorded in the plan.
   The user answers new questions in the worker window. To forward their fixes

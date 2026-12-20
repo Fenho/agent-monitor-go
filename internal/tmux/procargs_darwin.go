@@ -24,3 +24,44 @@ var argvOf = func(pid, cmdline string) []string {
 	}
 	return strings.Fields(cmdline)
 }
+
+// Read only the environment following argc arguments. Never return raw
+// procargs, even on malformed input.
+func resumeToken(pid int) []byte {
+	b, err := unix.SysctlRaw("kern.procargs2", pid)
+	if err != nil || len(b) < 5 {
+		return nil
+	}
+	defer clear(b)
+	argc := binary.LittleEndian.Uint32(b)
+	_, rest, ok := bytes.Cut(b[4:], []byte{0})
+	if !ok || argc == 0 {
+		return nil
+	}
+	rest = bytes.TrimLeft(rest, "\x00")
+	for range argc {
+		_, rest, ok = bytes.Cut(rest, []byte{0})
+		if !ok {
+			return nil
+		}
+	}
+	for len(rest) > 0 {
+		var field []byte
+		field, rest, ok = bytes.Cut(rest, []byte{0})
+		if !ok || len(field) == 0 {
+			break
+		}
+		if value, found := bytes.CutPrefix(field, []byte("OSC7577_TOKEN=")); found {
+			return bytes.Clone(value)
+		}
+	}
+	return nil
+}
+
+func foregroundIdentity(pid int) (identity, bool) {
+	p, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
+	if err != nil || p == nil || int(p.Proc.P_pid) != pid || p.Eproc.Tdev < 0 || p.Eproc.Pgid <= 0 || p.Eproc.Pgid != p.Eproc.Tpgid {
+		return identity{}, false
+	}
+	return identity{pid, p.Proc.P_starttime.Nano(), int64(p.Eproc.Tdev), unix.ByteSliceToString(p.Proc.P_comm[:])}, true
+}

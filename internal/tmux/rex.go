@@ -201,6 +201,11 @@ func (r rexMux) listPanes() ([]pane, error) {
 				errs[i] = err
 				return
 			}
+			if fg.Name == "codex" || fg.Name == "agy" {
+				if owner, ok := foregroundIdentity(fg.PID); ok && owner.name == fg.Name {
+					p.owner = owner
+				}
+			}
 			p.pid, p.command, p.path = child.pid(), fg.Name, fg.Cwd
 			if p.path == "" {
 				p.path = child.Cwd

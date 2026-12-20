@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +22,7 @@ import (
 
 // pane is one row of `tmux list-panes -a`.
 type pane struct {
+	owner        identity
 	id           string
 	pid          string
 	session      string // name, as shown
@@ -316,12 +318,12 @@ func branchOf(path string, cache map[string]string) string {
 // live is the panes whose records to keep: under tmux the agents' panes (its
 // pane ids are reused), under Rex every block (a restarted CLI leaves a shell).
 func Scan(stateDir, dataDir string) (projects, free []agent.Project, live []string, err error) {
-	return scan(mux, stateDir, dataDir, false)
+	return scan(mux, stateDir, dataDir, false, nil)
 }
 
 // scan is Scan on backend m; readOnly leaves the state dir alone (Scan
 // clears Done for visible panes otherwise).
-func scan(m Mux, stateDir, dataDir string, readOnly bool) (projects, free []agent.Project, live []string, err error) {
+func scan(m Mux, stateDir, dataDir string, readOnly bool, reports resumeCache) (projects, free []agent.Project, live []string, err error) {
 	var (
 		panes      []pane
 		procs      procTree
@@ -369,6 +371,9 @@ func scan(m Mux, stateDir, dataDir string, readOnly bool) (projects, free []agen
 		} else if kind == agent.KindClaude {
 			claudeClients[p.id] = claudeAttachment(procs.cmd[apid])
 		}
+	}
+	if reports != nil {
+		agyPIDs = includeForegroundAgy(agyPIDs, panes)
 	}
 	attached, detached := placeClaudeBackgrounds(claudeJobs, panes, claudeClients)
 
@@ -428,7 +433,24 @@ func scan(m Mux, stateDir, dataDir string, readOnly bool) (projects, free []agen
 		q.Agents = append(q.Agents, a)
 	}
 
-	codexIDs := sync.OnceValue(readCodexIDs)
+	indexIDs := sync.OnceValue(readCodexIDs)
+	if reports != nil {
+		for block := range reports {
+			if !slices.Contains(live, block) {
+				delete(reports, block)
+			}
+		}
+		for _, p := range panes {
+			if p.owner.pid == 0 {
+				continue
+			}
+			var ids codexIDs
+			if p.owner.name == "codex" {
+				ids = indexIDs()
+			}
+			reports.update(p, p.owner, ids, agyIDs[strconv.Itoa(p.owner.pid)])
+		}
+	}
 	for i, fp := range found {
 		p := fp.p
 		perWindow[p.sessionKey+":"+p.windowIndex]++
@@ -445,7 +467,7 @@ func scan(m Mux, stateDir, dataDir string, readOnly bool) (projects, free []agen
 			if pid == fp.pid && id != "" {
 				sessionID = id
 			} else {
-				sessionID = codexIDs().resolve(p.title)
+				sessionID = indexIDs().resolve(p.title)
 			}
 		} else if background {
 			sessionID, conversationKey = job.SessionID, job.SessionID

@@ -44,7 +44,7 @@ func Move(tmuxData, rexData, stateDir, session string, yes bool, w io.Writer) er
 	if runsHere(panes) {
 		return fmt.Errorf("move runs from tmux session %q: run it from another session or from Rex", session)
 	}
-	projects, _, _, err := scan(src, stateDir, tmuxData, true)
+	projects, _, _, err := scan(src, stateDir, tmuxData, true, nil)
 	if err != nil {
 		return err
 	}

@@ -139,9 +139,11 @@ func Watch(stateDir, dataDir string, interval time.Duration) error {
 	} else if err != nil {
 		return err
 	}
+	var reports resumeCache
 	limit := 1
 	if mux.Name() == "rex" {
 		limit = 3
+		reports = make(resumeCache)
 	}
 	for misses := 0; ; {
 		if mux.alive() {
@@ -152,7 +154,7 @@ func Watch(stateDir, dataDir string, interval time.Duration) error {
 			time.Sleep(interval)
 			continue
 		}
-		projects, _, _, err := Scan(stateDir, dataDir)
+		projects, _, _, err := scan(mux, stateDir, dataDir, false, reports)
 		if err == nil {
 			err = NotifyOutOfUsage(dataDir, projects)
 		}

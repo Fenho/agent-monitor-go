@@ -26,7 +26,11 @@ func agyConversationIDs(pids []string) (ids, logs map[string]string) {
 	if len(pids) == 0 {
 		return nil, nil
 	}
-	out, err := exec.Command("lsof", "-Fn", "-p", strings.Join(pids, ",")).Output()
+	lsof := "lsof"
+	if _, err := exec.LookPath(lsof); err != nil && fileExists("/usr/sbin/lsof") {
+		lsof = "/usr/sbin/lsof"
+	}
+	out, err := exec.Command(lsof, "-Fn", "-p", strings.Join(pids, ",")).Output()
 	if err != nil && len(out) == 0 {
 		return nil, nil
 	}

@@ -84,6 +84,12 @@ when it runs in tmux (`$TMUX`); with both, the nearer one. Add to
 `~/.config/rex/init.lua` (replace `/path/to/agent-monitor`), then `rex config reload`:
 
 ```lua
+rex.set("resume.trust.agy", {
+  command = { "agy", "--remote-control", "--resume", rex.match.uuid },
+})
+rex.exec.start({ "/path/to/agent-monitor", "--backend", "rex", "watch" },
+               { detach = true })
+
 -- agent-monitor dashboard: ctrl+a a opens it floating, with the agent you were in selected.
 rex.action{
   name = "agent_monitor",
@@ -115,7 +121,7 @@ it the dashboard stays open and says so. Differences from tmux:
   `codex-sessions`, `watch.lock`); `scorecard.md` is shared. Each backend prunes
   only its own records, so neither deletes the other's.
 - A record is dropped only when its block is closed, not when the agent in it
-  stops: after a Rex restart a Codex or agy worker is a shell and keeps its role.
+  stops. A worker keeps its role even if Rex restores only a shell.
 - `DONE` clears when you jump to the agent from the dashboard or give it a new
   prompt, not when you look at its pane: Rex doesn't say which block is on screen.
 - `dispatch` opens the worker's window without focusing it, through
@@ -125,8 +131,20 @@ it the dashboard stays open and says so. Differences from tmux:
   dashboard.
 - `handoff` opens the new CLI in a new window of the same name (Rex can't
   respawn a block) and moves the worker's role, record and journal to it.
-- Rex resumes Claude after a restart itself; Codex and agy are not resumed, and
-  `save`/`restore` are tmux-only.
+- Rex handles Claude directly. On macOS, the Rex watcher reports foreground
+  Codex and agy conversations every time the ID changes. Rex uses its built-in
+  Codex rule and the agy rule above to resume them after a restart. Launch
+  flags and prompts are dropped. agy resumes with remote control enabled.
+  A pane without a known conversation can return as a shell. The watcher needs
+  access to the same Codex session index as the CLI. Allow one scan (normally
+  30 seconds) after starting or switching threads. Check with
+  `rex block call -b <block> program_resume_records` for `chosen` and `trusted`.
+  `save` and `restore` remain tmux-only.
+- Config reloads share a single watcher per Rex data directory. After upgrading,
+  use `ps -axo pid,command` to identify the old `agent-monitor --backend rex watch`
+  process, stop only that PID with `kill <pid>`, then run `rex config reload`.
+  Leave the tmux watcher running. Use the same `DATA_DIR` for dispatch and
+  the config-launched watcher.
 
 #### Moving a tmux session to Rex
 

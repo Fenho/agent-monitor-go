@@ -152,6 +152,14 @@ func main() {
 		return
 	}
 
+	if cmd == "report-codex" {
+		if backend != "rex" || len(os.Args) != 3 || !tmux.ReportCodexBlock(os.Args[2]) {
+			fmt.Fprintln(os.Stderr, "no trusted Codex resume report confirmed")
+			os.Exit(1)
+		}
+		return
+	}
+
 	// `watch` tells orchestrators about workers out of usage; started from
 	// ~/.tmux.conf, or by dispatch under Rex, it lives as long as the server.
 	if len(os.Args) > 1 && os.Args[1] == "watch" {

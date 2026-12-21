@@ -76,8 +76,11 @@ you launched, CLI, model and why, including any quota trade-off.
 
 ## Reports and recovery
 
-- For a done report, read the proof and present the original checks with
-  locations and any gaps. Only the user judges whether an unanswered
+- On done, review the worker's unmerged work per [review.md](review.md)
+  before presenting proof. Skip if council skipped a small obvious plan,
+  unless changes touch secrets, other processes or files outside the repo.
+  Once settled, read the proof and present the original checks with
+  locations and gaps, then the Review summary. Only the user judges whether an unanswered
   check is acceptable and decides whether to ship. Keep your context
   small by relying on plans, records and proof instead of worker transcripts.
 - Relay blocked reports. Only answer decisions already recorded in the plan.

@@ -3,6 +3,7 @@ package tmux
 import (
 	"cmp"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -61,12 +62,12 @@ func placeClaudeBackgrounds(jobs []claudeBackground, panes []pane, clients map[s
 	attached := map[string]claudeBackground{}
 	var detached []agent.Agent
 	for _, job := range jobs {
-		if job.Kind != "background" || job.ID == "" || job.SessionID == "" {
+		if job.Kind != "background" || job.SessionID == "" {
 			continue
 		}
 		found := false
 		for _, p := range panes {
-			if id := clients[p.id]; id == job.ID || id == job.SessionID {
+			if id := clients[p.id]; id != "" && (id == job.ID || id == job.SessionID) {
 				attached[p.id] = job
 				found = true
 			}
@@ -82,6 +83,7 @@ func placeClaudeBackgrounds(jobs []claudeBackground, panes []pane, clients map[s
 
 func (job claudeBackground) apply(a *agent.Agent) {
 	a.Background = true
+	a.JobID = job.ID
 	a.SessionID = job.SessionID
 	a.Title = job.Name
 	if a.Title == "" {
@@ -101,6 +103,12 @@ func (job claudeBackground) apply(a *agent.Agent) {
 // OpenClaudeBackground attaches to a detached job from a new window of the
 // session the dashboard was opened from.
 func OpenClaudeBackground(a agent.Agent) (string, error) {
+	if len(a.JobID) != 8 {
+		return "", fmt.Errorf("missing or invalid Claude background job ID")
+	}
+	if _, err := hex.DecodeString(a.JobID); err != nil {
+		return "", fmt.Errorf("invalid Claude background job ID")
+	}
 	key := cmp.Or(a.SessionKey, a.Session)
 	if key == "" {
 		k, _, err := mux.sessionOf(mux.current())
@@ -109,7 +117,7 @@ func OpenClaudeBackground(a agent.Agent) (string, error) {
 		}
 		key = k
 	}
-	paneID, err := mux.newWindow(key, "claude-bg", a.Path, "claude", "attach", "--", a.SessionID)
+	paneID, err := mux.newWindow(key, "claude-bg", a.Path, "claude", "attach", a.JobID)
 	if err != nil {
 		return "", err
 	}

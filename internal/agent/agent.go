@@ -86,6 +86,7 @@ func (k Kind) Badge() string {
 // Agent is a coding session running in a tmux pane or in Claude's background.
 type Agent struct {
 	Kind        Kind   // which CLI backs this agent
+	JobID       string `json:",omitempty"` // short Claude job ID for attach
 	Background  bool   `json:",omitempty"`
 	PaneID      string // tmux pane id or Rex block id, empty for a detached session
 	SessionID   string // agent conversation/session id, may be empty

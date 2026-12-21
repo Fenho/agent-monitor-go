@@ -268,14 +268,14 @@ func TestTmuxArgvSeenJumpAttach(t *testing.T) {
 	}, false)
 
 	f.on("tmux", "new-window", "%8")
-	if _, err := OpenClaudeBackground(agent.Agent{Session: "proj", Path: "/w", SessionID: "sid"}); err != nil {
+	if _, err := OpenClaudeBackground(agent.Agent{Session: "proj", Path: "/w", SessionID: "sid", JobID: "abcd1234"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := KillPane("%8"); err != nil {
 		t.Fatal(err)
 	}
 	f.want("tmux", [][]string{
-		a("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "=proj:", "-n", "claude-bg", "-c", "/w", "claude", "attach", "--", "sid"),
+		a("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "=proj:", "-n", "claude-bg", "-c", "/w", "claude", "attach", "abcd1234"),
 		a("switch-client", "-t", "%8"), a("select-window", "-t", "%8"), a("select-pane", "-t", "%8"),
 		a("kill-pane", "-t", "%8"),
 	}, false)

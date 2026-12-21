@@ -90,6 +90,9 @@ func (job claudeBackground) apply(a *agent.Agent) {
 		a.Title = job.ID
 	}
 	a.Label = "bg " + a.Title
+	if a.PaneID == "" && !validJobID(job.ID) {
+		a.Label = "bg [invalid job ID] " + a.Title
+	}
 	switch job.State {
 	case "running", "working", "starting":
 		a.State = state.Thinking
@@ -100,14 +103,19 @@ func (job claudeBackground) apply(a *agent.Agent) {
 	}
 }
 
+func validJobID(id string) bool {
+	if len(id) != 8 {
+		return false
+	}
+	_, err := hex.DecodeString(id)
+	return err == nil
+}
+
 // OpenClaudeBackground attaches to a detached job from a new window of the
 // session the dashboard was opened from.
 func OpenClaudeBackground(a agent.Agent) (string, error) {
-	if len(a.JobID) != 8 {
+	if !validJobID(a.JobID) {
 		return "", fmt.Errorf("missing or invalid Claude background job ID")
-	}
-	if _, err := hex.DecodeString(a.JobID); err != nil {
-		return "", fmt.Errorf("invalid Claude background job ID")
 	}
 	key := cmp.Or(a.SessionKey, a.Session)
 	if key == "" {

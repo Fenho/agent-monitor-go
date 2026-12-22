@@ -1,7 +1,9 @@
 package tmux
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -181,20 +183,101 @@ func TestRexFocus(t *testing.T) {
 	if calls := f.calls("rex"); !slices.Equal(calls[len(calls)-1], []string{r, "focus", "-s", rexSess, rexCodex}) || slices.ContainsFunc(calls, func(c []string) bool { return slices.Contains(c, "do") }) {
 		t.Errorf("same session: %q", calls)
 	}
-	if err := Focus("session:other", "block:o"); err != nil {
+	// Another session: the app is asked for the agent's own tab, here the second.
+	const other, window = "session:other", "window:00000002-other"
+	f.on("rex", r+" session inspect "+other, `{"session_id":"`+other+`","windows":[`+
+		`{"window_id":"window:00000001-other","layers":[{"blocks":[{"block_id":"block:x","creator_name":"`+rexTerminal+`"}]}]},`+
+		`{"window_id":"`+window+`","layers":[{"blocks":[{"block_id":"block:o","creator_name":"`+rexTerminal+`"}]}]}]}`,
+		r+" block ls -s "+rexSess, "@testdata/rex/block-ls.json",
+		r+" -C bad", "!fail")
+	before := len(f.calls("rex"))
+	if err := Focus(other, "block:o"); err != nil {
 		t.Fatal(err)
 	}
-	if calls := f.calls("rex"); !slices.ContainsFunc(calls, func(c []string) bool {
-		return slices.Equal(c, []string{r, "-C", "client:1", "do", "session.select", "session_id=session:other"})
-	}) || !slices.Equal(calls[len(calls)-1], []string{r, "focus", "-s", "session:other", "block:o"}) {
+	calls := f.calls("rex")[before:]
+	want := [][]string{
+		{r, "-C", "client:1", "do", "session.select", "session_id=" + other, "window_id=" + window},
+		{r, "focus", "-s", other, "block:o"},
+	}
+	if len(calls) < 2 || !slices.EqualFunc(calls[len(calls)-2:], want, slices.Equal) {
 		t.Errorf("other session: %q", calls)
 	}
+	// A block that is gone shows an error, not another tab.
+	before = len(f.calls("rex"))
+	if err := Focus(other, "block:gone"); err == nil || !strings.Contains(err.Error(), "no Rex block") {
+		t.Errorf("gone block: %v", err)
+	}
+	if slices.ContainsFunc(f.calls("rex")[before:], func(c []string) bool { return slices.Contains(c, "do") || slices.Contains(c, "focus") }) {
+		t.Error("moved the app for a block that is gone")
+	}
+	// A whole session has no tab to ask for.
+	if err := ShowSession(other); err != nil {
+		t.Fatal(err)
+	}
+	if calls := f.calls("rex"); !slices.Equal(calls[len(calls)-1], []string{r, "-C", "client:1", "do", "session.select", "session_id=" + other}) {
+		t.Errorf("show session: %q", calls)
+	}
 	Use(NewRex(t.TempDir(), "", rexClaude, "bad"))
-	if err := Focus("session:other", "block:o"); err == nil || !strings.Contains(err.Error(), "Remote Control") {
+	before = len(f.calls("rex"))
+	if err := Focus(other, "block:o"); err == nil || !strings.Contains(err.Error(), "Remote Control") {
 		t.Errorf("refused select: %v", err)
 	}
-	if slices.ContainsFunc(f.calls("rex"), func(c []string) bool { return slices.Contains(c, "focus") }) {
+	if slices.ContainsFunc(f.calls("rex")[before:], func(c []string) bool { return slices.Contains(c, "focus") }) {
 		t.Error("focused after the session could not be shown")
+	}
+}
+
+// A tab nobody renamed shows the program's title, as the app does; a tab the
+// user named shows that name. Lookups and records keep the stored label.
+func TestRexTabNames(t *testing.T) {
+	const placeholder = "Window 55555555" // the first window of inspect.json
+	for _, c := range []struct{ label, title, want string }{
+		{placeholder, "✳ Fix the parser", "Fix the parser"},
+		{"api", "✳ Fix the parser", "api"},
+		{"Window 0badcafe", "✳ Fix the parser", "Window 0badcafe"}, // not this window's id
+		{placeholder, "", "claude"},
+		{placeholder, "✳ ", "claude"},
+	} {
+		f, data := newRexFake(t, "", "")
+		inspect, err := os.ReadFile("testdata/rex/inspect.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The first matching line answers, so these go before the recorded ones.
+		recorded, err := os.ReadFile(filepath.Join(f.dir, "rex.resp"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var renamed bytes.Buffer
+		if err := json.Compact(&renamed, []byte(strings.Replace(string(inspect), placeholder, c.label, 1))); err != nil {
+			t.Fatal(err)
+		}
+		writeLines(t, filepath.Join(f.dir, "rex.resp"),
+			"--autostart=false session inspect\t"+renamed.String(),
+			"--autostart=false block call title -s "+rexSess+" -b "+rexClaude+"\t"+`{"title":"`+c.title+`"}`,
+			strings.TrimSuffix(string(recorded), "\n"))
+		projects, _, _, err := Scan(t.TempDir(), data)
+		if err != nil || len(projects) != 1 {
+			t.Fatal(projects, err)
+		}
+		var a agent.Agent
+		for _, x := range projects[0].Agents {
+			if x.PaneID == rexClaude {
+				a = x
+			}
+		}
+		if a.Label != c.want || a.WindowName != c.label {
+			t.Errorf("label %q title %q: shows %q (want %q), window %q", c.label, c.title, a.Label, c.want, a.WindowName)
+		}
+		if id, _, err := mux.findWindow(rexSess, c.label); id != rexClaude {
+			t.Errorf("findWindow(%q) = %q, %v", c.label, id, err)
+		}
+		if names, err := mux.windowNames(rexSess); !slices.Contains(names, c.label) {
+			t.Errorf("windowNames = %q, %v", names, err)
+		}
+		if _, _, window, err := mux.locate(rexClaude); window != c.label {
+			t.Errorf("locate = %q, %v", window, err)
+		}
 	}
 }
 

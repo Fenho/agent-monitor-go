@@ -155,8 +155,10 @@ rex.bind("ctrl+a>a", "agent_monitor")
 ```
 
 **Enter** on an agent in another Rex session asks the Rex app to show that
-session, which needs **Remote Control** on (Rex > Settings > General); without
-it the dashboard stays open and says so. Differences from tmux:
+session on the agent's tab, which needs **Remote Control** on (Rex > Settings >
+General); without it the dashboard stays open and says so. A card shows its
+tab's name; for a tab you never renamed, that is the title the program set, or
+the CLI's name. Differences from tmux:
 
 - Rex records live in `$DATA_DIR/rex/` (roles, journal, reports, prompts, `seen`,
   `codex-sessions`, `watch.lock`); `scorecard.md` is shared. Each backend prunes

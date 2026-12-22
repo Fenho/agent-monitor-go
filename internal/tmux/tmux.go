@@ -29,6 +29,7 @@ type pane struct {
 	sessionKey   string // see Mux; tmux: the name
 	windowIndex  string
 	windowName   string
+	windowID     string // Rex only
 	paneIndex    string
 	title        string
 	command      string
@@ -515,6 +516,9 @@ func scan(m Mux, stateDir, dataDir string, readOnly bool, reports resumeCache) (
 			st = state.Waiting
 		}
 
+		// Only shown: lookups and records keep the window's stored name.
+		name := shownName(fp.kind, p)
+
 		a := agent.Agent{
 			Kind:        fp.kind,
 			PaneID:      p.id,
@@ -524,13 +528,13 @@ func scan(m Mux, stateDir, dataDir string, readOnly bool, reports resumeCache) (
 			WindowIndex: p.windowIndex,
 			WindowName:  p.windowName,
 			PaneIndex:   p.paneIndex,
-			Label:       p.windowName + "." + p.paneIndex,
+			Label:       name + "." + p.paneIndex,
 			Path:        p.path,
 			Branch:      branchOf(p.path, branchCache),
 			PID:         p.pid,
 			State:       st,
 			StateSince:  ts,
-			Title:       agentTitle(fp.kind, p.title, p.windowName, summary.title),
+			Title:       agentTitle(fp.kind, p.title, name, summary.title),
 			AgentPID:    fp.pid,
 			Effort:      effortOf(fp.kind, fp.pid, p.title, procs.cmd[fp.pid], sessionID, agyLogs[fp.pid]),
 		}
@@ -560,7 +564,7 @@ func scan(m Mux, stateDir, dataDir string, readOnly bool, reports resumeCache) (
 		q := *bySession[s]
 		for i, a := range q.Agents {
 			if !a.Background && perWindow[a.SessionKey+":"+a.WindowIndex] == 1 {
-				q.Agents[i].Label = a.WindowName // alone in its window: no pane suffix
+				q.Agents[i].Label = strings.TrimSuffix(a.Label, "."+a.PaneIndex) // alone in its window: no pane suffix
 			}
 		}
 		projects = append(projects, q)
@@ -576,6 +580,19 @@ func scan(m Mux, stateDir, dataDir string, readOnly bool, reports resumeCache) (
 	}
 	slices.SortFunc(free, byName)
 	return projects, free, live, nil
+}
+
+// shownName is the name of p's tab as the user sees it. A Rex tab nobody renamed
+// is stored as "Window <end of its id>" and shows the program's title instead.
+func shownName(kind agent.Kind, p pane) string {
+	if len(p.windowID) < 8 || p.windowName != "Window "+p.windowID[len(p.windowID)-8:] {
+		return p.windowName
+	}
+	cli := string(kind)
+	if kind == agent.KindAntigravity {
+		cli = "agy"
+	}
+	return cmp.Or(agentTitle(kind, p.title, "", ""), cli)
 }
 
 func agentTitle(kind agent.Kind, paneTitle, windowName, dbTitle string) string {

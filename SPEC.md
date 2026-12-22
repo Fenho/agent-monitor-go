@@ -302,6 +302,10 @@ reports, the workflow and the board are shared, behind one multiplexer seam.
   inspect`, and per block `rex block call process` (foreground pid and cwd,
   falling back to the initial program for a missing cwd) and `title`. A listing fails unless every
   session was read.
+- **Names:** a card shows its window's label. A window nobody renamed has the
+  label `Window <last 8 hex of its window_id>`; the card then shows the block's
+  title, cleaned as card titles are, or the CLI's name without one. Only the
+  display changes: lookups and records keep the stored label.
 - **Data:** `$DATA_DIR/rex/` holds Rex's stages, stage-events, reports,
   prompts, `seen` and `codex-sessions` (`<block id>\t<value>` lines) and
   `watch.lock`; `$DATA_DIR/scorecard.md` is shared. State files in `STATE_DIR`
@@ -311,7 +315,9 @@ reports, the workflow and the board are shared, behind one multiplexer seam.
   `agent-monitor --from <block> --client <app>`; `--from` is the initial
   selection and the source of the visit history. Enter on an agent in the same
   session runs `rex focus`; in another session `session.select` on that app
-  first. If that fails (Remote Control off) the dashboard stays open with
+  first, with `session_id` and the `window_id` that holds the block at the time
+  of the jump (else the app may show the tab it remembers). A block that is gone
+  is an error. If that fails (Remote Control off) the dashboard stays open with
   "turn on Remote Control in Rex > Settings > General". A pane is never
   "visible": `DONE` clears on jump or a new prompt.
 - **dispatch / handoff:** `rex window new <name> -s <session> -c <dir>

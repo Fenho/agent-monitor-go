@@ -487,12 +487,13 @@ func tellOrchestrator(dataDir, key, pane, line string) (orch string, err error) 
 	}
 	// ponytail: typing into the orchestrator pane can mix with text the user is
 	// typing there at that moment.
-	if err := mux.typeText(orch, line); err != nil {
+	pid, err := mux.typeText(orch, line)
+	if err != nil {
 		return orch, err
 	}
 	// Claude Code and Codex read an Enter that arrives soon after the typed
 	// burst as part of a paste and don't submit. Checked live: Claude Code
 	// submits 300ms apart, Codex needs longer (1.5s submits).
 	time.Sleep(submitDelay)
-	return orch, mux.enter(orch)
+	return orch, mux.enter(orch, pid)
 }

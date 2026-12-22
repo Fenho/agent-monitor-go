@@ -335,7 +335,7 @@ func moveOne(src tmuxMux, dst rexMux, tmuxData, rexData, stateDir, session strin
 			if _, rerr := tmuxOut("respawn-pane", "-k", "-t", old, "-c", it.dir, line); rerr != nil {
 				continue
 			}
-			if _, ok := waitAgent(func() string { p, _ := src.panePID(old); return p }, kind); ok {
+			if _, ok := waitAgent(src, old, kind); ok {
 				return m, fmt.Errorf("%w; restored %s in tmux (pane %s)", err, it.a.WindowName, old)
 			}
 		}
@@ -367,7 +367,7 @@ func openInRex(dst rexMux, session string, key *string, it moveItem) (block, pid
 	if err != nil {
 		return "", "", fmt.Errorf("opening %s in Rex: %w", it.a.WindowName, err)
 	}
-	pid, ok := dst.waitForeground(block,it.a.Kind)
+	pid, ok := waitAgent(dst, block, it.a.Kind)
 	if !ok {
 		if cerr := dst.close(block); cerr != nil {
 			return "", "", fmt.Errorf("%s did not start in Rex (%s), and its block %s did not close (%v): %w", it.a.WindowName, it.line, block, cerr, errMayRunInRex)
@@ -404,12 +404,13 @@ func waitFor(ok func() bool) bool {
 	}
 }
 
-// waitAgent waits for an agent of kind to run under the pid paneProc returns,
+// waitAgent waits for an agent of kind to run in the pane,
 // and to still run moveSettle later (a resume that fails exits at once).
-func waitAgent(paneProc func() string, kind agent.Kind) (string, bool) {
+func waitAgent(m Mux, id string, kind agent.Kind) (string, bool) {
 	var pid string
 	found := func() bool {
-		p, k := snapshotProcs().agentPID(paneProc())
+		root, _ := m.panePID(id)
+		p, k := snapshotProcs().paneAgent(m, root)
 		pid = p
 		return p != "" && k == kind
 	}

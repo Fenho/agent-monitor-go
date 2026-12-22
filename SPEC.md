@@ -299,8 +299,8 @@ reports, the workflow and the board are shared, behind one multiplexer seam.
 - **Panes:** a pane is a terminal block, its id the full block id; a session's
   key is its id (labels can repeat), shown by its label. Windows count from 1 in
   session order, panes from 0 in layout order. Listing: `rex ls`, `rex session
-  inspect`, and per block `rex block call process` (pid of the program Rex
-  started, cwd of the foreground one) and `title`. A listing fails unless every
+  inspect`, and per block `rex block call process` (foreground pid and cwd,
+  falling back to the initial program for a missing cwd) and `title`. A listing fails unless every
   session was read.
 - **Data:** `$DATA_DIR/rex/` holds Rex's stages, stage-events, reports,
   prompts, `seen` and `codex-sessions` (`<block id>\t<value>` lines) and
@@ -315,7 +315,13 @@ reports, the workflow and the board are shared, behind one multiplexer seam.
   "turn on Remote Control in Rex > Settings > General". A pane is never
   "visible": `DONE` clears on jump or a new prompt.
 - **dispatch / handoff:** `rex window new <name> -s <session> -c <dir>
-  --focus=false -- $SHELL -ic 'exec <command>'`, then start `agent-monitor
+  --focus=false -- $SHELL -ic '<command>; …; exec "$SHELL" -i'`. The CLI
+  runs in front. The launcher resumes stopped jobs with `fg` before replacing
+  itself with the interactive shell on exit, preserving the block and folder
+  even on nonzero exit. Background attach and move use the same launcher.
+  Dispatch and handoff verify the expected agent is still running after 3 s
+  before writing or moving records. On failed startup they close the new
+  block and return an error. On success they start `agent-monitor
   --backend rex watch` detached (setsid, stdio to /dev/null; its lock keeps
   one). handoff opens the new window with the old window's name, moves the
   role, journal lines, report, state file and codex-session line to the new
@@ -326,8 +332,9 @@ reports, the workflow and the board are shared, behind one multiplexer seam.
   is only saved for the dashboard. watch ends when `rex ls` fails three times in
   a row, and has no copy-mode check.
 - **Claude background sessions** open in a new Rex window with `claude attach`.
-- **Not done under Rex:** one board of tmux and Rex agents together, resuming
-  Codex or agy after a Rex restart (Rex resumes Claude), `save`/`restore`.
+- **Restart:** Rex resumes Claude via its SessionStart hook. On macOS the watcher
+  reports foreground Codex and agy conversations to Rex for resume.
+- **Not done under Rex:** one board of tmux and Rex agents together, `save`/`restore`.
 - **move `<tmux session>` [--yes]:** reads tmux and acts on Rex through its own
   backend values, whatever backend is in use. Refuses when Rex isn't running,
   when it runs inside the session (process ancestry, or the Codex thread in a
@@ -345,7 +352,7 @@ reports, the workflow and the board are shared, behind one multiplexer seam.
   last: read its role and report; look at its screen and foreground again
   (busy: stop, it keeps running); `set-option -p remain-on-exit on`; SIGTERM and
   wait for the pid to go; open it (`rex session new <name> --window <window>` the
-  first time, else `rex window new`) with `$SHELL -ic 'exec <resume>'`, where the
+  first time, else `rex window new`) with the same shell launcher, where the
   resume command keeps the CLI's permission mode, model, effort and settings
   flags; wait for an agent of that kind to run in the block and still run 3 s
   later. On failure: close the block (if that fails, stop without resuming in

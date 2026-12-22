@@ -143,6 +143,18 @@ func (t procTree) ancestors(pid string) []string {
 	return chain
 }
 
+// Rex already reports the foreground process. Searching its descendants
+// could pick up an agent suspended under a shell. tmux gives us the root.
+func (t procTree) paneAgent(m Mux, pid string) (string, agent.Kind) {
+	if m.Name() == "rex" {
+		if kind := classifyCmd(t.cmd[pid]); kind != "" {
+			return pid, kind
+		}
+		return "", ""
+	}
+	return t.agentPID(pid)
+}
+
 // agentPID returns pid or its shallowest descendant that is a supported agent
 // process, along with its kind, or ("", "") if there is none.
 func (t procTree) agentPID(pid string) (string, agent.Kind) {
@@ -358,7 +370,7 @@ func scan(m Mux, stateDir, dataDir string, readOnly bool, reports resumeCache) (
 		if p.dead {
 			continue // its pid may belong to another process by now
 		}
-		apid, kind := procs.agentPID(p.pid)
+		apid, kind := procs.paneAgent(m, p.pid)
 		if apid == "" {
 			continue
 		}

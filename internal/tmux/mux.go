@@ -30,8 +30,8 @@ type Mux interface {
 	// restart runs cmd in pane id instead of what runs there, and returns the
 	// pane it now runs in (tmux: the same one).
 	restart(id, dir, cmd string) (string, error)
-	typeText(id, text string) error
-	enter(id string) error
+	typeText(id, text string) (string, error)
+	enter(id, pid string) error
 	focus(key, id string) error
 	showSession(key string) error
 	close(id string) error
@@ -114,12 +114,12 @@ func (tmuxMux) restart(id, dir, cmd string) (string, error) {
 	return id, err
 }
 
-func (tmuxMux) typeText(id, text string) error {
+func (tmuxMux) typeText(id, text string) (string, error) {
 	_, err := tmuxOut("send-keys", "-t", id, "-l", text)
-	return err
+	return "", err
 }
 
-func (tmuxMux) enter(id string) error {
+func (tmuxMux) enter(id, pid string) error {
 	_, err := tmuxOut("send-keys", "-t", id, "Enter")
 	return err
 }
@@ -248,7 +248,7 @@ func ThreadPane(id string) string {
 			procs := snapshotProcs()
 			var b strings.Builder
 			for _, p := range panes {
-				if _, k := procs.agentPID(p.pid); k == agent.KindCodex {
+				if _, k := procs.paneAgent(m, p.pid); k == agent.KindCodex {
 					b.WriteString(p.id + "\t" + p.title + "\n")
 				}
 			}

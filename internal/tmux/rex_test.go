@@ -121,7 +121,7 @@ func TestRexWorkflow(t *testing.T) {
 		t.Errorf("typed %q", sent)
 	}
 	n := len(calls)
-	if n < 2 || !slices.Equal(calls[n-2], []string{r, "send", "-s", rexSess, "-b", rexClaude}) || !slices.Equal(calls[n-1], []string{r, "send-key", "enter", "-s", rexSess, "-b", rexClaude}) {
+	if n < 3 || !slices.Equal(calls[n-3], []string{r, "send", "-s", rexSess, "-b", rexClaude}) || !slices.Equal(calls[n-1], []string{r, "send-key", "enter", "-s", rexSess, "-b", rexClaude}) {
 		t.Errorf("report calls: %q", calls)
 	}
 
@@ -336,5 +336,60 @@ func TestOtherPaneDirsSeesBothBackends(t *testing.T) {
 		if err != nil || !slices.Contains(dirs, "/tmp/work") || !slices.Contains(dirs, "/tmp/tm") {
 			t.Errorf("%s: dirs = %q, %v", m.Name(), dirs, err)
 		}
+	}
+}
+
+func TestRexQuitDuringPaste(t *testing.T) {
+	f, _ := newRexFake(t, "", "")
+	pid, err := mux.typeText(rexClaude, "message")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.on("rex", "--autostart=false block call process", `{"foreground":{"pid":99,"name":"zsh"}}`)
+	if err := mux.enter(rexClaude, pid); err != errNotAgent {
+		t.Fatalf("enter: %v", err)
+	}
+	for _, c := range f.calls("rex") {
+		if slices.Contains(c, "send-key") {
+			t.Fatal("submitted to shell")
+		}
+	}
+}
+
+func TestRexFailedWorkerStart(t *testing.T) {
+	f, data := newRexFake(t, "", "")
+	old, settle := moveWait, moveSettle
+	moveWait, moveSettle = 0, 0
+	t.Cleanup(func() { moveWait, moveSettle = old, settle })
+	// The requested CLI exists, but is suspended under the foreground shell.
+	f.on("ps", "-axo", "75206 1 zsh\\n88 75206 claude\\n")
+	w := Worker{CLI: "claude"}
+	if _, err := Dispatch(data, rexClaude, "cx-new", t.TempDir(), "task", w); err == nil || !strings.Contains(err.Error(), "did not start") {
+		t.Fatalf("dispatch: %v", err)
+	}
+	if agent.ReadReport(agent.ReportsDir(data), "block:new") != nil {
+		t.Fatal("recorded failed dispatch")
+	}
+	if err := agent.WriteReport(agent.ReportsDir(data), rexCodex, agent.Report{Task: "cx"}); err != nil {
+		t.Fatal(err)
+	}
+	writeLines(t, filepath.Join(data, "prompts", rexSess+"-cx-1.md"), "task")
+	if _, err := Handoff(data, rexClaude, "cx", w); err == nil || !strings.Contains(err.Error(), "did not start") {
+		t.Fatalf("handoff: %v", err)
+	}
+	if agent.ReadReport(agent.ReportsDir(data), rexCodex) == nil {
+		t.Fatal("lost old worker")
+	}
+	closed := 0
+	for _, c := range f.calls("rex") {
+		if slices.Contains(c, "close") {
+			closed++
+			if c[len(c)-1] != "block:new" {
+				t.Fatalf("closed %v", c)
+			}
+		}
+	}
+	if closed != 2 {
+		t.Fatalf("closed %d failed windows", closed)
 	}
 }

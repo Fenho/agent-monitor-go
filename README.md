@@ -162,7 +162,11 @@ it the dashboard stays open and says so. Differences from tmux:
   `codex-sessions`, `watch.lock`); `scorecard.md` is shared. Each backend prunes
   only its own records, so neither deletes the other's.
 - A record is dropped only when its block is closed, not when the agent in it
-  stops. A worker keeps its role even if Rex restores only a shell.
+  stops. Quit an agent launched by dispatch, handoff, move or background
+  attach and you get an interactive shell in the same folder. Start another
+  agent there to keep the role and record. During the original launch,
+  Ctrl+Z in zsh brings the stopped job back to the foreground. Shipping
+  still closes the block. Existing tabs keep their original launch behavior.
 - `DONE` clears when you jump to the agent from the dashboard or give it a new
   prompt, not when you look at its pane: Rex doesn't say which block is on screen.
 - `dispatch` opens the worker's window without focusing it, through

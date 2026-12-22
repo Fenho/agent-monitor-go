@@ -354,17 +354,13 @@ func (r rexMux) newWindow(key, name, dir string, cmd ...string) (string, error) 
 		return id, err
 	}
 	cli, _, _ := strings.Cut(cmd[0], " ")
-	if _, ok := r.waitForeground(id, classifyCmd(cli)); !ok {
+	if _, ok := waitAgent(r, id, classifyCmd(cli)); !ok {
 		if err := r.close(id); err != nil {
 			return "", fmt.Errorf("%s did not start in %s and closing it failed: %w", cli, id, err)
 		}
 		return "", fmt.Errorf("%s did not start in Rex window %q", cli, name)
 	}
 	return id, nil
-}
-
-func (r rexMux) waitForeground(id string, kind agent.Kind) (string, bool) {
-	return waitAgent(func() string { pid, _ := r.panePID(id); return pid }, kind)
 }
 
 func (r rexMux) openWindow(key, name, dir string, cmd ...string) (string, error) {
@@ -447,20 +443,28 @@ func (r rexMux) restart(id, dir, cmd string) (string, error) {
 
 // typeText types only into a block whose foreground program is an agent CLI:
 // a shell would run the text as a command, also with an agent suspended under it.
-func (r rexMux) typeText(id, text string) error {
-	_, fg, err := process(id)
+func (r rexMux) typeText(id, text string) (string, error) {
+	pid, err := r.panePID(id)
+	if err != nil {
+		return "", err
+	}
+	if pid == "" || classifyCmd(snapshotProcs().cmd[pid]) == "" {
+		return "", errNotAgent
+	}
+	_, err = blockOut(text, id, "send")
+	return pid, err
+}
+
+func (r rexMux) enter(id, pid string) error {
+	// The CLI may have quit during the paste delay.
+	current, err := r.panePID(id)
 	if err != nil {
 		return err
 	}
-	if fg.pid() == "" || classifyCmd(snapshotProcs().cmd[fg.pid()]) == "" {
+	if current == "" || current != pid {
 		return errNotAgent
 	}
-	_, err = blockOut(text, id, "send")
-	return err
-}
-
-func (r rexMux) enter(id string) error {
-	_, err := blockOut("", id, "send-key", "enter")
+	_, err = blockOut("", id, "send-key", "enter")
 	return err
 }
 

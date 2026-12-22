@@ -128,7 +128,7 @@ func rememberCodexSession(paneID, sessionID string) error {
 	if err != nil {
 		return err
 	}
-	pid, kind := snapshotProcs().agentPID(panePID)
+	pid, kind := snapshotProcs().paneAgent(mux, panePID)
 	if kind != agent.KindCodex {
 		return nil
 	}
@@ -250,7 +250,7 @@ func MarkWindowSeen(stateDir, paneID string) error {
 		if wp.pid == "" {
 			continue
 		}
-		if apid, kind := procs.agentPID(wp.pid); kind == agent.KindAntigravity {
+		if apid, kind := procs.paneAgent(mux, wp.pid); kind == agent.KindAntigravity {
 			agyPIDs = append(agyPIDs, apid)
 		}
 	}

@@ -242,12 +242,16 @@ func Dispatch(dataDir, callerPane, name, dir, prompt string, w Worker) (string, 
 	if err := os.WriteFile(file, []byte(prompt+"\n\n"+workerProtocol(exe, name)), 0o644); err != nil {
 		return "", err
 	}
+	started := time.Now().Unix()
 	pane, err := mux.newWindow(key, name, dir, cmd)
 	if err != nil {
 		return "", err
 	}
 	startWatch()
-	rec := agent.Report{Session: session, Window: name, Task: name, CLI: w.CLI, Model: w.Model, Effort: w.Effort, Type: w.Type, Dispatched: time.Now().Unix()}
+	rec := agent.Report{Session: session, Window: name, Task: name, CLI: w.CLI, Model: w.Model, Effort: w.Effort, Type: w.Type, Dispatched: started}
+	if mux.Name() == "rex" {
+		mergeStartupReport(&rec, agent.ReadReport(agent.ReportsDir(dataDir), pane))
+	}
 	if real, err := filepath.EvalSymlinks(dir); err == nil { // ship may clean this directory up; without a record it never does
 		rec.Dir = real
 	}
@@ -255,6 +259,18 @@ func Dispatch(dataDir, callerPane, name, dir, prompt string, w Worker) (string, 
 		return "", fmt.Errorf("worker launched in %s but its record was not written: %w", pane, err)
 	}
 	return fmt.Sprintf("dispatched %s → %s:%s (%s); it reports back to this pane", name, session, name, pane), nil
+}
+
+// The new Rex worker can already report while we verify startup. Keep its
+// message and add its counts to the previous worker's on handoff.
+func mergeStartupReport(rec, early *agent.Report) {
+	if early == nil {
+		return
+	}
+	rec.Status, rec.Msg, rec.TS = early.Status, early.Msg, early.TS
+	rec.Rounds += early.Rounds
+	rec.Blocked += early.Blocked
+	rec.Waited += early.Waited
 }
 
 func safeName(s string) string { return strings.ReplaceAll(s, "/", "_") }
@@ -311,7 +327,7 @@ func Handoff(dataDir, callerPane, name string, w Worker) (string, error) {
 	if err := os.WriteFile(file, []byte(takeoverPrompt(string(b), from)+"\n\n"+workerProtocol(exe, name)), 0o644); err != nil {
 		return "", err
 	}
-	nu, rerr := mux.restart(pane, dir, cmd)
+	nu, early, rerr := mux.restart(pane, dir, cmd)
 	if nu == "" {
 		return "", rerr
 	}
@@ -320,6 +336,7 @@ func Handoff(dataDir, callerPane, name string, w Worker) (string, error) {
 	r := *old
 	r.CLI, r.Model, r.Effort = handedOff(old.CLI, w.CLI), handedOff(old.Model, w.Model), handedEffort(old.Effort, w.Effort)
 	r.Status, r.Msg, r.TS = "", "", time.Time{}
+	mergeStartupReport(&r, early)
 	if err := agent.WriteReport(agent.ReportsDir(dataDir), key, r); err != nil {
 		return "", fmt.Errorf("worker restarted in %s but its record was not updated: %w", pane, err)
 	}

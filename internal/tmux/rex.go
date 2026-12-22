@@ -419,26 +419,27 @@ func execArgv(cmd []string) []string {
 // restart: Rex can't respawn a block, so cmd starts in a new window of the
 // same name, the old block's records move to the new one, and the old block
 // closes.
-func (r rexMux) restart(id, dir, cmd string) (string, error) {
+func (r rexMux) restart(id, dir, cmd string) (string, *agent.Report, error) {
 	key, _, window, err := r.locate(id)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	nu, err := r.newWindow(key, window, dir, cmd)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
+	early := agent.ReadReport(agent.ReportsDir(r.dataDir), nu)
 	if err := agent.MovePane(r.dataDir, r.dataDir, r.stateDir, id, nu); err != nil {
 		_ = agent.MovePane(r.dataDir, r.dataDir, r.stateDir, nu, id) // put back what moved
 		if cerr := r.close(nu); cerr != nil {
-			return "", fmt.Errorf("moving records to %s: %w; and closing it: %v", nu, err, cerr)
+			return "", nil, fmt.Errorf("moving records to %s: %w; and closing it: %v", nu, err, cerr)
 		}
-		return "", fmt.Errorf("moving records to %s (closed again): %w", nu, err)
+		return "", nil, fmt.Errorf("moving records to %s (closed again): %w", nu, err)
 	}
 	if err := r.close(id); err != nil {
-		return nu, fmt.Errorf("restarted in %s, but the old block %s did not close: %w", nu, id, err)
+		return nu, early, fmt.Errorf("restarted in %s, but the old block %s did not close: %w", nu, id, err)
 	}
-	return nu, nil
+	return nu, early, nil
 }
 
 // typeText types only into a block whose foreground program is an agent CLI:

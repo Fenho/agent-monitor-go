@@ -28,8 +28,8 @@ type Mux interface {
 	// cmd: one shell command line, or several words passed as they are.
 	newWindow(key, name, dir string, cmd ...string) (string, error)
 	// restart runs cmd in pane id instead of what runs there, and returns the
-	// pane it now runs in (tmux: the same one).
-	restart(id, dir, cmd string) (string, error)
+	// pane it now runs in and any report filed in the new block during startup.
+	restart(id, dir, cmd string) (string, *agent.Report, error)
 	typeText(id, text string) (string, error)
 	enter(id, pid string) error
 	focus(key, id string) error
@@ -109,9 +109,9 @@ func (tmuxMux) newWindow(key, name, dir string, cmd ...string) (string, error) {
 	return tmuxOut(append([]string{"new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "=" + key + ":", "-n", name, "-c", dir}, cmd...)...)
 }
 
-func (tmuxMux) restart(id, dir, cmd string) (string, error) {
+func (tmuxMux) restart(id, dir, cmd string) (string, *agent.Report, error) {
 	_, err := tmuxOut("respawn-pane", "-k", "-t", id, "-c", dir, cmd)
-	return id, err
+	return id, nil, err
 }
 
 func (tmuxMux) typeText(id, text string) (string, error) {

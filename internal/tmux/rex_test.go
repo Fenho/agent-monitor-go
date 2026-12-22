@@ -393,3 +393,24 @@ func TestRexFailedWorkerStart(t *testing.T) {
 		t.Fatalf("closed %d failed windows", closed)
 	}
 }
+
+func TestRexHandoffKeepsEarlyReport(t *testing.T) {
+	_, data := newRexFake(t, "", "")
+	old := moveSettle
+	moveSettle = 0
+	t.Cleanup(func() { moveSettle = old })
+	dir := agent.ReportsDir(data)
+	writeLines(t, filepath.Join(data, "prompts", rexSess+"-cx-1.md"), "task")
+	if err := agent.WriteReport(dir, rexCodex, agent.Report{Task: "cx", Rounds: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := agent.WriteReport(dir, "block:new", agent.Report{Status: "done", Msg: "ready", Rounds: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Handoff(data, rexClaude, "cx", Worker{CLI: "claude"}); err != nil {
+		t.Fatal(err)
+	}
+	if rec := agent.ReadReport(dir, "block:new"); rec == nil || rec.Rounds != 2 || rec.Task != "cx" || rec.Msg != "ready" || rec.Status != "done" {
+		t.Fatalf("record: %+v", rec)
+	}
+}

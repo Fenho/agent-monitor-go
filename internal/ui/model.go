@@ -52,6 +52,7 @@ type Model struct {
 	shipping       string               // pane id awaiting a verdict to ship
 	shipped        map[string]shipState // panes hidden after y/r until a post-ship refresh omits them
 	exit           tea.Cmd              // quit or jump waiting for unfinished ships
+	exiting        bool                 // input locked while waiting to exit or running a quit/jump cmd
 	seq            int                  // orders refreshes against ships
 	appliedSeq     int                  // newest sequenced refresh applied
 	stickyStage    int                  // preferred board column while moving vertically across project rows
@@ -227,6 +228,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.nextRefresh()
 
 	case jumpFailedMsg:
+		m.exiting = false
 		m.saveErr = msg.err
 		return m, m.nextRefresh()
 
@@ -236,6 +238,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.saveErr = msg.err
 			m.dropShipped(msg.pane)
 			m.exit = nil
+			m.exiting = false
 			m.clamp()
 			return m, m.nextRefresh()
 		}
@@ -244,6 +247,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if err := agent.SaveStages(stagesPath(m.cfg), m.stages, m.livePanes()); err != nil {
 			m.saveErr = fmt.Errorf("saving stages: %w", err)
 			m.exit = nil
+			m.exiting = false
 		}
 		m.seq = max(1, m.seq) + 1
 		if _, ok := m.shipped[msg.pane]; ok {
@@ -281,7 +285,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if k == "ctrl+c" {
 		return m, tea.Quit
 	}
-	if m.exit != nil {
+	if m.exiting {
 		return m, nil
 	}
 	m.shipNote = ""
@@ -397,6 +401,7 @@ func (m Model) shippingInFlight() bool {
 }
 
 func (m Model) quitOrWait(cmd tea.Cmd) (tea.Model, tea.Cmd) {
+	m.exiting = true
 	if m.shippingInFlight() {
 		m.exit = cmd
 		return m, nil

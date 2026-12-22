@@ -243,11 +243,12 @@ func TestGridAddress(t *testing.T) {
 	}
 	run := func(name string, steps ...step) {
 		t.Helper()
+		cur := m
 		for _, s := range steps {
-			next, cmd := m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s.key)})
-			m = next.(Model)
-			if (cmd != nil) != s.jumps || m.digits != s.digits {
-				t.Fatalf("%s: after %q jumps=%v digits=%q", name, s.key, cmd != nil, m.digits)
+			next, cmd := cur.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s.key)})
+			cur = next.(Model)
+			if (cmd != nil) != s.jumps || cur.digits != s.digits {
+				t.Fatalf("%s: after %q jumps=%v digits=%q", name, s.key, cmd != nil, cur.digits)
 			}
 		}
 	}
@@ -993,4 +994,157 @@ func TestTwoShipsAtOnceSelection(t *testing.T) {
 	if _, ok := finalCmd().(tea.QuitMsg); !ok {
 		t.Fatal("expected tea.QuitMsg after second ship finished")
 	}
+}
+
+func TestJumpLocksInputUntilDone(t *testing.T) {
+	profile := lipgloss.ColorProfile()
+	t.Cleanup(func() { lipgloss.SetColorProfile(profile) })
+	lipgloss.SetColorProfile(termenv.Ascii)
+
+	setupRex := func(t *testing.T, failFocus bool) Model {
+		t.Helper()
+		d := t.TempDir()
+		t.Setenv("REX_BIN_DIR", d)
+		t.Setenv("AGENT_MONITOR_REX_SOCKET", "")
+		focusLine := ` "focus -s") exit 0 ;;`
+		if failFocus {
+			focusLine = ` "focus -s") echo "focus denied" >&2; exit 1 ;;`
+		}
+		script := "#!/bin/sh\ncase \"$2 $3\" in\n" +
+			` "ls --json") echo '{"sessions":[{"session_id":"session:test"}]}' ;;` + "\n" +
+			` "block ls") echo '{"blocks":[{"block_id":"block:orch"},{"block_id":"block:w1"},{"block_id":"block:w2"}]}' ;;` + "\n" +
+			focusLine + "\n" +
+			" *) exit 1 ;;\nesac\n"
+		if err := os.WriteFile(filepath.Join(d, "rex"), []byte(script), 0755); err != nil {
+			t.Fatal(err)
+		}
+		tmux.Use(tmux.NewRex(d, d, "block:orch", ""))
+		t.Cleanup(func() { tmux.Use(tmux.NewTmux()) })
+
+		m := New(Config{DataDir: d, StateDir: t.TempDir(), MinColW: 24})
+		m.w, m.h, m.loaded = 120, 30, true
+		m.stages["block:orch"] = agent.Orchestrator
+		done := &agent.Report{Status: agent.StatusDone}
+		m.projects = []agent.Project{{
+			Session:    "alpha",
+			SessionKey: "session:test",
+			Agents: []agent.Agent{
+				{PaneID: "block:orch", SessionKey: "session:test", Label: "orch"},
+				{PaneID: "block:w1", SessionKey: "session:test", Label: "worker-one", State: state.Done, Report: done},
+				{PaneID: "block:w2", SessionKey: "session:test", Label: "worker-two", State: state.Done, Report: done},
+			},
+		}}
+		return m
+	}
+
+	assertInputLockedExceptCtrlC := func(t *testing.T, m Model, phase string) {
+		t.Helper()
+		// Navigate to worker-two and try f then y while the jump cmd is still running.
+		for _, k := range []string{"l", "f", "y"} {
+			next, cmd := m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)})
+			m = next.(Model)
+			if cmd != nil {
+				t.Fatalf("%s: key %q produced unexpected cmd while jump running", phase, k)
+			}
+		}
+		if m.shipping != "" || m.shippingInFlight() || m.isShipped("block:w2") {
+			t.Fatalf("%s: input was not locked while jump ran (shipping=%q shipped=%v)", phase, m.shipping, m.shipped)
+		}
+		_, ctrlCmd := m.handleKey(tea.KeyMsg{Type: tea.KeyCtrlC})
+		if ctrlCmd == nil {
+			t.Fatalf("%s: ctrl+c must still quit while jump runs", phase)
+		}
+		if _, ok := ctrlCmd().(tea.QuitMsg); !ok {
+			t.Fatalf("%s: ctrl+c did not emit tea.QuitMsg", phase)
+		}
+	}
+
+	t.Run("deferred jump after ship locks input and unlocks on failure", func(t *testing.T) {
+		for _, failFocus := range []bool{false, true} {
+			m := setupRex(t, failFocus)
+			// Ship block:w1, then jump to block:orch (00) while block:w1 is shipping.
+			m = press(m, "l", "f", "y", "0")
+			next, waitCmd := m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("0")})
+			m = next.(Model)
+			if waitCmd != nil || !strings.Contains(m.View(), "finishing ship…") {
+				t.Fatal("expected jump to wait for unfinished ship")
+			}
+
+			// Ship finishes and launches the deferred jump cmd.
+			next, jumpCmd := m.Update(shippedMsg{pane: "block:w1"})
+			m = next.(Model)
+			if jumpCmd == nil {
+				t.Fatal("expected deferred jumpCmd after ship finished")
+			}
+			// Input must stay locked (except ctrl+c) while jumpCmd is still running.
+			assertInputLockedExceptCtrlC(t, m, "deferred jump in flight")
+
+			msg := jumpCmd()
+			if !failFocus {
+				if _, ok := msg.(tea.QuitMsg); !ok {
+					t.Fatalf("expected tea.QuitMsg on successful deferred jump, got %T", msg)
+				}
+				t.Log("deferred jump locked input (f then y ignored; ctrl+c allowed) until jump emitted tea.QuitMsg")
+				continue
+			}
+
+			// Jump failed: feeding jumpFailedMsg must unlock input and display the error.
+			next, refreshCmd := m.Update(msg)
+			m = next.(Model)
+			if refreshCmd == nil {
+				t.Fatal("expected refreshCmd after failed jump")
+			}
+			v := m.View()
+			if !strings.Contains(v, "going to orch") {
+				t.Fatalf("missing jump failure error in view:\n%s", v)
+			}
+			// Input is unlocked again: f on block:w2 opens the ship prompt.
+			m = press(m, "f")
+			if m.shipping != "block:w2" {
+				t.Fatalf("input stayed locked after failed deferred jump: shipping=%q", m.shipping)
+			}
+			t.Logf("failed deferred jump unlocked input and showed error %q", m.saveErr)
+		}
+	})
+
+	t.Run("ordinary jump with no ship running locks input and unlocks on failure", func(t *testing.T) {
+		for _, failFocus := range []bool{false, true} {
+			m := setupRex(t, failFocus)
+			// Jump to block:orch (selected at 0,0) with no ship running.
+			next, jumpCmd := m.handleKey(tea.KeyMsg{Type: tea.KeyEnter})
+			m = next.(Model)
+			if jumpCmd == nil {
+				t.Fatal("expected immediate jumpCmd when no ship is running")
+			}
+			if strings.Contains(m.View(), "finishing ship…") {
+				t.Fatalf("ordinary jump with no ship running must not show finishing ship…:\n%s", m.View())
+			}
+
+			// While jumpCmd is running, f then y must not start a ship.
+			assertInputLockedExceptCtrlC(t, m, "ordinary jump in flight")
+
+			msg := jumpCmd()
+			if !failFocus {
+				if _, ok := msg.(tea.QuitMsg); !ok {
+					t.Fatalf("expected tea.QuitMsg on successful ordinary jump, got %T", msg)
+				}
+				t.Log("ordinary jump locked input (f then y ignored; ctrl+c allowed) until jump emitted tea.QuitMsg")
+				continue
+			}
+
+			next, refreshCmd := m.Update(msg)
+			m = next.(Model)
+			if refreshCmd == nil {
+				t.Fatal("expected refreshCmd after failed ordinary jump")
+			}
+			if !strings.Contains(m.View(), "going to orch") {
+				t.Fatalf("missing ordinary jump failure error in view:\n%s", m.View())
+			}
+			m = press(m, "l", "f")
+			if m.shipping != "block:w1" {
+				t.Fatalf("input stayed locked after failed ordinary jump: shipping=%q", m.shipping)
+			}
+			t.Logf("failed ordinary jump unlocked input and showed error %q", m.saveErr)
+		}
+	})
 }

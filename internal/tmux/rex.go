@@ -206,7 +206,7 @@ func (r rexMux) listPanes() ([]pane, error) {
 					p.owner = owner
 				}
 			}
-			p.pid, p.command, p.path = child.pid(), fg.Name, fg.Cwd
+			p.pid, p.command, p.path = fg.pid(), fg.Name, fg.Cwd
 			if p.path == "" {
 				p.path = child.Cwd
 			}
@@ -346,10 +346,28 @@ func (r rexMux) findWindow(key, name string) (string, string, error) {
 	return "", "", fmt.Errorf("no window %q", name)
 }
 
-// newWindow runs cmd through an interactive shell, for the user's environment
-// (a server started at login has no ~/.zshrc variables), with exec so Rex
-// sees the CLI itself.
+// A live block can be just the shell. Verify a worker before dispatch
+// records it or handoff moves the old records and closes the old block.
 func (r rexMux) newWindow(key, name, dir string, cmd ...string) (string, error) {
+	id, err := r.openWindow(key, name, dir, cmd...)
+	if err != nil || len(cmd) > 1 { // background attach uses separate argv
+		return id, err
+	}
+	cli, _, _ := strings.Cut(cmd[0], " ")
+	if _, ok := r.waitForeground(id, classifyCmd(cli)); !ok {
+		if err := r.close(id); err != nil {
+			return "", fmt.Errorf("%s did not start in %s and closing it failed: %w", cli, id, err)
+		}
+		return "", fmt.Errorf("%s did not start in Rex window %q", cli, name)
+	}
+	return id, nil
+}
+
+func (r rexMux) waitForeground(id string, kind agent.Kind) (string, bool) {
+	return waitAgent(func() string { pid, _ := r.panePID(id); return pid }, kind)
+}
+
+func (r rexMux) openWindow(key, name, dir string, cmd ...string) (string, error) {
 	var w struct {
 		Blocks []string `json:"block_ids"`
 	}
@@ -386,8 +404,9 @@ func (r rexMux) newSession(label, window, dir string, cmd ...string) (key, block
 	return s.ID, s.Windows[0].Blocks[0], nil
 }
 
-// execArgv runs cmd (one shell line, or words passed as they are) as
-// `$SHELL -ic "exec <line>"`.
+// Read interactive startup files for the agent. Keep the block and its
+// records after exit. Resume a stopped job before replacing its parent
+// shell, since exec would discard the job table.
 func execArgv(cmd []string) []string {
 	line := cmd[0]
 	if len(cmd) > 1 {
@@ -397,7 +416,8 @@ func execArgv(cmd []string) []string {
 		}
 		line = strings.Join(q, " ")
 	}
-	return []string{cmp.Or(os.Getenv("SHELL"), "/bin/zsh"), "-ic", "exec " + line}
+	shell := cmp.Or(os.Getenv("SHELL"), "/bin/zsh")
+	return []string{shell, "-ic", line + `; while [ -n "$(jobs -s)" ]; do fg; done; exec ` + shellQuote(shell) + " -i"}
 }
 
 // restart: Rex can't respawn a block, so cmd starts in a new window of the
@@ -497,8 +517,8 @@ func (r rexMux) visible(string) bool { return false }
 func (r rexMux) busy(string) bool    { return false }
 
 func (r rexMux) panePID(id string) (string, error) {
-	child, _, err := process(id)
-	return child.pid(), err
+	_, fg, err := process(id)
+	return fg.pid(), err
 }
 
 func (r rexMux) optFile(opt string) string {

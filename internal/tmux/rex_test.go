@@ -33,9 +33,10 @@ func newRexFake(t *testing.T, from, client string) (*fake, string) {
 		r+"block call process -s "+rexSess+" -b "+rexCodex, "@"+td+"/process-codex.json",
 		r+"block call title -s "+rexSess+" -b "+rexClaude, "@"+td+"/title-claude.json",
 		r+"block call title -s "+rexSess+" -b "+rexCodex, "@"+td+"/title-codex.json",
+		r+"block call process -s "+rexSess+" -b block:new", `{"child":{"pid":99},"foreground":{"pid":75206}}`,
 		r+"window new", `{"window_id":"window:n","block_ids":["block:new"],"revision":3}`,
 		r+"-C bad", "!fail")
-	f.on("ps", "-axo", "75205 1 claude\\n76399 1 codex\\n")
+	f.on("ps", "-axo", "75205 1 claude\\n75206 99 claude\\n76399 1 codex\\n")
 	Use(NewRex(data, t.TempDir(), from, client))
 	watched := 0
 	startWatch = func() { watched++ }
@@ -79,6 +80,9 @@ func TestRexScan(t *testing.T) {
 }
 
 func TestRexWorkflow(t *testing.T) {
+	old := moveSettle
+	moveSettle = 0
+	t.Cleanup(func() { moveSettle = old })
 	f, data := newRexFake(t, "", "")
 	dir := t.TempDir()
 	r := "--autostart=false"
@@ -93,7 +97,7 @@ func TestRexWorkflow(t *testing.T) {
 	}
 	calls := f.calls("rex")
 	if want := []string{r, "window", "new", "fix-it", "-s", rexSess, "-c", dir, "--focus=false", "--json", "--",
-		"/bin/zsh", "-ic", `exec claude --permission-mode auto -n 'fix-it' "$(cat '` + prompts[0] + `')"`}; !slices.EqualFunc(calls, [][]string{want}, slices.Equal) && !slices.ContainsFunc(calls, func(c []string) bool { return slices.Equal(c, want) }) {
+		"/bin/zsh", "-ic", `claude --permission-mode auto -n 'fix-it' "$(cat '` + prompts[0] + `')"; while [ -n "$(jobs -s)" ]; do fg; done; exec '/bin/zsh' -i`}; !slices.EqualFunc(calls, [][]string{want}, slices.Equal) && !slices.ContainsFunc(calls, func(c []string) bool { return slices.Equal(c, want) }) {
 		t.Errorf("window new not sent as %q:\n%q", want, calls)
 	}
 	if r := agent.ReadReport(agent.ReportsDir(data), "block:new"); r == nil || r.Session != "proj" {
@@ -123,7 +127,7 @@ func TestRexWorkflow(t *testing.T) {
 
 	// A report aimed at a shell is saved, not typed.
 	_ = os.Remove(filepath.Join(f.dir, "stdin"))
-	f.on("ps", "-axo", "76399 1 codex\\n75205 1 -zsh\\n")
+	f.on("ps", "-axo", "76399 1 codex\\n75205 1 -zsh\\n75206 99 claude\\n")
 	out, err := Report(data, rexCodex, "blocked", "need $(whoami)")
 	if err != nil {
 		t.Fatal(err)
@@ -314,7 +318,10 @@ func TestRexNoTypingOverSuspendedAgent(t *testing.T) {
 	if err != nil || !strings.Contains(out, "runs no agent now") {
 		t.Errorf("Report = %q, %v", out, err)
 	}
-	if slices.ContainsFunc(f.calls("rex"), func(c []string) bool { return slices.Contains(c, "send") }) {
+	if rec := agent.ReadReport(agent.ReportsDir(data), rexCodex); rec == nil || rec.Msg != "x $(whoami)" {
+		t.Fatalf("missing saved report: %+v", rec)
+	}
+	if slices.ContainsFunc(f.calls("rex"), func(c []string) bool { return slices.Contains(c, "send") || slices.Contains(c, "send-key") }) {
 		t.Error("typed into the shell")
 	}
 }

@@ -362,12 +362,12 @@ func openInRex(dst rexMux, session string, key *string, it moveItem) (block, pid
 	if *key == "" {
 		*key, block, err = dst.newSession(session, it.a.WindowName, it.dir, it.line)
 	} else {
-		block, err = dst.newWindow(*key, it.a.WindowName, it.dir, it.line)
+		block, err = dst.openWindow(*key, it.a.WindowName, it.dir, it.line)
 	}
 	if err != nil {
 		return "", "", fmt.Errorf("opening %s in Rex: %w", it.a.WindowName, err)
 	}
-	pid, ok := waitAgent(func() string { child, _, _ := process(block); return child.pid() }, it.a.Kind)
+	pid, ok := dst.waitForeground(block,it.a.Kind)
 	if !ok {
 		if cerr := dst.close(block); cerr != nil {
 			return "", "", fmt.Errorf("%s did not start in Rex (%s), and its block %s did not close (%v): %w", it.a.WindowName, it.line, block, cerr, errMayRunInRex)

@@ -1,7 +1,11 @@
 package ui
 
 import (
+	"github.com/Fenho/agent-monitor-go/internal/tmux"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -476,5 +480,33 @@ func TestBackgroundRow(t *testing.T) {
 	m.row, m.col = 0, 0
 	if m = press(m, "f"); m.shipping != "" {
 		t.Error("f must not ship a background job")
+	}
+}
+
+func TestShipClosesRexBlock(t *testing.T) {
+	d := t.TempDir()
+	t.Setenv("REX_BIN_DIR", d)
+	t.Setenv("AGENT_MONITOR_REX_SOCKET", "")
+	script := `#!/bin/sh
+case "$2 $3" in
+ "ls --json") echo '{"sessions":[{"session_id":"session:test"}]}' ;;
+ "block ls") echo '{"blocks":[{"block_id":"block:worker"}]}' ;;
+ "block close") echo "$*" > "$REX_BIN_DIR/closed" ;;
+ *) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(d, "rex"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	tmux.Use(tmux.NewRex(d, d, "", ""))
+	t.Cleanup(func() { tmux.Use(tmux.NewTmux()) })
+	m := New(Config{DataDir: d})
+	msg := m.ship(agent.Agent{PaneID: "block:worker", AgentPID: strconv.Itoa(os.Getpid())}, "ok")().(shippedMsg)
+	if msg.err != nil {
+		t.Fatal(msg.err)
+	}
+	got, err := os.ReadFile(filepath.Join(d, "closed"))
+	if err != nil || strings.TrimSpace(string(got)) != "--autostart=false block close -s session:test block:worker" {
+		t.Fatalf("close = %q, %v", got, err)
 	}
 }

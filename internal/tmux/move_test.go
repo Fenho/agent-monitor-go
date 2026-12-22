@@ -117,9 +117,9 @@ func (s *moveSetup) answer(panes ...string) {
 	}
 	rex = append(rex, r+"window new cx", `{"block_ids":["block:cx"]}`,
 		r+"window new orch", `{"block_ids":["block:orch"]}`,
-		r+"block call process -s "+moveSess+" -b block:w1", `{"child":{"pid":301}}`,
-		r+"block call process -s "+moveSess+" -b block:cx", `{"child":{"pid":302}}`,
-		r+"block call process -s "+moveSess+" -b block:orch", `{"child":{"pid":303}}`)
+		r+"block call process -s "+moveSess+" -b block:w1", `{"child":{"pid":999},"foreground":{"pid":301}}`,
+		r+"block call process -s "+moveSess+" -b block:cx", `{"child":{"pid":999},"foreground":{"pid":302}}`,
+		r+"block call process -s "+moveSess+" -b block:orch", `{"child":{"pid":999},"foreground":{"pid":303}}`)
 	s.f.on("rex", rex...)
 }
 
@@ -305,11 +305,14 @@ func TestMoveSession(t *testing.T) {
 			tm = append(tm, l)
 		}
 	}
-	sh := "-- /bin/zsh -ic exec "
+	sh := "-- /bin/zsh -ic "
 	wantNew := []string{
 		"--autostart=false session new proj --window w1 -c /proj --json " + sh + "claude --permission-mode auto --model opus --resume 'conv-w1'",
 		"--autostart=false window new cx -s " + moveSess + " -c /proj --focus=false --json " + sh + "codex resume -m gpt -- 'thr-1'",
 		"--autostart=false window new orch -s " + moveSess + " -c /proj --focus=false --json " + sh + "claude --model opus --resume 'conv-orch'",
+	}
+	for i := range wantNew {
+		wantNew[i] += `; while [ -n "$(jobs -s)" ]; do fg; done; exec '/bin/zsh' -i`
 	}
 	if !slices.Equal(rexNew, wantNew) {
 		t.Errorf("rex opens:\n got  %q\n want %q", rexNew, wantNew)
@@ -523,5 +526,22 @@ func TestMoveCodexWithoutIndexedID(t *testing.T) {
 	writeLines(t, filepath.Join(os.Getenv("CODEX_HOME"), "sessions", "2026", "01", "01", "rollout-2026-01-01T00-00-00-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.jsonl"), "{}")
 	if err := Move(s.tmuxData, s.rexData, s.st, "proj", false, &out); err == nil || !strings.Contains(err.Error(), "cx has a conversation agent-monitor can't name") {
 		t.Errorf("used Codex without an id: %v", err)
+	}
+}
+
+func TestMoveFailedStartClosesShellAndRestoresTmux(t *testing.T) {
+	s := newMoveSetup(t)
+	s.answer("%2")
+	s.f.on("rex", "--autostart=false ls", s.rexSessions, "--autostart=false session new", `{"session_id":"`+moveSess+`","initial_windows":[{"block_ids":["block:w1"]}]}`, "--autostart=false block call process", `{"child":{"pid":301},"foreground":{"pid":104,"name":"zsh"}}`)
+	s.f.on("tmux", "list-panes -a", "%2\t102\tproj\t2\tw1\tclaude\t/proj\t0\tClaude\t1\t0\t", "capture-pane", idleTail, "display-message -p -t %2 #{pane_pid}", "102")
+	err := Move(s.tmuxData, s.rexData, s.st, "proj", true, &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "restored w1 in tmux") {
+		t.Fatalf("move: %v", err)
+	}
+	calls := s.calls()
+	if !slices.ContainsFunc(calls["rex"], func(c []string) bool {
+		return strings.Join(c, " ") == "--autostart=false block close -s "+moveSess+" block:w1"
+	}) || !slices.ContainsFunc(calls["tmux"], func(c []string) bool { return slices.Contains(c, "respawn-pane") }) {
+		t.Fatalf("calls: %v", calls)
 	}
 }

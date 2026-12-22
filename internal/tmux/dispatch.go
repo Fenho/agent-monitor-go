@@ -48,7 +48,24 @@ func workflowExecutable() (string, error) {
 }
 
 // workerProtocol is appended to every worker's prompt.
-func workerProtocol(exe, name string) string {
+func workerProtocol(exe, name, typ string) string {
+	if typ == "plan" {
+		return fmt.Sprintf(`---
+You are the worker for task %[2]s (a planner), launched by this project's orchestrator into %[3]s window %[2]s. Your deliverable is a plan the user approved, not code. Work here until the user says yes; don't wait for the orchestrator.
+- Talk the idea through with the user in this window. Question the proposal, read the code, ask only what is theirs to decide, and recommend an answer with each question.
+- Write only the plan file the task names. Never build, never launch workers, never run a git command that changes anything, and never commit unless the task says plans are tracked.
+- The plan holds: goal, why, decisions, acceptance checks, proof lines, a `+"`"+`Touches:`+"`"+` line (existing repo-relative paths, comma separated), a `+"`"+`New:`+"`"+` line (paths the plan creates, or `+"`"+`none`+"`"+`), a `+"`"+`Base:`+"`"+` line (bare SHA of origin/main now) and a `+"`"+`Status:`+"`"+` line (`+"`"+`draft`+"`"+` until the yes; then, with the approved brief, `+"`"+`approved`+"`"+`). Before the brief, read the other plans and running work for overlap and say what you found.
+- Run the council on the draft (the council skill). Put its table and your answers in the plan.
+- Whenever you start background work (council seats, a subagent) or a step that takes more than a minute, tell the user in one line what you are waiting on and keep them posted. Never go silent in this window.
+- When the council or the subagent changes or adds a decision the user hasn't seen, tell the user those changes in this window and let them object before you write the brief. The brief must not be where they first meet a decision.
+- Before the brief, start a subagent that gets only the plan (not your summary) and tries to break it: unclear or unverifiable checks, contradictions, missing decisions. Fix what it finds.
+- Show the one-screen brief and get an explicit yes from the user in this window, then put the approved brief in the plan. After the yes, change nothing but that; any later change to scope, decisions or proof needs a new yes. Without a yes you are not done.
+- Done: run `+"`"+`%[1]s report done "<one line: plan approved, path>"`+"`"+`.
+- Blocked on a decision you can't take to the user: run `+"`"+`%[1]s report blocked "<what you need>"`+"`"+` and wait.
+- If you are resumed with a plan change, edit the plan, get the user's yes on the change, and report done again.
+- Your usage can run out at any moment, and another agent then takes over from what is on disk. After each decision the user takes, record it in a `+"`"+`## Planning progress`+"`"+` section at the end of the plan: what is done, what you are on, what is next, and the decisions made, with why.
+`, exe, name, mux.Name())
+	}
 	return fmt.Sprintf(`---
 You are the worker for task %[2]s, launched by this project's orchestrator into %[3]s window %[2]s. Work here until the task is done; don't wait for the orchestrator.
 - Ask the user directly in this window for decisions that are theirs. Nobody else answers for them.
@@ -199,6 +216,12 @@ func Dispatch(dataDir, callerPane, name, dir, prompt string, w Worker) (string, 
 	case strings.TrimSpace(prompt) == "":
 		return "", fmt.Errorf("empty prompt: pass --prompt-file or pipe the task prompt on stdin")
 	}
+	if r := agent.ReadReport(agent.ReportsDir(dataDir), strings.TrimPrefix(callerPane, "%")); r != nil && r.Type == "plan" && agent.LoadStages(filepath.Join(dataDir, "stages"))[callerPane] != agent.Orchestrator {
+		return "", fmt.Errorf("planners don't launch workers; report done with the plan.")
+	}
+	if w.Type == "plan" && (!strings.HasPrefix(name, "plan-") || name == "plan-") {
+		return "", fmt.Errorf("planner window name must be plan-<task>")
+	}
 	key, session, err := mux.sessionOf(callerPane)
 	if err != nil {
 		return "", err
@@ -239,7 +262,7 @@ func Dispatch(dataDir, callerPane, name, dir, prompt string, w Worker) (string, 
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(file, []byte(prompt+"\n\n"+workerProtocol(exe, name)), 0o644); err != nil {
+	if err := os.WriteFile(file, []byte(prompt+"\n\n"+workerProtocol(exe, name, w.Type)), 0o644); err != nil {
 		return "", err
 	}
 	started := time.Now().Unix()
@@ -324,7 +347,7 @@ func Handoff(dataDir, callerPane, name string, w Worker) (string, error) {
 		return "", err
 	}
 	from := strings.TrimSpace(old.CLI + " " + old.Model)
-	if err := os.WriteFile(file, []byte(takeoverPrompt(string(b), from)+"\n\n"+workerProtocol(exe, name)), 0o644); err != nil {
+	if err := os.WriteFile(file, []byte(takeoverPrompt(string(b), from, old.Type)+"\n\n"+workerProtocol(exe, name, old.Type)), 0o644); err != nil {
 		return "", err
 	}
 	nu, early, rerr := mux.restart(pane, dir, cmd)
@@ -354,10 +377,13 @@ const takeoverMark = "The task, as first given:\n\n"
 // takeoverPrompt turns a saved worker prompt into the prompt for the agent
 // taking over: the original task (without the old protocol, and without an
 // earlier takeover's preamble) after orders to continue from the disk.
-func takeoverPrompt(saved, from string) string {
+func takeoverPrompt(saved, from, typ string) string {
 	task, _, _ := strings.Cut(saved, "\n\n---\nYou are the worker for task ")
 	if i := strings.LastIndex(task, takeoverMark); i >= 0 {
 		task = task[i+len(takeoverMark):]
+	}
+	if typ == "plan" {
+		return "You are taking over planning from " + from + ". Read the plan file's ## Planning progress section and resume from the conversation state recorded there. Continue with the user in this window.\n\n" + takeoverMark + task
 	}
 	return "You are taking over this task from a worker (" + from + ") that stopped before finishing: it ran out of usage or crashed. " +
 		"Its work is on disk in this directory. First read the plan's Progress section (or PROGRESS.md), then `git log`, `git status` and `git diff`, " +

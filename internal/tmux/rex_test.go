@@ -150,7 +150,7 @@ func TestRexWorkflow(t *testing.T) {
 	// handoff: a new window of the same name; records move; the old block closes.
 	_ = agent.WriteStages(filepath.Join(data, "stages"), map[string]agent.Role{rexClaude: agent.Orchestrator, rexCodex: agent.Standing})
 	_ = agent.LogStage(filepath.Join(data, "stage-events"), rexCodex, agent.Worker, time.Unix(100, 0))
-	_ = os.WriteFile(filepath.Join(data, "prompts", "session:22222222-2222-7333-8444-555555555555-cx-1.md"), []byte("task\n\n"+workerProtocol("/am", "cx")), 0o644)
+	_ = os.WriteFile(filepath.Join(data, "prompts", "session:22222222-2222-7333-8444-555555555555-cx-1.md"), []byte("task\n\n"+workerProtocol("/am", "cx", "")), 0o644)
 	if _, err := Handoff(data, rexClaude, "cx", Worker{CLI: "claude"}); err != nil {
 		t.Fatal(err)
 	}

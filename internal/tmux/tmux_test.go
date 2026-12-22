@@ -1,6 +1,8 @@
 package tmux
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -299,7 +301,7 @@ func TestWorkerCommandAndProtocol(t *testing.T) {
 	if _, err := workerCommand("x", "/data/it's/p.md", Worker{CLI: "claude"}); err == nil {
 		t.Error("single quote in the prompt path should be rejected")
 	}
-	p := workerProtocol("/bin/am", "fix-it")
+	p := workerProtocol("/bin/am", "fix-it", "")
 	for _, want := range []string{
 		"worker for task fix-it, launched by this project's orchestrator into tmux window fix-it.",
 		"`/bin/am report done \"<one line: what is done and where the proof is>\"`",
@@ -398,12 +400,12 @@ func TestRole(t *testing.T) {
 }
 
 func TestTakeoverPrompt(t *testing.T) {
-	saved := "/full-auto DOC-6 docs/plans/x.md\n\n" + workerProtocol("/am", "DOC-6")
-	first := takeoverPrompt(saved, "claude claude-sonnet-5-5-medium")
+	saved := "/full-auto DOC-6 docs/plans/x.md\n\n" + workerProtocol("/am", "DOC-6", "")
+	first := takeoverPrompt(saved, "claude claude-sonnet-5-5-medium", "")
 	if !strings.Contains(first, "(claude claude-sonnet-5-5-medium)") || !strings.HasSuffix(first, takeoverMark+"/full-auto DOC-6 docs/plans/x.md") {
 		t.Fatalf("first takeover:\n%s", first)
 	}
-	second := takeoverPrompt(first+"\n\n"+workerProtocol("/am", "DOC-6"), "codex")
+	second := takeoverPrompt(first+"\n\n"+workerProtocol("/am", "DOC-6", ""), "codex", "bug")
 	if strings.Count(second, "You are taking over") != 1 || !strings.HasSuffix(second, takeoverMark+"/full-auto DOC-6 docs/plans/x.md") {
 		t.Fatalf("second takeover stacked or lost the task:\n%s", second)
 	}
@@ -564,5 +566,107 @@ func TestWorkerCommandEffort(t *testing.T) {
 		if got := handedEffort(c[0], c[1]); got != c[2] {
 			t.Errorf("handedEffort(%q, %q) = %q, want %q", c[0], c[1], got, c[2])
 		}
+	}
+}
+
+func TestPlannerProtocolAndTakeover(t *testing.T) {
+	const cut = "---\nYou are the worker for task plan-foo"
+	for _, typ := range []string{"plan", "", "bug"} {
+		p := workerProtocol("/am", "plan-foo", typ)
+		if !strings.HasPrefix(p, cut) || strings.Contains(p, "%") {
+			t.Fatal(p)
+		}
+		got := takeoverPrompt("original\n\n"+p, "old", typ)
+		if !strings.HasSuffix(got, takeoverMark+"original") {
+			t.Fatal(got)
+		}
+		if typ == "plan" {
+			for _, want := range []string{"explicit yes", "Never build", "Whenever you start background work", "before you write the brief", "## Planning progress"} {
+				if !strings.Contains(p, want) {
+					t.Errorf("missing %q", want)
+				}
+			}
+			if strings.Contains(p, "Commit each step") || !strings.Contains(got, "## Planning progress") || strings.Contains(got, "git ") {
+				t.Fatal(p, got)
+			}
+		} else {
+			// Pin the original builder protocol and takeover byte for byte.
+			if fmt.Sprintf("%x", sha256.Sum256([]byte(p+got))) != "e9f9374903466422198d12f3e7678b36c540499f07999f1922fc69570647cb1a" {
+				t.Fatalf("builder text changed for %q", typ)
+			}
+		}
+	}
+}
+
+func TestPlannerDispatch(t *testing.T) {
+	f := newFake(t)
+	data := t.TempDir()
+	reports := agent.ReportsDir(data)
+	if _, err := Dispatch(data, "%1", "foo", data, "task", Worker{Type: "plan"}); err == nil || !strings.Contains(err.Error(), "plan-") {
+		t.Fatal(err)
+	}
+	if err := agent.WriteReport(reports, "1", agent.Report{Type: "plan"}); err != nil {
+		t.Fatal(err)
+	}
+	dispatch := func() error { _, err := Dispatch(data, "%1", "foo", data, "task", Worker{CLI: "codex"}); return err }
+	if err := dispatch(); err == nil || err.Error() != "planners don't launch workers; report done with the plan." {
+		t.Fatal(err)
+	}
+	files, err := os.ReadDir(reports)
+	role, _ := Role(data, "%1")
+	if err != nil || len(files) != 1 || role != "worker" || len(f.calls("tmux")) != 0 || exists(filepath.Join(data, "prompts")) {
+		t.Fatal("refusal changed state", role, files, err)
+	}
+	if err := agent.WriteStages(filepath.Join(data, "stages"), map[string]agent.Role{"%1": agent.Orchestrator}); err != nil {
+		t.Fatal(err)
+	}
+	f.on("tmux", "display-message", "proj", "list-panes", "%1", "list-windows", "main", "new-window", "%2")
+	if err := dispatch(); err != nil || agent.ReadReport(reports, "2") == nil {
+		t.Fatal("orchestrator blocked", err)
+	}
+}
+
+func TestPlannerHandoff(t *testing.T) {
+	f := newFake(t)
+	data := t.TempDir()
+	prompts := filepath.Join(data, "prompts")
+	if err := os.Mkdir(prompts, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, typ, id string }{{"plan-foo", "plan", "2"}, {"foo", "bug", "3"}} {
+		if err := agent.WriteReport(agent.ReportsDir(data), tc.id, agent.Report{Task: tc.name, CLI: "claude", Type: tc.typ}); err != nil {
+			t.Fatal(err)
+		}
+		prefix := filepath.Join(prompts, "proj-"+tc.name+"-")
+		write(t, prefix+"1.md", tc.name+" task\n\n"+workerProtocol("/am", tc.name, tc.typ))
+		f.on("tmux", "display-message", "proj", "list-panes -t =proj:="+tc.name, "%"+tc.id+"\\t"+data)
+		if _, err := Handoff(data, "%1", tc.name, Worker{CLI: "codex"}); err != nil {
+			t.Fatal(err)
+		}
+		files, _ := filepath.Glob(prefix + "*.md")
+		if len(files) != 2 {
+			t.Fatal(files)
+		}
+		b, err := os.ReadFile(files[1])
+		exe, _ := workflowExecutable()
+		if err != nil || !strings.HasSuffix(string(b), takeoverMark+tc.name+" task\n\n"+workerProtocol(exe, tc.name, tc.typ)) || strings.Contains(string(b), "## Planning progress") != (tc.typ == "plan") {
+			t.Fatalf("%v %s", err, b)
+		}
+	}
+}
+
+func TestPlannerAllowsSiblingCleanup(t *testing.T) {
+	r := newRig(t)
+	data := t.TempDir()
+	t.Setenv("HOME", data)
+	f := newFake(t)
+	f.on("rex", "--autostart=false", "!fail")
+	f.on("tmux", "list-panes -a", "%2\\t100\\tproj\\t1\\tplan-foo\\tsh\\t"+r.main+"\\t0\\ttitle\\t1\\t1\\t\\n")
+	if err := agent.WriteReport(agent.ReportsDir(data), "2", agent.Report{Dir: r.main, Type: "plan", Status: "done"}); err != nil {
+		t.Fatal(err)
+	}
+	got := Cleanup(data, "%3", &agent.Report{Dir: r.wt})
+	if exists(r.wt) || !exists(r.main) || r.branchExists(t) {
+		t.Fatal(got)
 	}
 }

@@ -162,7 +162,7 @@ func TestTmuxArgvHandoff(t *testing.T) {
 	data, dir := t.TempDir(), t.TempDir()
 	_ = agent.WriteReport(agent.ReportsDir(data), "2", agent.Report{Task: "w1", CLI: "claude", Status: "blocked"})
 	_ = os.MkdirAll(filepath.Join(data, "prompts"), 0o755)
-	_ = os.WriteFile(filepath.Join(data, "prompts", "proj-w1-1.md"), []byte("the task\n\n"+workerProtocol("/am", "w1")), 0o644)
+	_ = os.WriteFile(filepath.Join(data, "prompts", "proj-w1-1.md"), []byte("the task\n\n"+workerProtocol("/am", "w1", "")), 0o644)
 	f.on("tmux",
 		"display-message -p -t %1", "proj",
 		"list-panes -t =proj:=w1", "%2\\t"+dir)

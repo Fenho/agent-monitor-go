@@ -61,6 +61,9 @@ func stateColor(s state.State, since time.Time) lipgloss.Color {
 
 func (m Model) view() string {
 	if m.err != nil {
+		if m.exit != nil {
+			return fmt.Sprintf("\n  tmux scan failed: %v\n\n  finishing ship…\n", m.err)
+		}
 		return fmt.Sprintf("\n  tmux scan failed: %v\n\n  (is tmux running?)  press q to quit\n", m.err)
 	}
 
@@ -78,7 +81,7 @@ func (m Model) view() string {
 	b.WriteString(m.standingLine())
 	b.WriteString(m.backgroundLine())
 
-	if len(m.projects) == 0 {
+	if !m.hasVisibleAgents() {
 		b.WriteString(dimStyle.Render("  No agents found in any tmux session.") + "\n\n")
 		b.WriteString(m.footer() + "\n")
 		return b.String()
@@ -86,7 +89,9 @@ func (m Model) view() string {
 
 	nameW := 0
 	for _, p := range m.projects {
-		nameW = max(nameW, lipgloss.Width(p.Session))
+		if slices.ContainsFunc(p.Agents, func(a agent.Agent) bool { return !m.isShipped(a.PaneID) }) {
+			nameW = max(nameW, lipgloss.Width(p.Session))
+		}
 	}
 	nameW += 4 // 2 indent + 2 gap
 	colW := m.cfg.MinColW
@@ -198,6 +203,9 @@ func (m Model) countsLine() string {
 	var total, working, needs, ready int
 	for _, p := range m.projects {
 		for _, a := range p.Agents {
+			if m.isShipped(a.PaneID) {
+				continue
+			}
 			total++
 			if a.State == state.Thinking {
 				working++
@@ -231,6 +239,9 @@ func (m Model) countsLine() string {
 }
 
 func (m Model) footer() string {
+	if m.exit != nil {
+		return "  " + waitingStyle.Render("finishing ship…")
+	}
 	f := footerStyle.Render("  h/l ↔  j/k ↕  00-99 go to card  o orchestrator  s standing  f ship worker  n notes  Enter jump  r refresh  q quit")
 	if m.digits != "" {
 		f += "  " + laneLabel.Render("go "+m.digits+"_")

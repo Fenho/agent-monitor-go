@@ -8,6 +8,7 @@ package ui
 
 import (
 	"fmt"
+	"maps"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -47,12 +48,21 @@ type Model struct {
 	err            error  // scan failure
 	saveErr        error  // last failure writing stages/journal/scorecard, shown in the footer
 	shipNote       string // what the last ship did with the worker's worktree, shown in the footer
-	digits         string // grid address typed so far, e.g. "1" or "12"
-	shipping       string // pane id awaiting a verdict to ship
-	stickyStage    int    // preferred board column while moving vertically across project rows
+	digits         string               // grid address typed so far, e.g. "1" or "12"
+	shipping       string               // pane id awaiting a verdict to ship
+	shipped        map[string]shipState // panes hidden after y/r until a post-ship refresh omits them
+	exit           tea.Cmd              // quit or jump waiting for unfinished ships
+	seq            int                  // orders refreshes against ships
+	appliedSeq     int                  // newest sequenced refresh applied
+	stickyStage    int                  // preferred board column while moving vertically across project rows
 	hasStickyStage bool
 	stickyFlat     int // preferred item index while moving vertically through FREE/STANDING
 	hasStickyFlat  bool
+}
+
+type shipState struct {
+	done bool
+	seq  int
 }
 
 type (
@@ -71,6 +81,7 @@ type (
 		live     []string
 		focus    []string
 		err      error
+		seq      int
 	}
 )
 
@@ -94,6 +105,7 @@ func (m Model) Init() tea.Cmd {
 
 func (m Model) refresh() tea.Cmd {
 	dir, data := m.cfg.StateDir, m.cfg.DataDir
+	seq := max(1, m.seq)
 	return func() tea.Msg {
 		p, free, live, err := tmux.Scan(dir, data)
 		if err == nil && len(live) > 0 {
@@ -107,8 +119,13 @@ func (m Model) refresh() tea.Cmd {
 		if err == nil && !m.loaded && len(p) > 0 {
 			focus = tmux.FocusHistory()
 		}
-		return refreshedMsg{projects: p, free: free, live: live, focus: focus, err: err}
+		return refreshedMsg{projects: p, free: free, live: live, focus: focus, err: err, seq: seq}
 	}
+}
+
+func (m *Model) nextRefresh() tea.Cmd {
+	m.seq = max(1, m.seq) + 1
+	return m.refresh()
 }
 
 func spinnerTick() tea.Cmd {
@@ -169,9 +186,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, spinnerTick()
 
 	case refreshTickMsg:
-		return m, tea.Batch(m.refresh(), refreshTick(m.cfg.RefreshInterval))
+		return m, tea.Batch(m.nextRefresh(), refreshTick(m.cfg.RefreshInterval))
 
 	case refreshedMsg:
+		if msg.seq > 0 {
+			if msg.seq < m.appliedSeq {
+				return m, nil
+			}
+			m.appliedSeq = msg.seq
+		}
 		m.err = msg.err
 		if msg.err == nil {
 			m.stages = agent.LoadStages(stagesPath(m.cfg)) // the CLI writes it while the popup is open
@@ -180,6 +203,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.projects = msg.projects
 			m.free = msg.free
 			m.live = msg.live
+			for pane, st := range m.shipped {
+				if st.done && (msg.seq == 0 || msg.seq >= st.seq) && !hasPane(msg.projects, pane) {
+					m.dropShipped(pane)
+				}
+			}
 			if first {
 				m.row = slices.IndexFunc(m.rows(), func(id int) bool { return id >= 0 })
 				for _, pane := range msg.focus {
@@ -193,24 +221,38 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case notesDoneMsg:
-		m.saveErr = nil
 		if msg.err != nil {
 			m.saveErr = fmt.Errorf("notes: %w", msg.err)
 		}
-		return m, m.refresh()
+		return m, m.nextRefresh()
 
 	case jumpFailedMsg:
 		m.saveErr = msg.err
-		return m, m.refresh()
+		return m, m.nextRefresh()
 
 	case shippedMsg:
-		m.saveErr, m.shipNote = msg.err, msg.note
-		if msg.err == nil {
-			m.stages = agent.LoadStages(stagesPath(m.cfg)) // a handoff may have moved one since
-			delete(m.stages, msg.pane)
-			if err := agent.SaveStages(stagesPath(m.cfg), m.stages, m.livePanes()); err != nil {
-				m.saveErr = fmt.Errorf("saving stages: %w", err)
-			}
+		m.shipNote = msg.note
+		if msg.err != nil {
+			m.saveErr = msg.err
+			m.dropShipped(msg.pane)
+			m.exit = nil
+			m.clamp()
+			return m, m.nextRefresh()
+		}
+		m.stages = agent.LoadStages(stagesPath(m.cfg)) // a handoff may have moved one since
+		delete(m.stages, msg.pane)
+		if err := agent.SaveStages(stagesPath(m.cfg), m.stages, m.livePanes()); err != nil {
+			m.saveErr = fmt.Errorf("saving stages: %w", err)
+			m.exit = nil
+		}
+		m.seq = max(1, m.seq) + 1
+		if _, ok := m.shipped[msg.pane]; ok {
+			m.setShipped(msg.pane, shipState{done: true, seq: m.seq})
+		}
+		if m.exit != nil && !m.shippingInFlight() {
+			exit := m.exit
+			m.exit = nil
+			return m, exit
 		}
 		return m, m.refresh()
 
@@ -236,12 +278,19 @@ func (m Model) ship(a agent.Agent, verdict string) tea.Cmd {
 
 func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	k := msg.String()
+	if k == "ctrl+c" {
+		return m, tea.Quit
+	}
+	if m.exit != nil {
+		return m, nil
+	}
 	m.shipNote = ""
 	if m.shipping != "" { // y accepts, r rejects, any other key cancels
 		pane := m.shipping
 		m.shipping = ""
 		verdict := map[string]string{"y": agent.Accepted, "r": agent.Rejected}[k]
-		if a := m.agentByPane(pane); verdict != "" && a != nil {
+		if a := m.agentByPane(pane); verdict != "" && a != nil && !a.Background && m.roleOf(*a) == agent.Worker {
+			m.startShip(pane)
 			return m, m.ship(*a, verdict)
 		}
 		return m, nil
@@ -255,15 +304,16 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	m.digits = ""
 	switch k {
-	case "q", "ctrl+c", "esc":
-		return m, tea.Quit
+	case "q", "esc":
+		return m.quitOrWait(tea.Quit)
 	case "r":
-		return m, m.refresh()
+		return m, m.nextRefresh()
 	case "n":
 		if m.cfg.NotesCmd == "" {
 			m.saveErr = fmt.Errorf("n opens notes: set NOTES_CMD (e.g. -e NOTES_CMD=notes on the popup binding)")
 			return m, nil
 		}
+		m.saveErr = nil
 		// hands the terminal to the command (e.g. nvim) and comes back when it exits
 		c := exec.Command(m.cfg.Shell, "-ic", m.cfg.NotesCmd)
 		return m, tea.ExecProcess(c, func(err error) tea.Msg { return notesDoneMsg{err} })
@@ -278,7 +328,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "down", "j":
 		m.vmove(1)
 	case "f": // ships a worker; orchestrators and standing agents stay
-		if a := m.selectedAgent(); a != nil && !a.Background && m.roleOf(*a) == agent.Worker {
+		if a := m.selectedAgent(); a != nil && a.PaneID != "" && !a.Background && m.roleOf(*a) == agent.Worker {
 			m.shipping = a.PaneID
 		}
 	case "o":
@@ -291,14 +341,78 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "enter":
 		if a := m.selectedAgent(); a != nil {
-			return m, m.jumpAgent(*a)
+			return m.quitOrWait(m.jumpAgent(*a))
 		}
 		if m.cur() == freeRow && m.col < len(m.free) {
-			return m, jumpSession(m.free[m.col])
+			return m.quitOrWait(jumpSession(m.free[m.col]))
 		}
 	}
 	m.clamp()
 	return m, nil
+}
+
+func (m *Model) startShip(pane string) {
+	m.seq = max(1, m.seq) + 1
+	m.setShipped(pane, shipState{seq: m.seq})
+	m.saveErr = nil
+	m.clamp()
+}
+
+func (m *Model) setShipped(pane string, st shipState) {
+	next := maps.Clone(m.shipped)
+	if next == nil {
+		next = map[string]shipState{}
+	}
+	next[pane] = st
+	m.shipped = next
+}
+
+func (m *Model) dropShipped(pane string) {
+	if _, ok := m.shipped[pane]; !ok {
+		return
+	}
+	next := maps.Clone(m.shipped)
+	delete(next, pane)
+	if len(next) == 0 {
+		next = nil
+	}
+	m.shipped = next
+}
+
+func (m Model) isShipped(pane string) bool {
+	if pane == "" {
+		return false
+	}
+	_, ok := m.shipped[pane]
+	return ok
+}
+
+func (m Model) shippingInFlight() bool {
+	for _, st := range m.shipped {
+		if !st.done {
+			return true
+		}
+	}
+	return false
+}
+
+func (m Model) quitOrWait(cmd tea.Cmd) (tea.Model, tea.Cmd) {
+	if m.shippingInFlight() {
+		m.exit = cmd
+		return m, nil
+	}
+	return m, cmd
+}
+
+func hasPane(projects []agent.Project, pane string) bool {
+	for _, p := range projects {
+		for _, a := range p.Agents {
+			if a.PaneID == pane {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Row ids: a project index, or one of these.
@@ -370,13 +484,13 @@ func (m Model) typeDigit(k string) (tea.Model, tea.Cmd) {
 	case freeDigit:
 		m.digits = ""
 		if c < len(m.free) {
-			return m, jumpSession(m.free[c])
+			return m.quitOrWait(jumpSession(m.free[c]))
 		}
 		return m, nil
 	case standingDigit, backgroundDigit:
 		m.digits = ""
 		if as := m.rowAgents(map[int]int{standingDigit: standingRow, backgroundDigit: backgroundRow}[r]); c < len(as) {
-			return m, m.jumpAgent(as[c])
+			return m.quitOrWait(m.jumpAgent(as[c]))
 		}
 		return m, nil
 	}
@@ -392,7 +506,7 @@ func (m Model) typeDigit(k string) (tea.Model, tea.Cmd) {
 	if i >= len(cell) {
 		return m, nil
 	}
-	return m, m.jumpAgent(cell[i])
+	return m.quitOrWait(m.jumpAgent(cell[i]))
 }
 
 // projectRows is the row ids of the visible project rows, top to bottom: the
@@ -599,14 +713,14 @@ func (m Model) rowAgents(id int) []agent.Agent {
 	case id == standingRow || id == backgroundRow:
 		for _, p := range m.projects {
 			for _, a := range p.Agents {
-				if detached(a) == (id == backgroundRow) && (id == backgroundRow || m.roleOf(a) == agent.Standing) {
+				if !m.isShipped(a.PaneID) && detached(a) == (id == backgroundRow) && (id == backgroundRow || m.roleOf(a) == agent.Standing) {
 					as = append(as, a)
 				}
 			}
 		}
 	case id >= 0 && id < len(m.projects):
 		for _, a := range m.projects[id].Agents {
-			if m.roleOf(a) != agent.Standing && !detached(a) {
+			if !m.isShipped(a.PaneID) && m.roleOf(a) != agent.Standing && !detached(a) {
 				as = append(as, a)
 			}
 		}
@@ -618,7 +732,21 @@ func (m Model) rowAgents(id int) []agent.Agent {
 // detached is a Claude background job no pane is attached to.
 func detached(a agent.Agent) bool { return a.Background && a.PaneID == "" }
 
+func (m Model) hasVisibleAgents() bool {
+	for _, p := range m.projects {
+		for _, a := range p.Agents {
+			if !m.isShipped(a.PaneID) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (m Model) agentByPane(pane string) *agent.Agent {
+	if m.isShipped(pane) {
+		return nil
+	}
 	for _, p := range m.projects {
 		for _, a := range p.Agents {
 			if a.PaneID == pane {

@@ -110,12 +110,16 @@ ORCHESTRATOR | WORKING | NEEDS YOU | READY. Nothing is moved by hand.
 - A worker card has a second, dim line with its report message (only when
   there is one: a freshly dispatched worker has a record but no report).
 - `f` on a worker asks `Ship <task>? y accepted · r rejected · any other key
-  cancels` and *ships* it: a row with that verdict is appended to
+  cancels` and *ships* it: the card disappears from the board at once while, in
+  the background, a row with that verdict is appended to
   `$DATA_DIR/scorecard.md` (see below), the pane is killed and its record
-  deleted. The row is written first; if that fails the pane is left alone. Then
+  deleted. The row is written first; if that fails the pane is left alone, and
+  if shipping fails the card returns with the error. Then
   ship cleans up the worker's git worktree (§4b, *Worktree cleanup*) and shows
   one line per outcome in the footer (`removed worktree …`, `removed branch …`,
-  `kept worktree: <reason>`, `kept branch …`).
+  `kept worktree: <reason>`, `kept branch …`). Quitting (`q`/`Esc`) or jumping
+  while a ship is still running waits for it (`finishing ship…`); `Ctrl+C`
+  still quits at once.
   `f` does nothing on orchestrators and standing agents.
 - Scorecard rows are `| Shipped | Session | Task | Type | CLI | Model | Effort | Rounds
   | Blocked | Verdict | Branch | Working | Waited | Ready | Total |`, so the orchestrator can

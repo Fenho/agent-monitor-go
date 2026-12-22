@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"github.com/Fenho/agent-monitor-go/internal/tmux"
 	"os"
 	"path/filepath"
@@ -50,9 +51,8 @@ func TestBoardNavigationAndRoles(t *testing.T) {
 		t.Fatal("any key but y should cancel the ship")
 	}
 	for _, k := range []string{"y", "r"} {
-		m = press(m, "f")
-		next, cmd = m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)})
-		if m = next.(Model); m.shipping != "" || cmd == nil {
+		next, cmd = press(m, "f").handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)})
+		if next.(Model).shipping != "" || cmd == nil || !next.(Model).isShipped("%1") {
 			t.Fatalf("%s should ship", k) // cmd is not run: it would kill a real pane
 		}
 	}
@@ -543,5 +543,454 @@ func TestRowsPastReservedDigitsShowCards(t *testing.T) {
 		if cmd != nil || next.(Model).digits != "" {
 			t.Errorf("%s2 must not jump to a project", d)
 		}
+	}
+}
+
+func useFakeTmux(t *testing.T) string {
+	t.Helper()
+	bin := t.TempDir()
+	logPath := filepath.Join(bin, "tmux.log")
+	script := "#!/bin/sh\necho \"$*\" >> " + strconv.Quote(logPath) + "\n"
+	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	t.Setenv("TMUX_PANE", "")
+	tmux.Use(tmux.NewTmux())
+	return logPath
+}
+
+func TestShipHidesCardBeforeFinish(t *testing.T) {
+	profile := lipgloss.ColorProfile()
+	t.Cleanup(func() { lipgloss.SetColorProfile(profile) })
+	lipgloss.SetColorProfile(termenv.Ascii)
+
+	for _, verdictKey := range []string{"y", "r"} {
+		t.Run(verdictKey, func(t *testing.T) {
+			m := New(Config{DataDir: t.TempDir(), StateDir: t.TempDir(), MinColW: 24})
+			m.w, m.h, m.loaded = 140, 40, true
+			m.stages["%1"] = agent.Orchestrator
+			m.projects = []agent.Project{
+				{
+					Session: "alpha",
+					Agents: []agent.Agent{
+						{PaneID: "%1", Label: "orch-card"},
+						{PaneID: "%2", Label: "gone-worker", State: state.Done, Report: &agent.Report{Status: agent.StatusDone, Msg: "ship report line"}},
+						{PaneID: "%3", Label: "stay-worker", State: state.Done, Report: &agent.Report{Status: agent.StatusDone, Msg: "stay report line"}},
+					},
+				},
+				{
+					Session: "solo",
+					Agents: []agent.Agent{
+						{PaneID: "%4", Label: "solo-worker", State: state.Thinking},
+					},
+				},
+			}
+			before := m.View()
+			for _, want := range []string{"4 agents", "2 ready", "gone-worker", "ship report line", "030", "031", "solo-worker"} {
+				if !strings.Contains(before, want) {
+					t.Fatalf("before ship missing %q:\n%s", want, before)
+				}
+			}
+
+			// Select %2 (row 0, col 1) and confirm ship with y or r without running shipCmd.
+			m = press(m, "l", "f")
+			if m.shipping != "%2" {
+				t.Fatalf("shipping = %q, want %%2", m.shipping)
+			}
+			next, shipCmd := m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(verdictKey)})
+			m = next.(Model)
+			if shipCmd == nil {
+				t.Fatalf("%s returned nil shipCmd", verdictKey)
+			}
+			if len(m.projects[0].Agents) != 3 {
+				t.Fatalf("projects slice mutated: got %d agents, want 3", len(m.projects[0].Agents))
+			}
+
+			after := m.View()
+			for _, gone := range []string{"gone-worker", "ship report line", "030", "031"} {
+				if strings.Contains(after, gone) {
+					t.Fatalf("after %s (before ship finished) still shows %q:\n%s", verdictKey, gone, after)
+				}
+			}
+			for _, want := range []string{"3 agents", "1 working", "1 ready", "stay-worker", "stay report line", "03"} {
+				if !strings.Contains(after, want) {
+					t.Fatalf("after %s missing %q:\n%s", verdictKey, want, after)
+				}
+			}
+			if a := m.selectedAgent(); a == nil || a.PaneID != "%3" {
+				t.Fatalf("selection = %+v, want %%3", a)
+			}
+			if cell := m.cell(0, 3); len(cell) != 1 || cell[0].PaneID != "%3" {
+				t.Fatalf("address cell 03 = %+v, want only %%3", cell)
+			}
+
+			// Shipping a project's only worker hides that project row immediately too.
+			m = press(m, "j", "f")
+			next, shipCmd2 := m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(verdictKey)})
+			m = next.(Model)
+			if shipCmd2 == nil {
+				t.Fatalf("second %s returned nil shipCmd", verdictKey)
+			}
+			afterSolo := m.View()
+			for _, gone := range []string{"solo", "solo-worker"} {
+				if strings.Contains(afterSolo, gone) {
+					t.Fatalf("after shipping solo row still shows %q:\n%s", gone, afterSolo)
+				}
+			}
+			if !strings.Contains(afterSolo, "2 agents") {
+				t.Fatalf("counts not updated after second ship:\n%s", afterSolo)
+			}
+			t.Logf("verdict=%s: card gone from next screen before ship finished; counts=%q selected=%s", verdictKey, "3 agents -> 2 agents", m.selectedAgent().PaneID)
+		})
+	}
+}
+
+func TestShipFailureRestoresCardWithError(t *testing.T) {
+	profile := lipgloss.ColorProfile()
+	t.Cleanup(func() { lipgloss.SetColorProfile(profile) })
+	lipgloss.SetColorProfile(termenv.Ascii)
+
+	m := New(Config{DataDir: t.TempDir(), StateDir: t.TempDir(), MinColW: 24})
+	m.w, m.h, m.loaded = 120, 30, true
+	m.projects = []agent.Project{{
+		Session: "alpha",
+		Agents: []agent.Agent{
+			{PaneID: "%1", Label: "failing-worker", State: state.Done, Report: &agent.Report{Status: agent.StatusDone, Msg: "done work"}},
+		},
+	}}
+
+	m = press(m, "f", "y")
+	mid := m.View()
+	if strings.Contains(mid, "failing-worker") || !strings.Contains(mid, "0 agents") || !strings.Contains(mid, "No agents found") {
+		t.Fatalf("card should be hidden while shipping:\n%s", mid)
+	}
+
+	shipErr := errors.New("ship failing-worker: writing scorecard: permission denied")
+	next, refreshCmd := m.Update(shippedMsg{pane: "%1", err: shipErr})
+	m = next.(Model)
+	if refreshCmd == nil {
+		t.Fatal("failed ship should trigger a refresh")
+	}
+	restored := m.View()
+	for _, want := range []string{"1 agents", "1 ready", "failing-worker", "done work", shipErr.Error()} {
+		if !strings.Contains(restored, want) {
+			t.Fatalf("after failed ship missing %q:\n%s", want, restored)
+		}
+	}
+	if a := m.selectedAgent(); a == nil || a.PaneID != "%1" {
+		t.Fatalf("selected = %+v, want restored %%1", a)
+	}
+	t.Logf("failed ship restored card %%1 (%q) with footer error %q", m.selectedAgent().Label, m.saveErr)
+}
+
+func TestShipStaleRefreshDoesNotRestoreCard(t *testing.T) {
+	profile := lipgloss.ColorProfile()
+	t.Cleanup(func() { lipgloss.SetColorProfile(profile) })
+	lipgloss.SetColorProfile(termenv.Ascii)
+
+	useFakeTmux(t)
+	m := New(Config{DataDir: t.TempDir(), StateDir: t.TempDir(), MinColW: 24})
+	m.w, m.h, m.loaded = 120, 30, true
+	withBoth := []agent.Project{{
+		Session: "alpha",
+		Agents: []agent.Agent{
+			{PaneID: "%1", Label: "orch"},
+			{PaneID: "%2", Label: "shipped-worker", State: state.Done, Report: &agent.Report{Status: agent.StatusDone}},
+		},
+	}}
+	withoutShipped := []agent.Project{{
+		Session: "alpha",
+		Agents:  []agent.Agent{{PaneID: "%1", Label: "orch"}},
+	}}
+	m.stages["%1"] = agent.Orchestrator
+	m.projects = withBoth
+
+	// A refresh already in flight when the ship started has an older seq (1).
+	staleSeq := max(1, m.seq)
+	m = press(m, "l", "f", "y") // starts ship on %2 (seq advances to 2)
+	midShipSeq := m.seq         // a refresh started while ship is still running
+
+	// Stale refresh arrives while ship is still running: %2 must stay hidden.
+	next, _ := m.Update(refreshedMsg{projects: withBoth, seq: staleSeq})
+	m = next.(Model)
+	if strings.Contains(m.View(), "shipped-worker") || !m.isShipped("%2") {
+		t.Fatalf("stale refresh mid-ship brought card back:\n%s", m.View())
+	}
+
+	// Ship succeeds with a worktree cleanup note.
+	next, postCmd := m.Update(shippedMsg{pane: "%2", note: "removed worktree alpha-task; removed branch task"})
+	m = next.(Model)
+	if postCmd == nil {
+		t.Fatal("shippedMsg should start post-ship refresh")
+	}
+	if !strings.Contains(m.View(), "removed worktree alpha-task; removed branch task") {
+		t.Fatalf("missing cleanup note in footer:\n%s", m.View())
+	}
+
+	// Even after shippedMsg, neither a pre-ship refresh nor a mid-ship refresh may drop %2 from shipped.
+	next, _ = m.Update(refreshedMsg{projects: withoutShipped, seq: midShipSeq})
+	m = next.(Model)
+	if !m.isShipped("%2") {
+		t.Fatalf("mid-ship refresh started before shippedMsg must not drop %%2 from shipped")
+	}
+	next, _ = m.Update(refreshedMsg{projects: withBoth, seq: staleSeq})
+	m = next.(Model)
+	if strings.Contains(m.View(), "shipped-worker") || !m.isShipped("%2") {
+		t.Fatalf("stale refresh after shippedMsg brought card back:\n%s", m.View())
+	}
+
+	// A refresh started after the ship that still lists %2 also keeps it hidden.
+	afterSeq := m.seq
+	next, _ = m.Update(refreshedMsg{projects: withBoth, seq: afterSeq})
+	m = next.(Model)
+	if strings.Contains(m.View(), "shipped-worker") || !m.isShipped("%2") {
+		t.Fatalf("post-ship refresh still listing %%2 should keep it hidden:\n%s", m.View())
+	}
+
+	// Once a refresh started after the ship no longer lists %2, %2 is dropped from shipped.
+	next, _ = m.Update(refreshedMsg{projects: withoutShipped, seq: afterSeq})
+	m = next.(Model)
+	if m.isShipped("%2") || strings.Contains(m.View(), "shipped-worker") {
+		t.Fatalf("post-ship refresh omitting %%2 should drop it from shipped: shipped=%v", m.shipped)
+	}
+	// Worktree cleanup note remains until the next key press, as before.
+	if !strings.Contains(m.View(), "removed worktree alpha-task; removed branch task") {
+		t.Fatalf("cleanup note lost on post-ship refresh:\n%s", m.View())
+	}
+
+	// And an out-of-order late stale refresh after %2 was dropped is ignored and cannot resurrect %2.
+	next, _ = m.Update(refreshedMsg{projects: withBoth, seq: staleSeq})
+	m = next.(Model)
+	if strings.Contains(m.View(), "shipped-worker") {
+		t.Fatalf("out-of-order stale refresh resurrected card:\n%s", m.View())
+	}
+}
+
+func TestCloseMidShipWaitsForFinish(t *testing.T) {
+	profile := lipgloss.ColorProfile()
+	t.Cleanup(func() { lipgloss.SetColorProfile(profile) })
+	lipgloss.SetColorProfile(termenv.Ascii)
+
+	newShippingModel := func(t *testing.T) (Model, string) {
+		t.Helper()
+		logPath := useFakeTmux(t)
+		m := New(Config{DataDir: t.TempDir(), StateDir: t.TempDir(), MinColW: 24})
+		m.w, m.h, m.loaded = 120, 30, true
+		m.stages["%1"] = agent.Orchestrator
+		m.free = []agent.Project{{Session: "idle", SessionKey: "idle"}}
+		m.projects = []agent.Project{{
+			Session:    "alpha",
+			SessionKey: "alpha",
+			Agents: []agent.Agent{
+				{PaneID: "%1", SessionKey: "alpha", Label: "orch"},
+				{PaneID: "%2", SessionKey: "alpha", Label: "worker", State: state.Done, Report: &agent.Report{Status: agent.StatusDone}},
+			},
+		}}
+		m.row = 1 // alpha row (row 0 is FREE)
+		m = press(m, "l", "f", "y")
+		if !m.shippingInFlight() {
+			t.Fatal("expected ship in flight")
+		}
+		return m, logPath
+	}
+
+	t.Run("q waits until ship finishes", func(t *testing.T) {
+		m, _ := newShippingModel(t)
+		next, cmd := m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("q")})
+		m = next.(Model)
+		if cmd != nil {
+			t.Fatalf("q during ship must wait, got immediate cmd")
+		}
+		if v := m.View(); !strings.Contains(v, "finishing ship…") {
+			t.Fatalf("view missing finishing ship…:\n%s", v)
+		}
+		next, finishCmd := m.Update(shippedMsg{pane: "%2", note: "removed worktree wt"})
+		m = next.(Model)
+		if finishCmd == nil {
+			t.Fatal("expected deferred quit cmd after ship finished")
+		}
+		if _, ok := finishCmd().(tea.QuitMsg); !ok {
+			t.Fatalf("finishCmd() did not produce tea.QuitMsg")
+		}
+		t.Log("q mid-ship showed \"finishing ship…\" with nil cmd, then emitted tea.QuitMsg on shippedMsg")
+	})
+
+	t.Run("esc waits until ship finishes", func(t *testing.T) {
+		m, _ := newShippingModel(t)
+		next, cmd := m.handleKey(tea.KeyMsg{Type: tea.KeyEsc})
+		m = next.(Model)
+		if cmd != nil || !strings.Contains(m.View(), "finishing ship…") {
+			t.Fatalf("esc during ship must wait: cmd=%v view=\n%s", cmd != nil, m.View())
+		}
+		_, finishCmd := m.Update(shippedMsg{pane: "%2"})
+		if finishCmd == nil {
+			t.Fatal("expected deferred quit cmd after ship finished")
+		}
+		if _, ok := finishCmd().(tea.QuitMsg); !ok {
+			t.Fatalf("finishCmd() did not produce tea.QuitMsg")
+		}
+	})
+
+	t.Run("enter jump and digit jump wait until ship finishes", func(t *testing.T) {
+		for _, tc := range []struct {
+			how  string
+			want string
+		}{
+			{"enter", "%1"},
+			{"digits-agent", "%1"},
+			{"digits-free", "idle"},
+		} {
+			m, logPath := newShippingModel(t)
+			var next tea.Model
+			var cmd tea.Cmd
+			switch tc.how {
+			case "enter":
+				next, cmd = m.handleKey(tea.KeyMsg{Type: tea.KeyEnter})
+			case "digits-agent":
+				m = press(m, "0")
+				next, cmd = m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("0")})
+			case "digits-free":
+				m = press(m, "9")
+				next, cmd = m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("0")})
+			}
+			m = next.(Model)
+			if cmd != nil {
+				t.Fatalf("%s jump during ship must wait, got immediate cmd", tc.how)
+			}
+			if !strings.Contains(m.View(), "finishing ship…") {
+				t.Fatalf("%s jump missing finishing ship…:\n%s", tc.how, m.View())
+			}
+			if data, _ := os.ReadFile(logPath); len(data) != 0 {
+				t.Fatalf("%s jump ran tmux before ship finished: %s", tc.how, data)
+			}
+
+			_, finishCmd := m.Update(shippedMsg{pane: "%2"})
+			if finishCmd == nil {
+				t.Fatalf("%s: expected deferred jump cmd on shippedMsg", tc.how)
+			}
+			if _, ok := finishCmd().(tea.QuitMsg); !ok {
+				t.Fatalf("%s: deferred jump cmd did not end with tea.QuitMsg", tc.how)
+			}
+			data, err := os.ReadFile(logPath)
+			if err != nil || !strings.Contains(string(data), tc.want) {
+				t.Fatalf("%s: deferred jump did not focus %s: %q (%v)", tc.how, tc.want, data, err)
+			}
+			t.Logf("%s jump mid-ship waited with \"finishing ship…\", then focused %s and quit on shippedMsg", tc.how, tc.want)
+		}
+	})
+
+	t.Run("ctrl+c quits at once", func(t *testing.T) {
+		m, _ := newShippingModel(t)
+		_, cmd := m.handleKey(tea.KeyMsg{Type: tea.KeyCtrlC})
+		if cmd == nil {
+			t.Fatal("ctrl+c during ship returned nil cmd")
+		}
+		if _, ok := cmd().(tea.QuitMsg); !ok {
+			t.Fatal("ctrl+c did not return tea.QuitMsg")
+		}
+
+		// Also quits at once after q has already entered "finishing ship…".
+		m = press(m, "q")
+		if !strings.Contains(m.View(), "finishing ship…") {
+			t.Fatal("expected finishing ship…")
+		}
+		_, cmd = m.handleKey(tea.KeyMsg{Type: tea.KeyCtrlC})
+		if cmd == nil {
+			t.Fatal("ctrl+c while finishing ship returned nil cmd")
+		}
+		if _, ok := cmd().(tea.QuitMsg); !ok {
+			t.Fatal("ctrl+c while finishing ship did not return tea.QuitMsg")
+		}
+		t.Log("ctrl+c mid-ship returned tea.QuitMsg immediately without waiting")
+	})
+
+	t.Run("failed ship cancels pending close so error is shown", func(t *testing.T) {
+		m, _ := newShippingModel(t)
+		m = press(m, "q")
+		if !strings.Contains(m.View(), "finishing ship…") {
+			t.Fatal("expected finishing ship…")
+		}
+		boom := errors.New("ship worker: closing pane: failed")
+		next, cmd := m.Update(shippedMsg{pane: "%2", err: boom})
+		m = next.(Model)
+		if cmd == nil {
+			t.Fatal("expected refresh cmd after failed ship")
+		}
+		v := m.View()
+		if strings.Contains(v, "finishing ship…") || !strings.Contains(v, "worker") || !strings.Contains(v, boom.Error()) {
+			t.Fatalf("failed ship after q should cancel quit and show restored card + error:\n%s", v)
+		}
+	})
+}
+
+func TestTwoShipsAtOnceSelection(t *testing.T) {
+	profile := lipgloss.ColorProfile()
+	t.Cleanup(func() { lipgloss.SetColorProfile(profile) })
+	lipgloss.SetColorProfile(termenv.Ascii)
+
+	m := New(Config{DataDir: t.TempDir(), StateDir: t.TempDir(), MinColW: 24})
+	m.w, m.h, m.loaded = 120, 30, true
+	m.stages["%1"] = agent.Orchestrator
+	done := &agent.Report{Status: agent.StatusDone}
+	m.projects = []agent.Project{{
+		Session: "alpha",
+		Agents: []agent.Agent{
+			{PaneID: "%1", Label: "orch"},
+			{PaneID: "%2", Label: "first-ship", State: state.Done, Report: done},
+			{PaneID: "%3", Label: "second-ship", State: state.Done, Report: done},
+		},
+	}}
+
+	// Ship %2, then immediately ship %3 before %2 finishes.
+	m = press(m, "l", "f")
+	next, cmd1 := m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	m = next.(Model)
+	if cmd1 == nil {
+		t.Fatal("first ship cmd is nil")
+	}
+	if a := m.selectedAgent(); a == nil || a.PaneID != "%3" {
+		t.Fatalf("after first ship selected = %+v, want %%3", a)
+	}
+
+	m = press(m, "f")
+	next, cmd2 := m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+	m = next.(Model)
+	if cmd2 == nil {
+		t.Fatal("second ship cmd is nil")
+	}
+	if a := m.selectedAgent(); a == nil || a.PaneID != "%1" {
+		t.Fatalf("after second ship selected = %+v, want visible %%1", a)
+	}
+	v := m.View()
+	for _, gone := range []string{"first-ship", "second-ship"} {
+		if strings.Contains(v, gone) {
+			t.Fatalf("view still shows %q:\n%s", gone, v)
+		}
+	}
+	if !strings.Contains(v, "1 agents") || !strings.Contains(v, "orch") {
+		t.Fatalf("unexpected counts/cards:\n%s", v)
+	}
+
+	// Pressing q waits until BOTH ships finish.
+	next, qCmd := m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("q")})
+	m = next.(Model)
+	if qCmd != nil || !strings.Contains(m.View(), "finishing ship…") {
+		t.Fatal("q should wait while two ships are in flight")
+	}
+	next, midCmd := m.Update(shippedMsg{pane: "%2"})
+	m = next.(Model)
+	if !m.shippingInFlight() || !strings.Contains(m.View(), "finishing ship…") {
+		t.Fatalf("after first of two ships finished, should still wait for second:\n%s", m.View())
+	}
+	if midCmd == nil {
+		t.Fatal("expected refresh cmd after first ship finished")
+	}
+	_, finalCmd := m.Update(shippedMsg{pane: "%3"})
+	if finalCmd == nil {
+		t.Fatal("expected quit cmd after second ship finished")
+	}
+	if _, ok := finalCmd().(tea.QuitMsg); !ok {
+		t.Fatal("expected tea.QuitMsg after second ship finished")
 	}
 }

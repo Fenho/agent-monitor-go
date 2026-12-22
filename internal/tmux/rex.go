@@ -114,7 +114,7 @@ func (s rexSession) panes() []pane {
 					continue
 				}
 				ps = append(ps, pane{id: b.ID, session: s.Label, sessionKey: s.ID,
-					windowIndex: strconv.Itoa(wi + 1), windowName: w.Label, paneIndex: strconv.Itoa(n)})
+					windowIndex: strconv.Itoa(wi + 1), windowID: w.ID, windowName: w.Label, paneIndex: strconv.Itoa(n)})
 				n++
 			}
 		}
@@ -480,13 +480,18 @@ func (r rexMux) here() (string, bool) {
 	return key, err == nil
 }
 
-// selectSession shows session key in the app that opened the dashboard. It
-// needs Remote Control, which is off by default.
-func (r rexMux) selectSession(key string) error {
+// selectSession shows session key in the app that opened the dashboard, on tab
+// window when given: else the app picks the tab. It needs Remote Control, which
+// is off by default.
+func (r rexMux) selectSession(key, window string) error {
 	if r.client == "" {
 		return errors.New("no Rex app to show it in: open the dashboard with ctrl+a a")
 	}
-	if _, err := rexOut("", "-C", r.client, "do", "session.select", "session_id="+key); err != nil {
+	args := []string{"-C", r.client, "do", "session.select", "session_id=" + key}
+	if window != "" {
+		args = append(args, "window_id="+window)
+	}
+	if _, err := rexOut("", args...); err != nil {
 		return fmt.Errorf("turn on Remote Control in Rex > Settings > General to show another session (%w)", err)
 	}
 	return nil
@@ -494,7 +499,11 @@ func (r rexMux) selectSession(key string) error {
 
 func (r rexMux) focus(key, id string) error {
 	if here, ok := r.here(); !ok || key != here {
-		if err := r.selectSession(key); err != nil {
+		window, err := windowOf(key, id) // as it is now, not at the last refresh
+		if err != nil {
+			return err
+		}
+		if err := r.selectSession(key, window); err != nil {
 			return err
 		}
 	}
@@ -506,7 +515,21 @@ func (r rexMux) showSession(key string) error {
 	if here, ok := r.here(); ok && key == here {
 		return nil
 	}
-	return r.selectSession(key)
+	return r.selectSession(key, "")
+}
+
+// windowOf is the id of the window that holds block id in session key.
+func windowOf(key, id string) (string, error) {
+	s, err := inspectSession(key)
+	if err != nil {
+		return "", err
+	}
+	for _, p := range s.panes() {
+		if p.id == id {
+			return p.windowID, nil
+		}
+	}
+	return "", fmt.Errorf("no Rex block %s", id)
 }
 
 func (r rexMux) close(id string) error {

@@ -69,17 +69,7 @@ func ClosePlanner(dataDir, stateDir, scorecard, caller, task string) (string, er
 	if err != nil {
 		return "", err
 	}
-	approved, launched := false, false
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSuffix(line, "\r")
-		if strings.HasPrefix(line, "Status:") {
-			approved = line == "Status: approved"
-		}
-		if strings.HasPrefix(line, "Launched: "+task+" ") {
-			launched = true
-		}
-	}
-	if !approved || !launched {
+	if !approvedLaunch(string(data), task) {
 		return "", fmt.Errorf("plan needs Status: approved and Launched: %s <date>", task)
 	}
 	builder, _, err := mux.findWindow(key, task)
@@ -112,4 +102,38 @@ func ClosePlanner(dataDir, stateDir, scorecard, caller, task string) (string, er
 		}
 	}
 	return "", fmt.Errorf("no running planner agent in %s", name)
+}
+
+// Ignore fenced examples and fail closed on conflicting metadata.
+func approvedLaunch(plan, task string) bool {
+	var fence string
+	approved, launched := false, false
+	for _, line := range strings.Split(plan, "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		trimmed := strings.TrimSpace(line)
+		if fence != "" {
+			if strings.HasPrefix(trimmed, fence) && strings.Trim(trimmed, fence[:1]) == "" {
+				fence = ""
+			}
+			continue
+		}
+		if strings.HasPrefix(trimmed, "~~~") || strings.HasPrefix(trimmed, "```") {
+			fence = trimmed[:len(trimmed)-len(strings.TrimLeft(trimmed, trimmed[:1]))]
+			continue
+		}
+		if strings.HasPrefix(line, "Status:") {
+			if line != "Status: approved" {
+				return false
+			}
+			approved = true
+		}
+		if strings.HasPrefix(line, "Launched:") {
+			date, ok := strings.CutPrefix(line, "Launched: "+task+" ")
+			if !ok || strings.TrimSpace(date) == "" {
+				return false
+			}
+			launched = true
+		}
+	}
+	return approved && launched
 }

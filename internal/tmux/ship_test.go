@@ -14,7 +14,12 @@ import (
 const fakeStart = "Mon Jan  5 12:00:00 2026"
 
 func TestClosePlanner(t *testing.T) {
-	for _, tc := range []string{"not orchestrator", "missing prefix", "builder name", "wrong type", "not done", "draft", "unlaunched", "wrong launch", "missing builder", "no builder record", "builder is planner", "wrong task", "working", "waiting", "no agent", "slash", "dot dot", "leading dot", "accepted"} {
+	for _, tc := range []string{
+		"not orchestrator", "missing prefix", "builder name", "wrong type", "not done",
+		"draft", "unlaunched", "wrong launch", "example", "conflicting status",
+		"missing builder", "no builder record", "builder is planner", "wrong task",
+		"working", "waiting", "no agent", "slash", "dot dot", "leading dot", "accepted",
+	} {
 		t.Run(tc, func(t *testing.T) {
 			f := newFake(t)
 			root, states := t.TempDir(), t.TempDir()
@@ -51,6 +56,10 @@ func TestClosePlanner(t *testing.T) {
 				plan = "Status: draft\nLaunched: foo 2026-01-05"
 			case "unlaunched":
 				plan = "Status: approved"
+			case "example":
+				plan = "Status: approved\n```text\nLaunched: foo 2026-01-05\n```"
+			case "conflicting status":
+				plan = "Status: draft\n" + plan
 			case "wrong launch":
 				plan = "Status: approved\nLaunched: foo-bar 2026-01-05"
 			case "missing builder":

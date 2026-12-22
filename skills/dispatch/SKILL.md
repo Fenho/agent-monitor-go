@@ -53,16 +53,19 @@ underscores or hyphens (ASCII, no `..`).
 On startup read this session's reports (see Reports and recovery). For each
 `plan` done, including new reports, follow the path in its message. Require
 `Status: approved` and the approved brief. Check for the exact builder window
-`<task>` in this session.
+`<task>` in this session. Verify its record and saved prompt match this
+plan before forwarding anything.
 
 - With `Launched:` never launch. If the builder is gone, the work may have
   shipped or launch may have been interrupted. Ask the user and keep the line.
   With a running builder, forward approved changes before closing the planner.
-  On restart close any such outstanding planner, but if the plan contains
+  On restart check for a prior close attempt (including the scorecard).
+  Never repeat a failed close. Ask if the outcome is uncertain. Otherwise
+  close the outstanding planner, but if the plan contains
   `## Change after launch`, first ask whether the builder already has it and
   forward it if needed. Never close until the builder has the changes.
 - Without `Launched:` recover the pending launch under the planner's approval.
-  If a builder already exists, forward changes instead of launching again.
+  If the name is taken, stop and resolve the collision before sending anything.
 - Before the brief and again at launch compare comma-separated repo-relative
   `Touches:` against other live plans (approved with no launch line or builder
   still open). Ignore plans without status. Also check each other unshipped

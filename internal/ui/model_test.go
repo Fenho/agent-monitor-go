@@ -510,3 +510,38 @@ esac
 		t.Fatalf("close = %q, %v", got, err)
 	}
 }
+
+// Digits 7-9 are reserved addresses, not a limit on the board: projects past
+// the seventh still show their cards, only without a number.
+func TestRowsPastReservedDigitsShowCards(t *testing.T) {
+	profile := lipgloss.ColorProfile()
+	t.Cleanup(func() { lipgloss.SetColorProfile(profile) })
+	lipgloss.SetColorProfile(termenv.Ascii)
+
+	m := New(Config{DataDir: t.TempDir()})
+	m.w, m.h = 160, 60
+	m.loaded = true
+	for i := range 11 {
+		n := strconv.Itoa(i)
+		m.projects = append(m.projects, agent.Project{Session: "proj" + n, Agents: []agent.Agent{{PaneID: "%" + n, Label: "card-" + n + "."}}})
+	}
+	v := m.view()
+	for i := range m.projects {
+		card := "card-" + strconv.Itoa(i) + "."
+		at := strings.Index(v, card)
+		if at < 0 {
+			t.Errorf("%s is not on the board", card)
+			continue
+		}
+		line := v[strings.LastIndex(v[:at], "\n")+1 : at]
+		if addr := strconv.Itoa(i) + "2"; strings.Contains(line, " "+addr+" ") != (i < backgroundDigit) {
+			t.Errorf("%s: address %s shown wrongly in %q", card, addr, line)
+		}
+	}
+	for _, d := range []string{"7", "8", "9"} { // still BACKGROUND, STANDING and FREE
+		next, cmd := press(m, d).handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("2")})
+		if cmd != nil || next.(Model).digits != "" {
+			t.Errorf("%s2 must not jump to a project", d)
+		}
+	}
+}

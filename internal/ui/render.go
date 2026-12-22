@@ -114,7 +114,7 @@ func (m Model) view() string {
 				}
 				j := slices.IndexFunc(m.rowAgents(i), func(b agent.Agent) bool { return b.PaneID == a.PaneID && b.SessionID == a.SessionID }) // detached bg cards share PaneID ""
 				if r >= backgroundDigit {
-					addr = "" // rows 8/9 are reserved for STANDING/FREE
+					addr = "" // 7x/8x/9x address BACKGROUND/STANDING/FREE
 				}
 				card := m.addrLabel(addr, 4) + m.renderAgent(a, i == m.cur() && j == m.col, colW-4)
 				if a.Report != nil && a.Report.Msg != "" && m.roleOf(a) == agent.Worker {

@@ -375,7 +375,7 @@ const (
 // typeDigit extends the grid address. <row><col> names a cell; when the cell
 // holds several tasks a third digit picks one. 8<i>/9<i> name STANDING/FREE
 // items. A complete address jumps; one that names nothing is dropped.
-// ponytail: one digit per part, so only board rows 0-7 and 10 items per cell
+// ponytail: one digit per part, so only board rows 0-6 and 10 items per cell
 // are addressable; switch to a typed-then-Enter number if that's ever too few.
 func (m Model) typeDigit(k string) (tea.Model, tea.Cmd) {
 	m.digits += k
@@ -421,7 +421,7 @@ func (m Model) projectRows() []int {
 // cell is the agents in project row r (0-based among projectRows), column c.
 func (m Model) cell(r, c int) []agent.Agent {
 	pr := m.projectRows()
-	if r >= len(pr) || r >= backgroundDigit {
+	if r >= len(pr) {
 		return nil
 	}
 	return slices.DeleteFunc(m.rowAgents(pr[r]), func(a agent.Agent) bool { return m.colOf(a) != c })

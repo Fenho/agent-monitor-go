@@ -171,6 +171,8 @@ it the dashboard stays open and says so. Differences from tmux:
   prompt, not when you look at its pane: Rex doesn't say which block is on screen.
 - `dispatch` opens the worker's window without focusing it, through
   `$SHELL -ic` so it gets your shell's environment, and starts `watch` itself.
+  Under Rex, agent-monitor needs `$SHELL` to be a POSIX-style shell such as zsh
+  or bash. Fish is unsupported because it cannot parse the launch command.
   A `[report]` is typed into the orchestrator only while an agent CLI runs
   there; into a shell it would run as a command, so it is only saved for the
   dashboard.

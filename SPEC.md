@@ -200,6 +200,10 @@ agent conversations in those panes.
   (`~/.gemini/antigravity-cli/settings.json`; case-insensitive), dispatch adds
   `--settings '{"trustedWorkspaces":["<dir>"]}'` before `-i`: trust for that
   session only, never saved. Any other case gets no flag.
+- Type `plan` requires a `plan-<task>` name. The planner remains a worker
+  and reports done after explicit approval of the brief. Dispatch refuses
+  calls from a planner record before marking roles, unless the pane is
+  already marked orchestrator. The dispatch skill coordinates builder launch.
 - The worker's record is the report file `$DATA_DIR/reports/<pane id without
   %>`. Dispatch creates it with `task`, `cli`, `model`, `effort`, `type`, `dispatched`
   (unix), `session`, `window`, `dir` (the canonical path, symlinks resolved, of the
@@ -258,6 +262,8 @@ agent conversations in those panes.
   and `git diff`, plus the worker protocol. The record's status and message are
   cleared, and `cli`/`model`/`effort` become `old→new` (an omitted `--effort` reads `default` in a change, and stays empty if never changed). The worker protocol has workers
   commit each step and keep the plan's `## Progress` section current for this.
+  Planners instead resume the conversation from `## Planning progress` in
+  the plan, with the planner protocol and no git inspection orders.
 - `agent-monitor watch [--interval 30s]` reports workers whose CLI stopped on a
   usage limit, since they can't. `~/.tmux.conf` starts it (`run-shell -b
   '.../agent-monitor watch'`); the dashboard is a popup, so it can't be the

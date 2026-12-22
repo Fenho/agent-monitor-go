@@ -39,6 +39,50 @@ Council — <sign-offs, strongest dissent and how it was resolved>
 Plan — <path>
 ```
 
+## Planners
+
+When asked, or for council-worthy work with user agreement, hand off planning
+(small clear fixes can skip it). From the main checkout put the rough idea,
+context and absolute path of `plans/<task>.md` in a private prompt file. Run
+`agent-monitor dispatch plan-<task> --type plan --cli <cli> --prompt-file <file>`.
+Point the user to that window and stay out of the conversation. Planners never
+dispatch. Reserve type `plan` for them and never name builders `plan` or `plan-*`.
+
+On startup read this session's reports (see Reports and recovery). For each
+`plan` done, including new reports, follow the path in its message. Require
+`Status: approved` and the approved brief. Check the exact builder window
+`<task>` in this session first. If present, forward approved changes there.
+If absent with `Launched:`, assume shipped and ask the user, never rebuild.
+Otherwise recover or launch the pending build under the planner's approval.
+
+- Before the brief and again at launch compare comma-separated repo-relative
+  `Touches:` against other live plans (approved with no launch line or builder
+  still open). Ignore plans without status. Also check each other unshipped
+  worker with `git -C <dir> diff --stat origin/main...HEAD -- <Touches paths>`.
+  Serialize overlaps unless overridden. Tell the user in one line which later
+  builder waits for the first to ship, then recheck.
+- Run `git fetch origin main` (without a remote skip fetch and use local
+  `main` throughout). Check each existing path with `git cat-file -e <Base>:<path>`
+  using the plan's bare SHA. Require an empty
+  `git diff --stat <Base>..origin/main -- <Touches paths>` and verify each
+  `New:` path (unless `none`) returns empty output from
+  `git --literal-pathspecs ls-tree origin/main -- <path>`.
+  Stop on errors, malformed paths, changes or collisions. Send stale plans to
+  the open planner for refresh. Ask again only for unresolved Decisions for
+  you, overlap that cannot be serialized or changed scope, decisions or proof.
+  A base-only refresh needs no new yes.
+- Follow Choose a worker and Launch. Use a sibling worktree
+  `git worktree add -b <task> ../<repo>-worktrees/<task> origin/main`.
+  Give the builder the absolute main-checkout plan path as contract, its
+  proof lines verbatim and instructions to keep `## Progress` separate from
+  the planner's `## Planning progress`. Append `Launched: <task> <date>`
+  to the plan immediately before dispatching `<task>`. On dispatch error
+  recheck the exact window. Remove that line if launch failed. If the worker
+  started but its record failed, keep the line and flag the missing record.
+  Announce success in one line. Keep the planner open for
+  changes and remind the user to ship it with `f` after the builder ships
+  (accepted means approved). Use `r` for abandoned or unapproved planners.
+
 ## Choose a worker
 
 Run `agent-monitor usage`. Among installed, available CLIs (claude, agy,
@@ -61,7 +105,7 @@ private temporary file outside the checkout. Name the approved plan as the
 contract and paste its proof checks in order. Never paraphrase the plan into
 the prompt. Require the worker to give a
 location for each result. Use a short unique window name and a one-word type
-such as backend, ui, bug, refactor, plan, research, game, infra or other. Run one plain command
+such as backend, ui, bug, refactor, research, game, infra or other. Run one plain command
 from the project, without redirects, pipes or shell wrappers.
 
 ```sh
@@ -76,7 +120,8 @@ you launched, CLI, model and why, including any quota trade-off.
 
 ## Reports and recovery
 
-- On done, review the worker's unmerged work per [review.md](review.md)
+- For a planner done, skip unmerged-work review and follow Planners.
+- On other done reports, review the worker's unmerged work per [review.md](review.md)
   before presenting proof. Skip if council skipped a small obvious plan,
   unless changes touch secrets, other processes or files outside the repo.
   Once settled, read the proof and present the original checks with

@@ -145,8 +145,8 @@ func run() {
 
 	// `dispatch` (orchestrator), `report` (worker) and `role` (either) are the
 	// CLI half of the orchestrator workflow; see internal/tmux/dispatch.go.
-	if len(os.Args) > 1 && (os.Args[1] == "dispatch" || os.Args[1] == "report" || os.Args[1] == "role" || os.Args[1] == "handoff") {
-		out, err := runWorkflow(dataDir, os.Args[1], os.Args[2:])
+	if len(os.Args) > 1 && (os.Args[1] == "dispatch" || os.Args[1] == "report" || os.Args[1] == "role" || os.Args[1] == "handoff" || os.Args[1] == "close-planner") {
+		out, err := runWorkflow(dataDir, cfg.StateDir, cfg.ScorecardPath, os.Args[1], os.Args[2:])
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "agent-monitor:", err)
 			os.Exit(1)
@@ -260,13 +260,19 @@ func run() {
 }
 
 // runWorkflow runs, as the calling pane, `dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <m>] [--effort <l>] [--type <t>] [--mcp <server>]... [--prompt-file <path>]` (prompt from the file, else stdin) or
-// `report <done|blocked> <message...>`, `role` or `handoff <name> [--cli] [--model] [--effort]`.
-func runWorkflow(dataDirOf func() string, cmd string, args []string) (string, error) {
+// `report <done|blocked> <message...>`, `role`, `close-planner <task>` or `handoff <name> [--cli] [--model] [--effort]`.
+func runWorkflow(dataDirOf func() string, stateDir, scorecard, cmd string, args []string) (string, error) {
 	pane, err := tmux.CallerPane()
 	if err != nil {
 		return "", err
 	}
 	dataDir := dataDirOf()
+	if cmd == "close-planner" {
+		if len(args) != 1 {
+			return "", fmt.Errorf("usage: agent-monitor close-planner <task>")
+		}
+		return tmux.ClosePlanner(dataDir, stateDir, scorecard, pane, args[0])
+	}
 	if cmd == "role" {
 		return tmux.Role(dataDir, pane)
 	}

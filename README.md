@@ -256,7 +256,9 @@ For a separate planning conversation, run
 `agent-monitor dispatch plan-login --type plan --cli codex --prompt-file idea.md`
 from the main checkout. Name the plan file in the prompt. Approve the brief
 in the planner window to authorize the orchestrator to launch builder `login`
-in a sibling worktree. Keep the planner open until the builder ships.
+in a sibling worktree. After launch the orchestrator runs
+`agent-monitor close-planner login` to record acceptance and close the planner.
+For later changes, open a new planner on the same plan file.
 
 Talk to one agent per project (press `o` on it, or just run `dispatch` from it). It hands each planned task to a worker in its own tmux window of the same session:
 

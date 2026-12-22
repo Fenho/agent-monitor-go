@@ -226,26 +226,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m Model) ship(a agent.Agent, verdict string) tea.Cmd {
 	cfg := m.cfg
 	return func() tea.Msg {
-		fail := func(what string, err error) tea.Msg {
-			return shippedMsg{pane: a.PaneID, err: fmt.Errorf("ship %s: %s: %w", a.Title, what, err)}
-		}
-		rec := agent.ReadReport(agent.ReportsDir(cfg.DataDir), strings.TrimPrefix(a.PaneID, "%"))
-		start, err := tmux.ProcessStart(a.AgentPID)
+		rec, err := tmux.Ship(cfg.DataDir, scorecardPath(cfg), a, verdict)
 		if err != nil {
-			return fail("agent start time", err)
-		}
-		now := time.Now()
-		if err := agent.AppendScorecard(scorecardPath(cfg), a, verdict, agent.Started(journalPath(cfg), a.PaneID, start), now); err != nil {
-			return fail("writing scorecard", err)
-		}
-		if err := tmux.Close(a.PaneID); err != nil {
-			return fail("closing pane", err)
-		}
-		if err := agent.ForgetPane(journalPath(cfg), a.PaneID); err != nil {
-			return fail("pruning journal", err)
-		}
-		if err := agent.RemoveReport(agent.ReportsDir(cfg.DataDir), strings.TrimPrefix(a.PaneID, "%")); err != nil {
-			return fail("removing report", err)
+			return shippedMsg{pane: a.PaneID, err: err}
 		}
 		return shippedMsg{pane: a.PaneID, note: strings.Join(tmux.Cleanup(cfg.DataDir, a.PaneID, rec), "; ")}
 	}

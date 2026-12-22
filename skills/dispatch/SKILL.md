@@ -47,14 +47,22 @@ context and absolute path of `plans/<task>.md` in a private prompt file. Run
 `agent-monitor dispatch plan-<task> --type plan --cli <cli> --prompt-file <file>`.
 Point the user to that window and stay out of the conversation. Planners never
 dispatch. Reserve type `plan` for them and never name builders `plan` or `plan-*`.
+Use task names starting with a letter or digit, then letters, digits, dots,
+underscores or hyphens (ASCII, no `..`).
 
 On startup read this session's reports (see Reports and recovery). For each
 `plan` done, including new reports, follow the path in its message. Require
-`Status: approved` and the approved brief. Check the exact builder window
-`<task>` in this session first. If present, forward approved changes there.
-If absent with `Launched:`, assume shipped and ask the user, never rebuild.
-Otherwise recover or launch the pending build under the planner's approval.
+`Status: approved` and the approved brief. Check for the exact builder window
+`<task>` in this session.
 
+- With `Launched:` never launch. If the builder is gone, the work may have
+  shipped or launch may have been interrupted. Ask the user and keep the line.
+  With a running builder, forward approved changes before closing the planner.
+  On restart close any such outstanding planner, but if the plan contains
+  `## Change after launch`, first ask whether the builder already has it and
+  forward it if needed. Never close until the builder has the changes.
+- Without `Launched:` recover the pending launch under the planner's approval.
+  If a builder already exists, forward changes instead of launching again.
 - Before the brief and again at launch compare comma-separated repo-relative
   `Touches:` against other live plans (approved with no launch line or builder
   still open). Ignore plans without status. Also check each other unshipped
@@ -77,11 +85,19 @@ Otherwise recover or launch the pending build under the planner's approval.
   proof lines verbatim and instructions to keep `## Progress` separate from
   the planner's `## Planning progress`. Append `Launched: <task> <date>`
   to the plan immediately before dispatching `<task>`. On dispatch error
-  recheck the exact window. Remove that line if launch failed. If the worker
-  started but its record failed, keep the line and flag the missing record.
-  Announce success in one line. Keep the planner open for
-  changes and remind the user to ship it with `f` after the builder ships
-  (accepted means approved). Use `r` for abandoned or unapproved planners.
+  recheck the exact window. Remove the line only if dispatch failed and
+  the window is absent. Otherwise retain it and tell the user about the
+  failure. Announce a successful launch in one line.
+
+After launch or forwarding run `agent-monitor close-planner <task>` once.
+Approval counts as accepted. On failure tell the user, leave any remaining
+pane open and never retry (the scorecard row may already exist). Use `r`
+at the ship prompt for abandoned or unapproved planners.
+
+For a later plan change dispatch a new `plan-<task>` on the same absolute
+plan path. Say the plan is already launched and require the user's yes on
+the change recorded in `## Change after launch`. Builder design questions
+stay in the builder window.
 
 ## Choose a worker
 

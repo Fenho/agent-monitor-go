@@ -204,6 +204,12 @@ agent conversations in those panes.
   and reports done after explicit approval of the brief. Dispatch refuses
   calls from a planner record before marking roles, unless the pane is
   already marked orchestrator. The dispatch skill coordinates builder launch.
+- `agent-monitor close-planner <task>` requires a marked orchestrator,
+  a done, idle `plan-<task>` agent with a matching planner record and a
+  builder window `<task>` with a non-planner record in the same session.
+  The planner's `plans/<task>.md` must say `Status: approved` and
+  `Launched: <task> <date>`. It ships the planner as accepted without
+  worktree cleanup. Report failures without retrying to avoid duplicate rows.
 - The worker's record is the report file `$DATA_DIR/reports/<pane id without
   %>`. Dispatch creates it with `task`, `cli`, `model`, `effort`, `type`, `dispatched`
   (unix), `session`, `window`, `dir` (the canonical path, symlinks resolved, of the

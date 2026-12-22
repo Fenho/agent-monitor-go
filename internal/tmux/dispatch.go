@@ -62,7 +62,7 @@ You are the worker for task %[2]s (a planner), launched by this project's orches
 - Show the one-screen brief and get an explicit yes from the user in this window, then put the approved brief in the plan. After the yes, change nothing but that; any later change to scope, decisions or proof needs a new yes. Without a yes you are not done.
 - Done: run `+"`"+`%[1]s report done "<one line: plan approved, path>"`+"`"+`.
 - Blocked on a decision you can't take to the user: run `+"`"+`%[1]s report blocked "<what you need>"`+"`"+` and wait.
-- If you are resumed with a plan change, edit the plan, get the user's yes on the change, and report done again.
+- If the task says the plan is already launched, a builder is running on it and you are a successor planner: read the whole plan first (it holds the decisions and why), change only what the user asks, add each change to a `+"`"+`## Change after launch`+"`"+` section saying exactly what differs for the builder, get the user's yes on it, then report done. Never edit the builder's code or window.
 - Your usage can run out at any moment, and another agent then takes over from what is on disk. After each decision the user takes, record it in a `+"`"+`## Planning progress`+"`"+` section at the end of the plan: what is done, what you are on, what is next, and the decisions made, with why.
 `, exe, name, mux.Name())
 	}

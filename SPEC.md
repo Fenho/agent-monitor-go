@@ -315,10 +315,10 @@ reports, the workflow and the board are shared, behind one multiplexer seam.
   "turn on Remote Control in Rex > Settings > General". A pane is never
   "visible": `DONE` clears on jump or a new prompt.
 - **dispatch / handoff:** `rex window new <name> -s <session> -c <dir>
-  --focus=false -- $SHELL -ic '<command>; …; exec "$SHELL" -i'`. The CLI
+  --focus=false -- $SHELL -ic 'trap : INT; <command>; …; exec "$SHELL" -i'`. The CLI
   runs in front. The launcher resumes stopped jobs with `fg` before replacing
   itself with the interactive shell on exit, preserving the block and folder
-  even on nonzero exit. Background attach and move use the same launcher.
+  even on nonzero exit or death by SIGINT. Background attach and move use the same launcher.
   Dispatch and handoff verify the expected agent is still running after 3 s
   before writing or moving records. On failed startup they close the new
   block and return an error. On success they start `agent-monitor

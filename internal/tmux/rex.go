@@ -413,7 +413,9 @@ func execArgv(cmd []string) []string {
 		line = strings.Join(q, " ")
 	}
 	shell := cmp.Or(os.Getenv("SHELL"), "/bin/zsh")
-	return []string{shell, "-ic", line + `; while [ -n "$(jobs -s)" ]; do fg; done; exec ` + shellQuote(shell) + " -i"}
+	// Without a handler zsh abandons the line when the child dies from
+	// SIGINT. A caught signal resets on exec, so Ctrl+C still reaches the CLI.
+	return []string{shell, "-ic", "trap : INT; " + line + `; while [ -n "$(jobs -s)" ]; do fg; done; exec ` + shellQuote(shell) + " -i"}
 }
 
 // restart: Rex can't respawn a block, so cmd starts in a new window of the

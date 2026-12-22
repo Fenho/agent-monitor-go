@@ -1,8 +1,11 @@
 package tmux
 
 import (
+	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -97,7 +100,7 @@ func TestRexWorkflow(t *testing.T) {
 	}
 	calls := f.calls("rex")
 	if want := []string{r, "window", "new", "fix-it", "-s", rexSess, "-c", dir, "--focus=false", "--json", "--",
-		"/bin/zsh", "-ic", `claude --permission-mode auto -n 'fix-it' "$(cat '` + prompts[0] + `')"; while [ -n "$(jobs -s)" ]; do fg; done; exec '/bin/zsh' -i`}; !slices.EqualFunc(calls, [][]string{want}, slices.Equal) && !slices.ContainsFunc(calls, func(c []string) bool { return slices.Equal(c, want) }) {
+		"/bin/zsh", "-ic", `trap : INT; claude --permission-mode auto -n 'fix-it' "$(cat '` + prompts[0] + `')"; while [ -n "$(jobs -s)" ]; do fg; done; exec '/bin/zsh' -i`}; !slices.EqualFunc(calls, [][]string{want}, slices.Equal) && !slices.ContainsFunc(calls, func(c []string) bool { return slices.Equal(c, want) }) {
 		t.Errorf("window new not sent as %q:\n%q", want, calls)
 	}
 	if r := agent.ReadReport(agent.ReportsDir(data), "block:new"); r == nil || r.Session != "proj" {
@@ -412,5 +415,46 @@ func TestRexHandoffKeepsEarlyReport(t *testing.T) {
 	}
 	if rec := agent.ReadReport(dir, "block:new"); rec == nil || rec.Rounds != 2 || rec.Task != "cx" || rec.Msg != "ready" || rec.Status != "done" {
 		t.Fatalf("record: %+v", rec)
+	}
+}
+
+func TestRexLauncherReturnsToShell(t *testing.T) {
+	shell, err := exec.LookPath("zsh")
+	if err != nil {
+		t.Skip("requires zsh")
+	}
+	t.Setenv("SHELL", shell)
+	if _, err := exec.LookPath("script"); err != nil {
+		t.Skip("requires script(1)")
+	}
+	dir := t.TempDir()
+	t.Setenv("ZDOTDIR", dir)
+	if err := os.WriteFile(filepath.Join(dir, ".zshrc"), []byte(`if [[ -z $ZSH_EXECUTION_STRING ]]; then echo READY_SHELL; exit; fi`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for name, line := range map[string]string{"nonzero": "exit 3", "SIGINT": "kill -INT $$"} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			argv := execArgv([]string{"/bin/sh", "-c", line})
+			// A controlling terminal enables zsh job control and SIGINT handling.
+			var cmd *exec.Cmd
+			switch runtime.GOOS {
+			case "darwin":
+				cmd = exec.CommandContext(ctx, "script", append([]string{"-q", "/dev/null"}, argv...)...)
+			case "linux":
+				cmd = exec.CommandContext(ctx, "script", "-q", "-c", shellQuote(argv[0])+" -ic "+shellQuote(argv[2]), "/dev/null")
+			default:
+				t.Skip("requires a supported script(1)")
+			}
+			cmd.WaitDelay = time.Second
+			if _, err := cmd.StdinPipe(); err != nil {
+				t.Fatal(err)
+			}
+			out, err := cmd.CombinedOutput()
+			if err != nil || !strings.Contains(string(out), "READY_SHELL") {
+				t.Fatalf("replacement shell did not start: %v, %s", err, out)
+			}
+		})
 	}
 }

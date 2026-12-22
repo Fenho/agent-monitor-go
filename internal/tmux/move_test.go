@@ -305,7 +305,7 @@ func TestMoveSession(t *testing.T) {
 			tm = append(tm, l)
 		}
 	}
-	sh := "-- /bin/zsh -ic "
+	sh := "-- /bin/zsh -ic trap : INT; "
 	wantNew := []string{
 		"--autostart=false session new proj --window w1 -c /proj --json " + sh + "claude --permission-mode auto --model opus --resume 'conv-w1'",
 		"--autostart=false window new cx -s " + moveSess + " -c /proj --focus=false --json " + sh + "codex resume -m gpt -- 'thr-1'",

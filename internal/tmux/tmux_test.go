@@ -633,6 +633,7 @@ func TestPlannerHandoff(t *testing.T) {
 	if err := os.Mkdir(prompts, 0700); err != nil {
 		t.Fatal(err)
 	}
+	write(t, filepath.Join(prompts, "proj-plan-foo-bar-1.md"), "wrong plan")
 	for _, tc := range []struct{ name, typ, id string }{{"plan-foo", "plan", "2"}, {"foo", "bug", "3"}} {
 		if err := agent.WriteReport(agent.ReportsDir(data), tc.id, agent.Report{Task: tc.name, CLI: "claude", Type: tc.typ}); err != nil {
 			t.Fatal(err)
@@ -643,7 +644,7 @@ func TestPlannerHandoff(t *testing.T) {
 		if _, err := Handoff(data, "%1", tc.name, Worker{CLI: "codex"}); err != nil {
 			t.Fatal(err)
 		}
-		files, _ := filepath.Glob(prefix + "*.md")
+		files, _ := filepath.Glob(prefix + "[0-9]*.md")
 		if len(files) != 2 {
 			t.Fatal(files)
 		}

@@ -325,12 +325,24 @@ func Handoff(dataDir, callerPane, name string, w Worker) (string, error) {
 	if old == nil {
 		return "", fmt.Errorf("window %q has no worker record: dispatch the task instead", name)
 	}
-	saved, _ := filepath.Glob(filepath.Join(dataDir, "prompts", safeName(skey)+"-"+safeName(name)+"-*.md"))
-	if len(saved) == 0 {
-		return "", fmt.Errorf("no saved prompt for %q in %s", name, filepath.Join(dataDir, "prompts"))
+	// A prefix glob for plan-foo would also pick up plan-foo-bar.
+	promptDir := filepath.Join(dataDir, "prompts")
+	entries, err := os.ReadDir(promptDir)
+	if err != nil && !os.IsNotExist(err) {
+		return "", err
 	}
-	slices.Sort(saved) // ponytail: names end in a unix time, the same width until 2286
-	b, err := os.ReadFile(saved[len(saved)-1])
+	prefix := safeName(skey) + "-" + safeName(name) + "-"
+	pattern := regexp.MustCompile("^" + regexp.QuoteMeta(prefix) + `[0-9]+\.md$`)
+	var saved string
+	for _, entry := range entries { // sorted by name, Unix times have equal width until 2286
+		if pattern.MatchString(entry.Name()) {
+			saved = entry.Name()
+		}
+	}
+	if saved == "" {
+		return "", fmt.Errorf("no saved prompt for %q in %s", name, promptDir)
+	}
+	b, err := os.ReadFile(filepath.Join(promptDir, saved))
 	if err != nil {
 		return "", err
 	}

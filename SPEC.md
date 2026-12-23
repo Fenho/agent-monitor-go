@@ -214,7 +214,8 @@ agent conversations in those panes.
   prompt the typed letters are ignored and Enter would approve the command.
   On any failure or timeout nothing more is sent, the launch still succeeds, and
   the printed line ends with "remote control is off: type /remote-control in its
-  window". Other CLIs are never typed to.
+  window". Only the keystrokes are confirmed: if agy itself rejects the command,
+  its window says so and the launch line does not. Other CLIs are never typed to.
 - Type `plan` requires a `plan-<task>` name. The planner remains a worker
   and reports done after explicit approval of the brief. Dispatch refuses
   calls from a planner record before marking roles, unless the pane is

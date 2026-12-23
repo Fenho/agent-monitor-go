@@ -741,6 +741,30 @@ func TestAgyRemoteControl(t *testing.T) {
 	}
 }
 
+// agy quits partway: fake ps stops listing it once the condition holds.
+func TestAgyQuitsMidway(t *testing.T) {
+	for _, c := range []struct {
+		name, gone string
+		want       []string
+	}{
+		{"during the settle pause", `[ $(grep -c '^ps.-axo' "$FAKE_DIR/log") -gt 1 ]`, nil},
+		{"after typing: no Enter", `grep -q send-keys "$FAKE_DIR/log"`, []string{"-l /remote-control"}},
+	} {
+		f := agyFake(t, agyTyped)
+		ps := strings.Replace(fakeScript, `[ -f "$FAKE_DIR/$n.resp" ]`, `case "$*" in -axo*) if `+c.gone+`; then echo "100 1 zsh"; exit 0; fi;; esac
+[ -f "$FAKE_DIR/$n.resp" ]`, 1)
+		if err := os.WriteFile(filepath.Join(f.dir, "ps"), []byte(ps), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if agyRemoteControl("%2") {
+			t.Errorf("%s: reported on", c.name)
+		}
+		if got := typedKeys(f); !slices.Equal(got, c.want) {
+			t.Errorf("%s: typed %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
 func TestLaunchWhenAgyNeverConverses(t *testing.T) {
 	f := agyFake(t, agyTyped)
 	f.on("lsof", "-Fn", "p200\\n")

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -280,10 +281,10 @@ func TestWorkerCommandAndProtocol(t *testing.T) {
 		{Worker{CLI: "claude", Model: "haiku"}, `claude --permission-mode auto -n 'fix-it' --model haiku "$(cat '/p.md')"`},
 		{Worker{CLI: "claude", MCP: []string{"tracker", "db_2"}}, `claude --permission-mode auto -n 'fix-it' --settings '{"enabledMcpjsonServers":["tracker","db_2"]}' "$(cat '/p.md')"`},
 		{Worker{CLI: "claude", Model: "opus", MCP: []string{"v"}}, `claude --permission-mode auto -n 'fix-it' --model opus --settings '{"enabledMcpjsonServers":["v"]}' "$(cat '/p.md')"`},
-		{Worker{}, `agy --mode auto -i "$(cat '/p.md')"`},
-		{Worker{CLI: "agy"}, `agy --mode auto -i "$(cat '/p.md')"`},
-		{Worker{CLI: "agy", Model: "gemini-4-neon-low"}, `agy --mode auto --model gemini-4-neon-low -i "$(cat '/p.md')"`},
-		{Worker{CLI: "agy", Model: "m", TrustDir: "/w/a b"}, `agy --mode auto --model m --settings '{"trustedWorkspaces":["/w/a b"]}' -i "$(cat '/p.md')"`},
+		{Worker{}, `command agy --mode auto -i "$(cat '/p.md')"`},
+		{Worker{CLI: "agy"}, `command agy --mode auto -i "$(cat '/p.md')"`},
+		{Worker{CLI: "agy", Model: "gemini-4-neon-low"}, `command agy --mode auto --model gemini-4-neon-low -i "$(cat '/p.md')"`},
+		{Worker{CLI: "agy", Model: "m", TrustDir: "/w/a b"}, `command agy --mode auto --model m --settings '{"trustedWorkspaces":["/w/a b"]}' -i "$(cat '/p.md')"`},
 		{Worker{CLI: "agy", MCP: []string{"v"}}, ""},
 		{Worker{CLI: "codex"}, `codex -- "$(cat '/p.md')"`},
 		{Worker{CLI: "codex", Model: "gpt-5"}, `codex --model gpt-5 -- "$(cat '/p.md')"`},
@@ -542,8 +543,8 @@ func TestWorkerCommandEffort(t *testing.T) {
 	}{
 		{Worker{CLI: "claude", Effort: "low"}, `claude --permission-mode auto -n 'fix-it' --effort low "$(cat '/p.md')"`},
 		{Worker{CLI: "claude", Model: "opus", Effort: "xhigh"}, `claude --permission-mode auto -n 'fix-it' --model opus --effort xhigh "$(cat '/p.md')"`},
-		{Worker{CLI: "agy", Model: "m", Effort: "max"}, `agy --mode auto --model m --effort max -i "$(cat '/p.md')"`},
-		{Worker{Effort: "medium"}, `agy --mode auto --effort medium -i "$(cat '/p.md')"`},
+		{Worker{CLI: "agy", Model: "m", Effort: "max"}, `command agy --mode auto --model m --effort max -i "$(cat '/p.md')"`},
+		{Worker{Effort: "medium"}, `command agy --mode auto --effort medium -i "$(cat '/p.md')"`},
 		{Worker{CLI: "codex", Model: "gpt-5", Effort: "high"}, `codex --model gpt-5 -c 'model_reasoning_effort="high"' -- "$(cat '/p.md')"`},
 		{Worker{CLI: "claude", Effort: "extreme"}, ""},
 		{Worker{CLI: "codex", Effort: "none"}, ""},
@@ -669,5 +670,116 @@ func TestPlannerAllowsSiblingCleanup(t *testing.T) {
 	got := Cleanup(data, "%3", &agent.Report{Dir: r.wt})
 	if exists(r.wt) || !exists(r.main) || r.branchExists(t) {
 		t.Fatal(got)
+	}
+}
+
+// agyFake is a fake tmux pane %2 whose shell (100) runs agy (200) in the
+// foreground with a conversation open and screen on show.
+func agyFake(t *testing.T, screen string) *fake {
+	f := newFake(t)
+	if err := os.WriteFile(filepath.Join(f.dir, "lsof"), []byte(fakeScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(f.dir, "screen")
+	write(t, file, screen)
+	f.on("tmux", "display-message -p -t %2", "100", "display-message", "proj",
+		"list-panes -t", "%2\\t/tmp", "list-panes", "%1", "list-windows", "main",
+		"new-window", "%2", "capture-pane", "@"+file)
+	f.on("ps", "-axo", "100 1 zsh\\n200 100 agy --mode auto -i task\\n", "-o pgid=,tpgid= -p 200", "200 200")
+	f.on("lsof", "-Fn", "p200\\nn/x/conversations/abc.db\\n")
+	wait, settle, watch := agyWait, agySettle, startWatch
+	agyWait, agySettle, startWatch = 0, 0, func() {}
+	t.Cleanup(func() { agyWait, agySettle, startWatch = wait, settle, watch })
+	return f
+}
+
+const (
+	agyRule    = "────────────────────\n"
+	agyTyped   = "> task\n⣻ Generating...\n" + agyRule + "> /remote-control\n" + agyRule + "> /remote-control  Turn on remote control\n  ↑/↓ Navigate\n-- INSERT --\n\n\n"
+	agyAsking  = "● Ran (rm x)\nRequesting permission for:\n   rm x\nRun this command?\n> 1. Yes, run command\n  4. No, cancel\n-- INSERT -- esc to cancel\n"
+	agyAlready = agyRule + "> /remote-control\n  ⎿  Remote control on for this session.\n" + agyRule + "> \n" + agyRule + "-- INSERT --\n"
+)
+
+// typedKeys is each send-keys call to fake tmux, without the pane flags.
+func typedKeys(f *fake) []string {
+	var keys []string
+	for _, c := range f.calls("tmux") {
+		if c[0] == "send-keys" {
+			keys = append(keys, strings.Join(c[3:], " "))
+		}
+	}
+	return keys
+}
+
+func TestAgyRemoteControl(t *testing.T) {
+	typed := []string{"-l /remote-control", "Enter"}
+	for _, c := range []struct {
+		name, screen string
+		setup        func(*fake)
+		want         []string
+		on           bool
+	}{
+		{"conversation open", agyTyped, nil, typed, true},
+		{"permission prompt: no Enter", agyAsking, nil, typed[:1], false},
+		{"only in the transcript: no Enter", agyAlready, nil, typed[:1], false},
+		{"no conversation before the timeout", agyTyped, func(f *fake) { f.on("lsof", "-Fn", "p200\\n") }, nil, false},
+		{"shell in the foreground", agyTyped, func(f *fake) {
+			f.on("ps", "-axo", "100 1 zsh\\n200 100 agy -i task\\n", "-o pgid=,tpgid= -p 200", "200 100")
+		}, nil, false},
+		{"agy exited", agyTyped, func(f *fake) { f.on("ps", "-axo", "100 1 zsh\\n") }, nil, false},
+	} {
+		f := agyFake(t, c.screen)
+		if c.setup != nil {
+			c.setup(f)
+		}
+		if on := agyRemoteControl("%2"); on != c.on {
+			t.Errorf("%s: on = %v", c.name, on)
+		}
+		if got := typedKeys(f); !slices.Equal(got, c.want) {
+			t.Errorf("%s: typed %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestLaunchWhenAgyNeverConverses(t *testing.T) {
+	f := agyFake(t, agyTyped)
+	f.on("lsof", "-Fn", "p200\\n")
+	data := t.TempDir()
+	t.Setenv("HOME", data)
+	const off = "remote control is off: type /remote-control in its window"
+	out, err := Dispatch(data, "%1", "foo", data, "task", Worker{})
+	if err != nil || !strings.HasSuffix(out, off) {
+		t.Fatalf("dispatch = %q, %v", out, err)
+	}
+	out, err = Handoff(data, "%1", "foo", Worker{})
+	if err != nil || !strings.HasSuffix(out, off) {
+		t.Fatalf("handoff = %q, %v", out, err)
+	}
+	if got := typedKeys(f); len(got) != 0 {
+		t.Fatalf("typed %q", got)
+	}
+}
+
+func TestLaunchRemoteControl(t *testing.T) {
+	for _, cli := range []string{"agy", "claude", "codex"} {
+		f := agyFake(t, agyTyped)
+		data := t.TempDir()
+		t.Setenv("HOME", data)
+		for _, launch := range []func() (string, error){
+			func() (string, error) { return Dispatch(data, "%1", "foo", data, "task", Worker{CLI: cli}) },
+			func() (string, error) { return Handoff(data, "%1", "foo", Worker{CLI: cli}) },
+		} {
+			out, err := launch()
+			if err != nil || strings.Contains(out, "remote control") {
+				t.Fatalf("%s: %q, %v", cli, out, err)
+			}
+			want := 0
+			if cli == "agy" {
+				want = 2
+			}
+			if got := typedKeys(f); len(got) != want {
+				t.Fatalf("%s: typed %q", cli, got)
+			}
+		}
 	}
 }

@@ -188,7 +188,7 @@ agent conversations in those panes.
   their decisions, verify with a fresh subagent, then `report done|blocked`),
   and opens a new window `<name>` in that session (`--dir`, default the
   caller's cwd) running `claude --permission-mode auto -n <name> [--model <m>]
-  "<prompt>"` (`--cli claude`) or `agy --mode auto [--model <m>]
+  "<prompt>"` (`--cli claude`) or `command agy --mode auto [--model <m>]
   -i "<prompt>"` (`--cli agy`, the default; `-i` takes the next token, so the prompt stays
   last, and agy has no `-n`), or `codex [--model <m>] -- "<prompt>"`
   (`--cli codex`, using its configured permissions). `--model` and `--type` match
@@ -204,6 +204,17 @@ agent conversations in those panes.
   (`~/.gemini/antigravity-cli/settings.json`; case-insensitive), dispatch adds
   `--settings '{"trustedWorkspaces":["<dir>"]}'` before `-i`: trust for that
   session only, never saved. Any other case gets no flag.
+- **Remote control for agy** (dispatch and handoff). `command` skips a user's
+  `agy` shell function or alias: with `--remote-control` next to `-i`, agy can
+  open a second conversation and show that one, so the task never appears.
+  Instead, after the window opens and the record is written, wait up to 15 s for
+  the agy in the pane's foreground to have a conversation open, pause 2 s (agy
+  drops keys typed as it opens), type `/remote-control`, pause, and press Enter.
+  Enter is sent only if agy's input box shows exactly that: at a permission
+  prompt the typed letters are ignored and Enter would approve the command.
+  On any failure or timeout nothing more is sent, the launch still succeeds, and
+  the printed line ends with "remote control is off: type /remote-control in its
+  window". Other CLIs are never typed to.
 - Type `plan` requires a `plan-<task>` name. The planner remains a worker
   and reports done after explicit approval of the brief. Dispatch refuses
   calls from a planner record before marking roles, unless the pane is

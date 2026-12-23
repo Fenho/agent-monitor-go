@@ -204,18 +204,14 @@ agent conversations in those panes.
   (`~/.gemini/antigravity-cli/settings.json`; case-insensitive), dispatch adds
   `--settings '{"trustedWorkspaces":["<dir>"]}'` before `-i`: trust for that
   session only, never saved. Any other case gets no flag.
-- **Remote control for agy** (dispatch and handoff). `command` skips a user's
-  `agy` shell function or alias: with `--remote-control` next to `-i`, agy can
-  open a second conversation and show that one, so the task never appears.
-  Instead, after the window opens and the record is written, wait up to 15 s for
-  the agy in the pane's foreground to have a conversation open, pause 2 s (agy
-  drops keys typed as it opens), type `/remote-control`, pause, and press Enter.
-  Enter is sent only if agy's input box shows exactly that: at a permission
-  prompt the typed letters are ignored and Enter would approve the command.
-  On any failure or timeout nothing more is sent, the launch still succeeds, and
-  the printed line ends with "remote control is off: type /remote-control in its
-  window". Only the keystrokes are confirmed: if agy itself rejects the command,
-  its window says so and the launch line does not. Other CLIs are never typed to.
+- **Remote control for agy** (dispatch and handoff): it starts off. `command`
+  skips a user's `agy` shell function or alias, which may add `--remote-control`:
+  next to `-i`, agy can then open a second conversation and show that one, so
+  the task never appears. The printed launch line ends with "remote control is
+  off: type /remote-control in its window". Nothing is typed into a running agy:
+  a permission prompt can appear between any screen check and the Enter, which
+  would approve the command. `--settings` rejects `remoteControlEnabled` (agy
+  1.6.3), so it can't be turned on at launch either.
 - Type `plan` requires a `plan-<task>` name. The planner remains a worker
   and reports done after explicit approval of the brief. Dispatch refuses
   calls from a planner record before marking roles, unless the pane is

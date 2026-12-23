@@ -131,7 +131,7 @@ func workerCommand(name, promptFile string, w Worker) (string, error) {
 		// -i takes the next token as its value, so the prompt must follow it directly.
 		// No --remote-control: started together with -i, agy sometimes opens a
 		// second conversation for remote control, shows that one, and the prompt
-		// never runs (seen live). agyRemoteControl turns it on afterwards.
+		// never runs (seen live). --settings has no key to turn it on instead.
 		// "command" skips a user's agy shell function, which may add that flag.
 		return fmt.Sprintf(`command agy --mode auto%s%s%s -i "$(cat '%s')"`, model, effort, trust, promptFile), nil
 	case "codex":
@@ -282,7 +282,7 @@ func Dispatch(dataDir, callerPane, name, dir, prompt string, w Worker) (string, 
 	if err := agent.WriteReport(agent.ReportsDir(dataDir), strings.TrimPrefix(pane, "%"), rec); err != nil {
 		return "", fmt.Errorf("worker launched in %s but its record was not written: %w", pane, err)
 	}
-	return fmt.Sprintf("dispatched %s → %s:%s (%s); it reports back to this pane", name, session, name, pane) + remoteControlNote(w.CLI, pane), nil
+	return fmt.Sprintf("dispatched %s → %s:%s (%s); it reports back to this pane", name, session, name, pane) + remoteControlNote(w.CLI), nil
 }
 
 // The new Rex worker can already report while we verify startup. Keep its
@@ -379,80 +379,17 @@ func Handoff(dataDir, callerPane, name string, w Worker) (string, error) {
 	if rerr != nil {
 		return "", rerr
 	}
-	return fmt.Sprintf("handed %s from %s to %s in %s:%s (%s)", name, from, strings.TrimSpace(w.CLI+" "+w.Model), session, name, pane) + remoteControlNote(w.CLI, pane), nil
+	return fmt.Sprintf("handed %s from %s to %s in %s:%s (%s)", name, from, strings.TrimSpace(w.CLI+" "+w.Model), session, name, pane) + remoteControlNote(w.CLI), nil
 }
 
-// agyWait is how long a launch waits for agy to open its conversation, and
-// agySettle the pause after that: agy drops keys typed as it opens (seen live).
-var agyWait, agySettle = 15 * time.Second, 2 * time.Second
-
-const remoteControlCmd = "/remote-control"
-
-// remoteControlNote turns remote control on for an agy just launched in pane,
-// and returns what to add to the launch line when it could not.
-func remoteControlNote(cli, pane string) string {
-	if cli != "agy" || agyRemoteControl(pane) {
+// remoteControlNote ends the launch line of an agy worker, which starts with
+// remote control off (see workerCommand). Nothing is typed into a running agy:
+// a permission prompt can appear just before the Enter, which would approve it.
+func remoteControlNote(cli string) string {
+	if cli != "agy" {
 		return ""
 	}
-	return "; remote control is off: type " + remoteControlCmd + " in its window"
-}
-
-// agyRemoteControl types /remote-control into the agy running in pane, once its
-// conversation is open. Enter is sent only when the command shows in agy's
-// input box: at a permission prompt Enter would approve the command.
-func agyRemoteControl(pane string) bool {
-	var pid string
-	for deadline := time.Now().Add(agyWait); ; time.Sleep(200 * time.Millisecond) {
-		if pid = conversingAgy(pane); pid != "" {
-			break
-		}
-		if time.Now().After(deadline) {
-			return false
-		}
-	}
-	time.Sleep(agySettle)
-	if conversingAgy(pane) != pid {
-		return false
-	}
-	typed, err := mux.typeText(pane, remoteControlCmd)
-	if err != nil {
-		return false
-	}
-	time.Sleep(submitDelay)
-	if conversingAgy(pane) != pid || !inAgyInput(mux.capture(pane), remoteControlCmd) {
-		return false
-	}
-	return mux.enter(pane, typed) == nil
-}
-
-// conversingAgy is the pid of the agy in pane's foreground once it has a
-// conversation open, else "".
-func conversingAgy(pane string) string {
-	root, err := mux.panePID(pane)
-	if err != nil {
-		return ""
-	}
-	pid, kind := snapshotProcs().paneAgent(mux, root)
-	if kind != agent.KindAntigravity || !foreground(pid) {
-		return ""
-	}
-	if ids, _ := agyConversationIDs([]string{pid}); ids[pid] == "" {
-		return ""
-	}
-	return pid
-}
-
-// inAgyInput says whether agy's input box, between two rules at the bottom of
-// screen, holds exactly text.
-func inAgyInput(screen, text string) bool {
-	lines := strings.Split(strings.TrimRight(screen, " \n"), "\n")
-	rule := func(s string) bool { s = strings.TrimSpace(s); return s != "" && strings.Trim(s, "─") == "" }
-	for i := max(1, len(lines)-10); i < len(lines)-1; i++ {
-		if strings.TrimSpace(lines[i]) == "> "+text && rule(lines[i-1]) && rule(lines[i+1]) {
-			return true
-		}
-	}
-	return false
+	return "; remote control is off: type /remote-control in its window"
 }
 
 // submitDelay is the pause between typing a line and pressing Enter (see tellOrchestrator).

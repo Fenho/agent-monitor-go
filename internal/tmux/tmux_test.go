@@ -673,136 +673,28 @@ func TestPlannerAllowsSiblingCleanup(t *testing.T) {
 	}
 }
 
-// agyFake is a fake tmux pane %2 whose shell (100) runs agy (200) in the
-// foreground with a conversation open and screen on show.
-func agyFake(t *testing.T, screen string) *fake {
-	f := newFake(t)
-	if err := os.WriteFile(filepath.Join(f.dir, "lsof"), []byte(fakeScript), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	file := filepath.Join(f.dir, "screen")
-	write(t, file, screen)
-	f.on("tmux", "display-message -p -t %2", "100", "display-message", "proj",
-		"list-panes -t", "%2\\t/tmp", "list-panes", "%1", "list-windows", "main",
-		"new-window", "%2", "capture-pane", "@"+file)
-	f.on("ps", "-axo", "100 1 zsh\\n200 100 agy --mode auto -i task\\n", "-o pgid=,tpgid= -p 200", "200 200")
-	f.on("lsof", "-Fn", "p200\\nn/x/conversations/abc.db\\n")
-	wait, settle, watch := agyWait, agySettle, startWatch
-	agyWait, agySettle, startWatch = 0, 0, func() {}
-	t.Cleanup(func() { agyWait, agySettle, startWatch = wait, settle, watch })
-	return f
-}
-
-const (
-	agyRule    = "────────────────────\n"
-	agyTyped   = "> task\n⣻ Generating...\n" + agyRule + "> /remote-control\n" + agyRule + "> /remote-control  Turn on remote control\n  ↑/↓ Navigate\n-- INSERT --\n\n\n"
-	agyAsking  = "● Ran (rm x)\nRequesting permission for:\n   rm x\nRun this command?\n> 1. Yes, run command\n  4. No, cancel\n-- INSERT -- esc to cancel\n"
-	agyAlready = agyRule + "> /remote-control\n  ⎿  Remote control on for this session.\n" + agyRule + "> \n" + agyRule + "-- INSERT --\n"
-)
-
-// typedKeys is each send-keys call to fake tmux, without the pane flags.
-func typedKeys(f *fake) []string {
-	var keys []string
-	for _, c := range f.calls("tmux") {
-		if c[0] == "send-keys" {
-			keys = append(keys, strings.Join(c[3:], " "))
-		}
-	}
-	return keys
-}
-
-func TestAgyRemoteControl(t *testing.T) {
-	typed := []string{"-l /remote-control", "Enter"}
-	for _, c := range []struct {
-		name, screen string
-		setup        func(*fake)
-		want         []string
-		on           bool
-	}{
-		{"conversation open", agyTyped, nil, typed, true},
-		{"permission prompt: no Enter", agyAsking, nil, typed[:1], false},
-		{"only in the transcript: no Enter", agyAlready, nil, typed[:1], false},
-		{"no conversation before the timeout", agyTyped, func(f *fake) { f.on("lsof", "-Fn", "p200\\n") }, nil, false},
-		{"shell in the foreground", agyTyped, func(f *fake) {
-			f.on("ps", "-axo", "100 1 zsh\\n200 100 agy -i task\\n", "-o pgid=,tpgid= -p 200", "200 100")
-		}, nil, false},
-		{"agy exited", agyTyped, func(f *fake) { f.on("ps", "-axo", "100 1 zsh\\n") }, nil, false},
-	} {
-		f := agyFake(t, c.screen)
-		if c.setup != nil {
-			c.setup(f)
-		}
-		if on := agyRemoteControl("%2"); on != c.on {
-			t.Errorf("%s: on = %v", c.name, on)
-		}
-		if got := typedKeys(f); !slices.Equal(got, c.want) {
-			t.Errorf("%s: typed %q, want %q", c.name, got, c.want)
-		}
-	}
-}
-
-// agy quits partway: fake ps stops listing it once the condition holds.
-func TestAgyQuitsMidway(t *testing.T) {
-	for _, c := range []struct {
-		name, gone string
-		want       []string
-	}{
-		{"during the settle pause", `[ $(grep -c '^ps.-axo' "$FAKE_DIR/log") -gt 1 ]`, nil},
-		{"after typing: no Enter", `grep -q send-keys "$FAKE_DIR/log"`, []string{"-l /remote-control"}},
-	} {
-		f := agyFake(t, agyTyped)
-		ps := strings.Replace(fakeScript, `[ -f "$FAKE_DIR/$n.resp" ]`, `case "$*" in -axo*) if `+c.gone+`; then echo "100 1 zsh"; exit 0; fi;; esac
-[ -f "$FAKE_DIR/$n.resp" ]`, 1)
-		if err := os.WriteFile(filepath.Join(f.dir, "ps"), []byte(ps), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if agyRemoteControl("%2") {
-			t.Errorf("%s: reported on", c.name)
-		}
-		if got := typedKeys(f); !slices.Equal(got, c.want) {
-			t.Errorf("%s: typed %q, want %q", c.name, got, c.want)
-		}
-	}
-}
-
-func TestLaunchWhenAgyNeverConverses(t *testing.T) {
-	f := agyFake(t, agyTyped)
-	f.on("lsof", "-Fn", "p200\\n")
-	data := t.TempDir()
-	t.Setenv("HOME", data)
-	const off = "remote control is off: type /remote-control in its window"
-	out, err := Dispatch(data, "%1", "foo", data, "task", Worker{})
-	if err != nil || !strings.HasSuffix(out, off) {
-		t.Fatalf("dispatch = %q, %v", out, err)
-	}
-	out, err = Handoff(data, "%1", "foo", Worker{})
-	if err != nil || !strings.HasSuffix(out, off) {
-		t.Fatalf("handoff = %q, %v", out, err)
-	}
-	if got := typedKeys(f); len(got) != 0 {
-		t.Fatalf("typed %q", got)
-	}
-}
-
-func TestLaunchRemoteControl(t *testing.T) {
+// An agy launch says remote control is off and nothing is typed into its pane;
+// other CLIs are launched as before.
+func TestLaunchSaysAgyRemoteControlOff(t *testing.T) {
+	watch := startWatch
+	startWatch = func() {}
+	t.Cleanup(func() { startWatch = watch })
+	const off = "; remote control is off: type /remote-control in its window"
 	for _, cli := range []string{"agy", "claude", "codex"} {
-		f := agyFake(t, agyTyped)
+		f := newFake(t)
 		data := t.TempDir()
 		t.Setenv("HOME", data)
+		f.on("tmux", "display-message", "proj", "list-panes -t", "%2\\t/tmp", "list-panes", "%1", "list-windows", "main", "new-window", "%2")
 		for _, launch := range []func() (string, error){
 			func() (string, error) { return Dispatch(data, "%1", "foo", data, "task", Worker{CLI: cli}) },
 			func() (string, error) { return Handoff(data, "%1", "foo", Worker{CLI: cli}) },
 		} {
 			out, err := launch()
-			if err != nil || strings.Contains(out, "remote control") {
+			if err != nil || strings.HasSuffix(out, off) != (cli == "agy") {
 				t.Fatalf("%s: %q, %v", cli, out, err)
 			}
-			want := 0
-			if cli == "agy" {
-				want = 2
-			}
-			if got := typedKeys(f); len(got) != want {
-				t.Fatalf("%s: typed %q", cli, got)
+			if slices.ContainsFunc(f.calls("tmux"), func(c []string) bool { return c[0] == "send-keys" }) {
+				t.Fatalf("%s: typed into the pane", cli)
 			}
 		}
 	}

@@ -577,28 +577,15 @@ func TestRexLauncherReturnsToShell(t *testing.T) {
 func TestRexLaunchAgy(t *testing.T) {
 	f, data := newRexFake(t, "", "")
 	t.Setenv("HOME", data)
-	old, settle, delay := moveSettle, agySettle, submitDelay
-	moveSettle, agySettle, submitDelay = 0, 0, 0
-	t.Cleanup(func() { moveSettle, agySettle, submitDelay = old, settle, delay })
-	if err := os.WriteFile(filepath.Join(f.dir, "lsof"), []byte(fakeScript), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	f.on("lsof", "-Fn", "p75206\\nn/x/conversations/abc.db\\n")
-	f.on("ps", "-axo", "75205 1 claude\\n75206 99 agy -i task\\n", "-o pgid=,tpgid= -p 75206", "75206 75206")
-	screen := filepath.Join(data, "screen")
-	write(t, screen, agyTyped)
-	resp, err := os.ReadFile(filepath.Join(f.dir, "rex.resp"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	write(t, filepath.Join(f.dir, "rex.resp"), string(resp)+"--autostart=false capture --trim -s "+rexSess+" -b block:new\t@"+screen+"\n")
+	settle := moveSettle
+	moveSettle = 0
+	t.Cleanup(func() { moveSettle = settle })
+	f.on("ps", "-axo", "75205 1 claude\\n75206 99 agy -i task\\n")
 	out, err := Dispatch(data, rexClaude, "gem", t.TempDir(), "task", Worker{})
-	if err != nil || strings.Contains(out, "remote control") {
+	if err != nil || !strings.Contains(out, "remote control is off") {
 		t.Fatalf("dispatch = %q, %v", out, err)
 	}
-	sent, _ := os.ReadFile(filepath.Join(f.dir, "stdin"))
-	enter := []string{"--autostart=false", "send-key", "enter", "-s", rexSess, "-b", "block:new"}
-	if string(sent) != "/remote-control" || !slices.ContainsFunc(f.calls("rex"), func(c []string) bool { return slices.Equal(c, enter) }) {
-		t.Errorf("typed %q", sent)
+	if slices.ContainsFunc(f.calls("rex"), func(c []string) bool { return slices.Contains(c, "send") || slices.Contains(c, "send-key") }) {
+		t.Error("typed into the agy window")
 	}
 }

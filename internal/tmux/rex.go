@@ -353,7 +353,7 @@ func (r rexMux) newWindow(key, name, dir string, cmd ...string) (string, error) 
 	if err != nil || len(cmd) > 1 { // background attach uses separate argv
 		return id, err
 	}
-	cli, _, _ := strings.Cut(cmd[0], " ")
+	cli, _, _ := strings.Cut(strings.TrimPrefix(cmd[0], "command "), " ") // see workerCommand
 	if _, ok := waitAgent(r, id, classifyCmd(cli)); !ok {
 		if err := r.close(id); err != nil {
 			return "", fmt.Errorf("%s did not start in %s and closing it failed: %w", cli, id, err)

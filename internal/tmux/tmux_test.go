@@ -562,7 +562,7 @@ func TestPlannerProtocolAndTakeover(t *testing.T) {
 			for _, want := range []string{"explicit yes", "Never build", "Whenever you start background work", "before you write the brief", "## Planning progress",
 				"Explain before you ask", "what happens today", "Ask only whether that is what they mean", "## What we're building",
 				"one question at a time, the one that changes the most", "what the user would notice with each option", "your recommendation",
-				"Ask only what changes what the user sees", "Defaults I picked", "go back to the example and explain again",
+				"Ask only what changes what the user sees", "Defaults I picked", "go back to the example, explain again",
 				"go through the same filter", "explain only the change",
 				"Ask nothing else before that", "no file or function names", "concrete example", "wait for the answer",
 				"ask anew with your recommendation", "take silence as a yes", "never pass one on as written",

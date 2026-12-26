@@ -25,15 +25,18 @@ When you plan yourself, explain before you ask:
 - Read the code, then say in plain words, without file or function names, what
   happens today, what the user will see afterwards and one example from start
   to finish. Ask only whether that is what they mean, and correct it until
-  they say so. Save it in the plan as `## What we're building`.
-- Then ask one question at a time, the one that changes the most first. Give
+  they say so. Ask nothing else before that. Save it in the plan as
+  `## What we're building`.
+- Then ask one question at a time, the one that changes the most first, and
+  wait for the answer. Give
   its situation from the example, what they would notice with each option and
   your recommendation. Explain terms they haven't used.
 - Ask only what changes what they see, costs money, touches their data or is
   hard to undo. Look up facts. Decide the rest and list it in the plan and
   brief as `Defaults I picked`. Council questions pass the same filter.
 - If they don't follow or answer something else, go back to the example and
-  explain again. Don't just rephrase, and silence is not a yes.
+  explain again, then ask anew with your recommendation. Don't just
+  rephrase, and silence is not a yes.
 
 Use this one-screen brief for approval and completion. Keep it in plain
 language. Include at most five checks, each capable of exposing a failure
@@ -46,7 +49,7 @@ Why — <what goes wrong today>
 Out of scope — <deliberate exclusions>
 Proof
 1. <observable result> (<test, screenshot, video, URL or command>)
-Decisions for you — <each with a recommendation, or none>
+Decisions for you — <any still open after asking one at a time, with a recommendation, or none>
 Defaults I picked — <one line each, can be overruled, or none>
 Risk — <low, medium or high, worst realistic failure and rollback>
 Size — <areas, migration, agent time from scorecard or labeled guess,

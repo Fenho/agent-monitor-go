@@ -76,5 +76,6 @@ time, with the situation, what they would notice with each option and your
 recommendation. Decide the rest yourself and list it under `Defaults I picked`.
 Offer Later items as separate tasks. If a blocker reshaped the plan,
 tell the seats that raised it what changed and rerun them once. If the
-scope keeps growing, pause for the user's decision. Surface blockers, decisions with recommendations,
-outside questions and strongest dissent in the approval brief.
+scope keeps growing, pause for the user's decision. Ask open questions as above
+before the approval brief. The brief records blockers, the decisions taken and
+the strongest dissent.

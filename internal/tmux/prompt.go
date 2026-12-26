@@ -227,13 +227,27 @@ func (b inputBox) empty(kind agent.Kind) bool {
 	return true
 }
 
-// pastedChip is what a CLI shows in place of a long paste.
-var pastedChip = regexp.MustCompile(`^\[Pasted(text|Content)[^\[\]]*\]$`)
+// pastedChip is what a CLI shows in place of a long paste, whitespace removed.
+var pastedChip = regexp.MustCompile(`\[Pasted(text|Content)[^\[\]]*\]`)
 
-// holdsOnly: the box holds just text, as typed or folded into a paste chip.
+// holdsOnly: the box holds just text, as typed or with parts of it folded into
+// paste chips. Claude makes one per kilobyte or so and shows the rest. Each chip
+// must stand for something missing, so a paste of the user's after the whole
+// text doesn't pass.
 func (b inputBox) holdsOnly(text string) bool {
-	got := b.text()
-	return got == squash(text) || pastedChip.MatchString(got)
+	got, text := b.text(), squash(text)
+	if got == text {
+		return true
+	}
+	parts := pastedChip.Split(got, -1)
+	if len(parts) == 1 {
+		return false
+	}
+	for i, p := range parts {
+		parts[i] = regexp.QuoteMeta(p)
+	}
+	re, err := regexp.Compile("^" + strings.Join(parts, ".+") + "$")
+	return err == nil && re.MatchString(text)
 }
 
 // inputMode says what typed text would do.

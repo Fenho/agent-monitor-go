@@ -343,6 +343,28 @@ func TestLongLineAndPasteChipGetEnter(t *testing.T) {
 	r.wantSent("[Pasted text #3 +1 lines]")
 }
 
+func TestHoldsOnlyTheReport(t *testing.T) {
+	const text = "[report] w done: one two three four"
+	for box, want := range map[string]bool{
+		text:                          true,
+		"[Pasted text #1 +40 lines]":  true,
+		"[Pasted Content 1390 chars]": true,
+		"[Pasted text #1][Pasted text #2] three\n  four": true,
+		"[Pasted text #1] four and mine":                 false,
+		text + "[Pasted text #1]":                        false, // the user's own paste
+		text + " mine":                                   false,
+		"mine [Pasted text #1]":                          false,
+		"[report] w done: one":                           false,
+		"[Image #1]":                                     false,
+		"":                                               false,
+	} {
+		b, ok := findBox(agent.KindClaude, parseStyled(claudeScreen(box, claudeFoot)))
+		if got := b.holdsOnly(text); !ok || got != want {
+			t.Errorf("%q: holdsOnly = %v, want %v", box, got, want)
+		}
+	}
+}
+
 func TestManyReportsAtOnceNeverInterleave(t *testing.T) {
 	r := newDeliverRig(t)
 	var wg sync.WaitGroup
@@ -458,9 +480,11 @@ func TestCrashNeverTypesTwice(t *testing.T) {
 func TestReportFiledAsDeliverExits(t *testing.T) {
 	r := newDeliverRig(t)
 	r.report("%2", "first")
+	done := make(chan struct{})
 	r.m.onEnter = func() {
 		r.m.onEnter = nil
 		go func() {
+			defer close(done)
 			for r.pending("2") != "" {
 				time.Sleep(100 * time.Microsecond)
 			}
@@ -471,18 +495,17 @@ func TestReportFiledAsDeliverExits(t *testing.T) {
 	if err := Deliver(r.state, r.data); err != nil {
 		t.Fatal(err)
 	}
-	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
-		r.m.mu.Lock()
-		n := len(r.m.sent)
-		r.m.mu.Unlock()
-		if n == 2 {
-			break
-		}
+	<-done
+	// Whichever of the two took the late one is finished once the lock is free.
+	if err := Deliver(r.state, r.data); err != nil {
+		t.Fatal(err)
 	}
-	r.wantSent("[report] w2 done: first", "[report] w3 done: late")
-	for r.pending("3") != "" { // let the other sender finish before the temp dirs go
+	for r.pending("3") != "" {
 		time.Sleep(time.Millisecond)
 	}
+	r.m.mu.Lock()
+	defer r.m.mu.Unlock()
+	r.wantSent("[report] w2 done: first", "[report] w3 done: late")
 }
 
 func TestReportReplacedWhileTyping(t *testing.T) {

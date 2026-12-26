@@ -254,7 +254,9 @@ dry run: nothing changed. Run again with --yes to move.
 
 For a separate planning conversation, run
 `agent-monitor dispatch plan-login --type plan --cli codex --prompt-file idea.md`
-from the main checkout. Name the plan file in the prompt. Approve the brief
+from the main checkout. Name the plan file in the prompt. The planner first
+explains the feature and checks you mean the same, then asks one question at
+a time, with its context and a recommendation. Approve the brief
 in the planner window to authorize the orchestrator to launch builder `login`
 in a sibling worktree. After launch the orchestrator runs
 `agent-monitor close-planner login` to record acceptance and close the planner.

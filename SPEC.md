@@ -218,6 +218,8 @@ agent conversations in those panes.
   and reports done after explicit approval of the brief. Dispatch refuses
   calls from a planner record before marking roles, unless the pane is
   already marked orchestrator. The dispatch skill coordinates builder launch.
+  Its instructions make it explain the feature and get it confirmed before
+  asking anything, then ask one question at a time with context.
 - `agent-monitor close-planner <task>` requires a marked orchestrator,
   a done, idle `plan-<task>` agent with a matching planner record and a
   builder window `<task>` with a non-planner record in the same session.

@@ -559,7 +559,11 @@ func TestPlannerProtocolAndTakeover(t *testing.T) {
 			t.Fatal(got)
 		}
 		if typ == "plan" {
-			for _, want := range []string{"explicit yes", "Never build", "Whenever you start background work", "before you write the brief", "## Planning progress"} {
+			for _, want := range []string{"explicit yes", "Never build", "Whenever you start background work", "before you write the brief", "## Planning progress",
+				"Explain before you ask", "what happens today", "Ask only whether that is what they mean", "## What we're building",
+				"one question at a time, the one that changes the most", "what the user would notice with each option", "your recommendation",
+				"Ask only what changes what the user sees", "Defaults I picked", "go back to the example and explain again",
+				"go through the same filter", "explain only the change"} {
 				if !strings.Contains(p, want) {
 					t.Errorf("missing %q", want)
 				}

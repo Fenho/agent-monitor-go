@@ -70,6 +70,10 @@ drop unsupported findings. Mark failed or off-format seats absent with reasons,
 record the actual choices that answered and disclose single-provider reviews.
 Apply uncontroversial changes. Append a Council review table to the plan
 with seat, model, sign-off and change, plus rejected findings and why.
+Never pass on a seat's question as written. Ask the user only what changes
+what they see, costs money, touches their data or is hard to undo, one at a
+time, with the situation, what they would notice with each option and your
+recommendation. Decide the rest yourself and list it under `Defaults I picked`.
 Offer Later items as separate tasks. If a blocker reshaped the plan,
 tell the seats that raised it what changed and rerun them once. If the
 scope keeps growing, pause for the user's decision. Surface blockers, decisions with recommendations,

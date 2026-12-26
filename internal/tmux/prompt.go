@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -154,6 +155,25 @@ func findBox(kind agent.Kind, lines []line) (inputBox, bool) {
 	return inputBox{content: content, above: lines[:top], below: lines[bottom+1:]}, true
 }
 
+// menu: a list with a cursor is open next to the box, and Enter would pick from
+// it. agy opens it below; Claude and Codex right above, where Claude indents
+// the cursor and Codex leaves no blank line, unlike the messages sent before.
+func (b inputBox) menu() bool {
+	cursor := func(l line) bool {
+		t := strings.TrimSpace(l.String())
+		return strings.HasPrefix(t, "❯ ") || strings.HasPrefix(t, "› ") || strings.HasPrefix(t, "> ")
+	}
+	if slices.ContainsFunc(b.below, cursor) {
+		return true
+	}
+	for i := len(b.above) - 1; i >= 0 && b.above[i].String() != ""; i-- {
+		if s := b.above[i].String(); cursor(b.above[i]) && (s[0] == ' ' || strings.HasPrefix(s, "›")) {
+			return true
+		}
+	}
+	return false
+}
+
 // text is what the box holds, whitespace removed: where a long line wraps
 // depends on the pane's width.
 func (b inputBox) text() string {
@@ -208,10 +228,8 @@ func (b inputBox) empty(kind agent.Kind) bool {
 			muted = s[len([]rune(s.String()))-1].fg
 		}
 	}
-	for _, l := range b.below { // a menu's cursor
-		if t := strings.TrimSpace(l.String()); strings.HasPrefix(t, "❯") || strings.HasPrefix(t, "›") || strings.HasPrefix(t, "> ") {
-			return false
-		}
+	if b.menu() {
+		return false
 	}
 	for _, l := range b.content {
 		for _, c := range l {
@@ -231,16 +249,19 @@ func (b inputBox) empty(kind agent.Kind) bool {
 var pastedChip = regexp.MustCompile(`\[Pasted(text|Content)[^\[\]]*\]`)
 
 // holdsOnly: the box holds just text, as typed or with parts of it folded into
-// paste chips. Claude makes one per kilobyte or so and shows the rest. Each chip
-// must stand for something missing, so a paste of the user's after the whole
-// text doesn't pass.
+// paste chips. Claude makes one per kilobyte (what a terminal takes in at once)
+// and shows the rest. Each chip must stand for something missing, so a paste
+// of the user's after the whole text doesn't pass.
+// ponytail: a chip doesn't say what is in it. A paste of the user's in that
+// 1.5 s passes if it takes the place of the last piece of a folded report.
 func (b inputBox) holdsOnly(text string) bool {
+	size := len(text)
 	got, text := b.text(), squash(text)
 	if got == text {
 		return true
 	}
 	parts := pastedChip.Split(got, -1)
-	if len(parts) == 1 {
+	if len(parts) == 1 || len(parts)-1 > (size+1023)/1024 {
 		return false
 	}
 	for i, p := range parts {

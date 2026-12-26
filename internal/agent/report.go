@@ -183,8 +183,12 @@ func RemoveReport(dir, key string) error {
 	return nil
 }
 
-// PruneReports deletes the reports of panes that are not live, except one still
-// on its way to the orchestrator: its worker may quit before it is delivered.
+// unsentKept is how long the card of an orchestrator mentions an unsent report
+// whose worker is gone, so can't be shipped.
+const unsentKept = 24 * time.Hour
+
+// PruneReports deletes the reports of panes that are not live, except one the
+// orchestrator hasn't got: its worker may quit before it is delivered.
 // ponytail: runs on each successful refresh that finds agents; a refresh
 // before `restore` has re-keyed the reports after a crash would drop them.
 func PruneReports(dir string, live []string) {
@@ -202,7 +206,8 @@ func PruneReports(dir string, live []string) {
 		if keep[e.Name()] {
 			continue
 		}
-		if r := ReadReport(dir, e.Name()); r == nil || (r.Pending != PendingWaiting && r.Pending != PendingTyping) {
+		if r := ReadReport(dir, e.Name()); r == nil || r.Pending == "" ||
+			(r.Pending == PendingUnsent && time.Since(time.Unix(0, r.PendingAt)) > unsentKept) {
 			_ = os.Remove(filepath.Join(dir, e.Name()))
 		}
 	}

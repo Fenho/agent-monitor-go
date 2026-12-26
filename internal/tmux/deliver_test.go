@@ -345,18 +345,22 @@ func TestLongLineAndPasteChipGetEnter(t *testing.T) {
 
 func TestHoldsOnlyTheReport(t *testing.T) {
 	const text = "[report] w done: one two three four"
+	long := "[report] w done: " + strings.Repeat("0123456789 ", 190) + "the end"
+	if b, _ := findBox(agent.KindClaude, parseStyled(claudeScreen("[Pasted text #1][Pasted text #2] 0123456789 the\n  end", claudeFoot))); !b.holdsOnly(long) {
+		t.Error("two chips and a tail: not recognised")
+	}
 	for box, want := range map[string]bool{
-		text:                          true,
-		"[Pasted text #1 +40 lines]":  true,
-		"[Pasted Content 1390 chars]": true,
-		"[Pasted text #1][Pasted text #2] three\n  four": true,
-		"[Pasted text #1] four and mine":                 false,
-		text + "[Pasted text #1]":                        false, // the user's own paste
-		text + " mine":                                   false,
-		"mine [Pasted text #1]":                          false,
-		"[report] w done: one":                           false,
-		"[Image #1]":                                     false,
-		"":                                               false,
+		text:                               true,
+		"[Pasted text #1 +40 lines]":       true,
+		"[Pasted Content 1390 chars]":      true,
+		"[Pasted text #1] four and mine":   false,
+		text + "[Pasted text #1]":          false, // the user's own paste
+		text + " mine":                     false,
+		"mine [Pasted text #1]":            false,
+		"[report] w done: one":             false,
+		"[Image #1]":                       false,
+		"[Pasted text #1][Pasted text #2]": false, // too many for its length
+		"":                                 false,
 	} {
 		b, ok := findBox(agent.KindClaude, parseStyled(claudeScreen(box, claudeFoot)))
 		if got := b.holdsOnly(text); !ok || got != want {
@@ -435,7 +439,7 @@ func TestNoAgentOrCopyModeNotTyped(t *testing.T) {
 	r.wantSent()
 }
 
-func TestRecoveredOrHandedOffWorkerSendsNoStaleLine(t *testing.T) {
+func TestRecoveredWorkerSendsNoStaleLine(t *testing.T) {
 	r := newDeliverRig(t)
 	r.m.box = "draft"
 	if err := agent.WriteReport(agent.ReportsDir(r.data), "2", agent.Report{Session: "proj", Window: "w2", CLI: "claude"}); err != nil {
@@ -450,9 +454,7 @@ func TestRecoveredOrHandedOffWorkerSendsNoStaleLine(t *testing.T) {
 		t.Fatalf("pending = %q", r.pending("2"))
 	}
 	r.m.box = ""
-	if err := state.Write(r.state, "2", state.Thinking, time.Now()); err != nil { // running again; no watch pass since
-		t.Fatal(err)
-	}
+	// It ran again, and finished, between two watch passes: no limit on its screen now.
 	r.steps(5)
 	if rec := agent.ReadReport(agent.ReportsDir(r.data), "2"); len(r.m.keys) != 0 || rec.Status != "" || rec.Pending != "" {
 		t.Errorf("typed %q, record %+v", r.m.keys, rec)
@@ -540,6 +542,17 @@ func TestVimNormalModeIsLeftFirst(t *testing.T) {
 	}
 	r.wantSent("[report] w2 done: it works")
 	// The settings say vim but this session has it off: the i comes out again, once.
+	// Woken, then the user writes, sends, and leaves normal mode on again.
+	r = newDeliverRig(t)
+	settings(r)
+	r.m.normal = true
+	r.report("%2", "it works")
+	r.steps(2) // presses i
+	r.m.box = "my message"
+	r.steps(1)
+	r.m.box, r.m.normal = "", true
+	r.steps(6)
+	r.wantSent("[report] w2 done: it works")
 	r = newDeliverRig(t)
 	settings(r)
 	r.m.foot = claudeNormal
@@ -547,6 +560,77 @@ func TestVimNormalModeIsLeftFirst(t *testing.T) {
 	r.steps(8)
 	if !slices.Equal(r.m.keys, []string{"i", "\x7f"}) || r.m.box != "" || len(r.m.sent) != 0 {
 		t.Errorf("typed %q, box %q, sent %q", r.m.keys, r.m.box, r.m.sent)
+	}
+}
+
+func TestMenuInTheGapNoEnter(t *testing.T) {
+	const text = "[report] w2 done: it works"
+	for name, screen := range map[string]string{
+		"below": claudeScreen(text, "  ❯ notes.md\n    other.md\n"),
+		"above": strings.Replace(claudeScreen(text, claudeFoot), "done.\n\n", "done.\n\n  \x1b[38;5;153m❯ /model\x1b[39m   Switch model\n    /memory\n", 1),
+	} {
+		r := newDeliverRig(t)
+		r.report("%2", "it works")
+		r.m.onType = func() { r.m.screen = screen }
+		r.steps(5)
+		r.wantSent()
+		if r.pending("2") != agent.PendingUnsent {
+			t.Errorf("menu %s: pending = %q, want unsent", name, r.pending("2"))
+		}
+	}
+	// A message sent before, right above the box, is no menu.
+	b, _ := findBox(agent.KindClaude, parseStyled("❯ [report] w1 done: x\n"+claudeScreen("", claudeFoot)[len("\x1b[38;5;248m⏺\x1b[39m All done.\n\n"):]))
+	if b.menu() || !b.empty(agent.KindClaude) {
+		t.Error("an earlier message was taken for a menu")
+	}
+}
+
+func TestMoveInProgressHoldsReports(t *testing.T) {
+	r := newDeliverRig(t)
+	r.report("%2", "it works")
+	unlock, err := lockMove(r.data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.role("%99") // the orchestrator isn't here yet
+	r.steps(5)
+	r.wantHeld("move running")
+	r.role("%1")
+	unlock()
+	r.steps(5)
+	r.wantSent("[report] w2 done: it works")
+}
+
+func TestWatchRestartsAfterACrashWhileTyping(t *testing.T) {
+	r := newDeliverRig(t)
+	r.report("%2", "it works")
+	if err := r.d.mark("2", agent.PendingWaiting, agent.PendingTyping); err != nil {
+		t.Fatal(err)
+	}
+	startDeliver = func(string) {
+		if err := Deliver(r.state, r.data); err != nil {
+			t.Error(err)
+		}
+	}
+	if err := NotifyOutOfUsage(r.data, nil); err != nil {
+		t.Fatal(err)
+	}
+	if r.pending("2") != agent.PendingUnsent || len(r.m.keys) != 0 {
+		t.Errorf("pending %q, typed %q; want unsent, nothing typed", r.pending("2"), r.m.keys)
+	}
+	// Its worker quits: the card still says so, for a day.
+	dir := agent.ReportsDir(r.data)
+	agent.PruneReports(dir, []string{"%1"})
+	if r.pending("2") != agent.PendingUnsent {
+		t.Error("unsent report pruned at once")
+	}
+	_ = agent.UpdateReport(dir, "2", func(rec *agent.Report) *agent.Report {
+		rec.PendingAt = time.Now().Add(-25 * time.Hour).UnixNano()
+		return rec
+	})
+	agent.PruneReports(dir, []string{"%1"})
+	if agent.ReadReport(dir, "2") != nil {
+		t.Error("unsent report kept forever")
 	}
 }
 

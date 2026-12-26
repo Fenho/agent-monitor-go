@@ -80,7 +80,7 @@ func NotifyOutOfUsage(dataDir string, projects []agent.Project) error {
 			}))
 		}
 	}
-	if len(waitingReports(dataDir)) > 0 {
+	if undelivered(dataDir) {
 		startDeliver(mux.Name())
 	}
 	return errors.Join(errs...)

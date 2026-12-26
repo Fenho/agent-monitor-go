@@ -270,7 +270,7 @@ agent conversations in those panes.
   reports: `[report] <window> <status>: <msg>`, built from the record when it is
   typed. Every 2 s it offers each orchestrator the oldest waiting record, and it
   exits when none waits, checking once more after it lets go of the lock.
-  `report` and every `watch` pass with something waiting start it.
+  `report` and every `watch` pass with something waiting or `typing` start it.
   - Typed only if, in two looks in a row: an agent CLI is in the pane's
     foreground; no tmux copy mode; the state (§3, as the dashboard resolves it)
     is IDLE or DONE, or a WAITING older than a minute with an idle screen (no
@@ -283,17 +283,19 @@ agent conversations in those panes.
   - Vim keys: in normal mode (Codex shows it; Claude and agy show no `-- INSERT
     --` though their settings say vim) `i` is pressed first. Unclear: held.
   - `pending=typing`, type, 1.5 s, look again: same process, turn still over, and
-    a box with just this line (whitespace ignored) or just a pasted-text chip.
+    a box with just this line (whitespace ignored), or with parts of it folded
+    into pasted-text chips (at most one per KiB), and no menu open next to it.
     Then Enter and the mark is cleared. Otherwise no Enter, nothing erased, and
     `pending=unsent`. A `typing` found at start (a crash) becomes `unsent` too:
     a report is never typed twice.
   - No orchestrator, or a shell in front: the mark is cleared, nothing typed.
     Another program in front (the user's editor) holds it.
   - A new report from the same worker replaces a waiting one. `handoff`, ship and
-    a worker running again after out-of-usage drop it; `move` carries it.
+    a worker that no longer shows its usage limit drop it; `move` carries it,
+    and `deliver` holds still under Rex while a `move` runs.
   - Records are changed under `$DATA_DIR/reports.lock`.
 - Reports of panes that are no longer live are deleted after a refresh, unless
-  still waiting to be delivered; the
+  still waiting to be delivered (or unsent, for a day); the
   scan JSON shows each agent's latest report.
 
 

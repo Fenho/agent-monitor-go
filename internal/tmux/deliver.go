@@ -98,6 +98,27 @@ func waitingReports(dataDir string) []string {
 	return keys
 }
 
+// undelivered: Deliver has work, if only a mark left by a sender that died.
+func undelivered(dataDir string) bool {
+	for _, r := range agent.LoadReports(agent.ReportsDir(dataDir)) {
+		if r.Pending == agent.PendingWaiting || r.Pending == agent.PendingTyping {
+			return true
+		}
+	}
+	return false
+}
+
+// moving: `move` is bringing a session here. The orchestrator comes last, so
+// until then its workers' reports only seem to have nowhere to go.
+func moving(dataDir string) bool {
+	f, err := os.Open(filepath.Join(dataDir, "move.lock"))
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	return errors.Is(syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB), syscall.EWOULDBLOCK)
+}
+
 type deliverer struct {
 	stateDir, dataDir string
 	settled           map[string]bool // orchestrator -> free at the last look too
@@ -128,6 +149,9 @@ func paneOf(key string) string {
 // step looks at each orchestrator that has reports waiting, once, and gives it
 // the oldest if it is free. Its errors are about records, not panes.
 func (d deliverer) step() error {
+	if moving(d.dataDir) {
+		return nil
+	}
 	seen := map[string]bool{}
 	for _, key := range waitingReports(d.dataDir) {
 		r := agent.ReadReport(agent.ReportsDir(d.dataDir), key)
@@ -239,7 +263,10 @@ func (d deliverer) offer(key, orch string) error {
 	// Free twice in a row: right after the user presses Enter the prompt is
 	// already empty and the hooks haven't said "thinking" yet.
 	settled := d.settled[orch]
-	if d.settled[orch] = v.free(); !v.free() || !settled {
+	if d.settled[orch] = v.free(); !v.free() {
+		delete(d.woken, orch) // the user was at it: normal mode is a new one
+	}
+	if !v.free() || !settled {
 		return nil
 	}
 	conversation, ok, err := d.dashboardAgrees(key, orch)
@@ -278,7 +305,7 @@ func (d deliverer) offer(key, orch string) error {
 // orchestrator's conversation id, and drops an out-of-usage report whose worker
 // runs again.
 func (d deliverer) dashboardAgrees(key, orch string) (conversation string, ok bool, err error) {
-	projects, _, _, err := scan(mux, d.stateDir, "", true, nil)
+	projects, _, _, err := scan(mux, d.stateDir, d.dataDir, true, nil)
 	if err != nil {
 		return "", false, nil // try again
 	}
@@ -286,7 +313,7 @@ func (d deliverer) dashboardAgrees(key, orch string) (conversation string, ok bo
 		for _, a := range p.Agents {
 			switch a.PaneID {
 			case paneOf(key):
-				if a.State != state.Thinking {
+				if a.State != state.Thinking && a.OutOfUsage != "" { // still showing the limit
 					continue
 				}
 				recovered := false
@@ -340,7 +367,7 @@ func (d deliverer) send(key, orch, pid, conversation string) error {
 	time.Sleep(submitDelay)
 	// The user may have typed, or a turn started and asked something: this
 	// Enter would send their text, or answer for them.
-	if v := d.look(orch, conversation); v.pid != pid || !v.idle || !v.found || !v.box.holdsOnly(text) || mux.enter(orch, pid) != nil {
+	if v := d.look(orch, conversation); v.pid != pid || !v.idle || !v.found || v.box.menu() || !v.box.holdsOnly(text) || mux.enter(orch, pid) != nil {
 		return d.mark(key, agent.PendingTyping, agent.PendingUnsent)
 	}
 	return d.mark(key, agent.PendingTyping, "")
@@ -352,7 +379,7 @@ func reportLine(exe string, r agent.Report) string {
 		s := fmt.Sprintf("[report] %s %s: %s", r.Window, r.Status, r.Msg)
 		// A last word like @file or /name opens a completion menu, which would
 		// take the Enter. A space closes it.
-		if last := s[strings.LastIndex(s, " ")+1:]; strings.ContainsAny(last[:min(1, len(last))], "@$/#") {
+		if strings.ContainsAny(s[strings.LastIndex(s, " ")+1:], "@$/#") {
 			s += " "
 		}
 		return s

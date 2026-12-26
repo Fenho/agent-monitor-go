@@ -182,7 +182,7 @@ func TestTmuxArgvReport(t *testing.T) {
 func TestTmuxArgvHandoff(t *testing.T) {
 	f := newFake(t)
 	data, dir := t.TempDir(), t.TempDir()
-	_ = agent.WriteReport(agent.ReportsDir(data), "2", agent.Report{Task: "w1", CLI: "claude", Status: "blocked"})
+	_ = agent.WriteReport(agent.ReportsDir(data), "2", agent.Report{Task: "w1", CLI: "claude", Status: "blocked", Pending: agent.PendingWaiting, PendingAt: 5})
 	_ = os.MkdirAll(filepath.Join(data, "prompts"), 0o755)
 	_ = os.WriteFile(filepath.Join(data, "prompts", "proj-w1-1.md"), []byte("the task\n\n"+workerProtocol("/am", "w1", "")), 0o644)
 	f.on("tmux",
@@ -198,7 +198,7 @@ func TestTmuxArgvHandoff(t *testing.T) {
 		a("list-panes", "-t", "=proj:=w1", "-F", "#{pane_id}\t#{pane_current_path}"),
 		a("respawn-pane", "-k", "-t", "%2", "-c", dir, `codex -- "$(cat '`+prompts[len(prompts)-1]+`')"`),
 	}, false)
-	if r := agent.ReadReport(agent.ReportsDir(data), "2"); r == nil || r.CLI != "claude→codex" || r.Status != "" {
+	if r := agent.ReadReport(agent.ReportsDir(data), "2"); r == nil || r.CLI != "claude→codex" || r.Status != "" || r.Pending != "" { // no stale report after a handoff
 		t.Errorf("record = %+v", r)
 	}
 }

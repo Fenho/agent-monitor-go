@@ -125,6 +125,9 @@ func (m Model) view() string {
 				if a.Report != nil && a.Report.Msg != "" && m.roleOf(a) == agent.Worker {
 					card += "\n" + strings.Repeat(" ", 4) + dimStyle.Render(truncate(a.Report.Msg, colW-6))
 				}
+				if held := heldReports(p); held != "" && m.roleOf(a) == agent.Orchestrator {
+					card += "\n" + strings.Repeat(" ", 4) + waitingStyle.Render(truncate(held, colW-6))
+				}
 				cells[c] = append(cells[c], card)
 			}
 		}
@@ -138,6 +141,24 @@ func (m Model) view() string {
 
 	b.WriteString("\n" + m.footer() + "\n")
 	return b.String()
+}
+
+// heldReports says how many of p's reports its orchestrator hasn't got yet.
+func heldReports(p agent.Project) string {
+	plural := func(n int) string {
+		if n == 1 {
+			return "1 report"
+		}
+		return fmt.Sprintf("%d reports", n)
+	}
+	var parts []string
+	if p.ReportsWaiting > 0 {
+		parts = append(parts, plural(p.ReportsWaiting)+" waiting")
+	}
+	if p.ReportsUnsent > 0 {
+		parts = append(parts, plural(p.ReportsUnsent)+" unsent")
+	}
+	return strings.Join(parts, ", ")
 }
 
 // addrLabel is a card's grid address padded to w, highlighted while it's being typed.

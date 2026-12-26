@@ -109,6 +109,8 @@ ORCHESTRATOR | WORKING | NEEDS YOU | READY. Nothing is moved by hand.
   reporting again still shows its old `done`.
 - A worker card has a second, dim line with its report message (only when
   there is one: a freshly dispatched worker has a record but no report).
+- The orchestrator's card has a second line while reports haven't reached it:
+  `N reports waiting`, `N reports unsent` (§4b, Delivery).
 - `f` on a worker asks `Ship <task>? y accepted · r rejected · any other key
   cancels` and *ships* it: the card disappears from the board at once while, in
   the background, a row with that verdict is appended to
@@ -260,10 +262,38 @@ agent conversations in those panes.
 - `agent-monitor report <done|blocked> <message...>` is run by a worker from
   its pane. It updates the record (`status`, `ts`, `session`, `window`, `msg`:
   key=value lines, `msg` on one line), keeps the other keys, adds 1 to
-  `rounds` when the status is `done` or to `blocked` when it is `blocked`, and types
-  `[report] <window> <status>: <msg>` plus Enter into the session's
-  orchestrator pane, if there is one besides the caller.
-- Reports of panes that are no longer live are deleted after a refresh; the
+  `rounds` when the status is `done` or to `blocked` when it is `blocked`. If the
+  session has an orchestrator besides the caller it also sets `pending=waiting`,
+  `pending_at` (unix ns) and `session_key`, and starts `deliver`.
+- **Delivery.** `agent-monitor deliver` (detached; `flock` on
+  `$DATA_DIR/deliver.lock`, a second one exits 0) is the only thing that types
+  reports: `[report] <window> <status>: <msg>`, built from the record when it is
+  typed. Every 2 s it offers each orchestrator the oldest waiting record, and it
+  exits when none waits, checking once more after it lets go of the lock.
+  `report` and every `watch` pass with something waiting start it.
+  - Typed only if, in two looks in a row: an agent CLI is in the pane's
+    foreground; no tmux copy mode; the state (§3, as the dashboard resolves it)
+    is IDLE or DONE, or a WAITING older than a minute with an idle screen (no
+    hook fires when a question is dismissed with Esc; not for agy); and the
+    prompt is empty. A full scan must agree.
+  - The prompt is the text between the last two `─` borders, after `❯` (Claude),
+    `›` (Codex) or `>` (agy). Dim text is a placeholder; agy's has the colour its
+    status line ends with. Anything else holds: text, chips, shell mode, a menu,
+    agy's attached files above the box or menu below it, no box, another CLI.
+  - Vim keys: in normal mode (Codex shows it; Claude and agy show no `-- INSERT
+    --` though their settings say vim) `i` is pressed first. Unclear: held.
+  - `pending=typing`, type, 1.5 s, look again: same process, turn still over, and
+    a box with just this line (whitespace ignored) or just a pasted-text chip.
+    Then Enter and the mark is cleared. Otherwise no Enter, nothing erased, and
+    `pending=unsent`. A `typing` found at start (a crash) becomes `unsent` too:
+    a report is never typed twice.
+  - No orchestrator, or a shell in front: the mark is cleared, nothing typed.
+    Another program in front (the user's editor) holds it.
+  - A new report from the same worker replaces a waiting one. `handoff`, ship and
+    a worker running again after out-of-usage drop it; `move` carries it.
+  - Records are changed under `$DATA_DIR/reports.lock`.
+- Reports of panes that are no longer live are deleted after a refresh, unless
+  still waiting to be delivered; the
   scan JSON shows each agent's latest report.
 
 
@@ -295,11 +325,11 @@ agent conversations in those panes.
   5% left" warnings, nor Claude's "fast limit"); the value is that line,
   whitespace squeezed. For each one not already told, the record gets
   `status=blocked` and `msg=out of usage: <line>` (the `blocked` count is
-  unchanged), even over an earlier `done`, and the orchestrator pane gets
+  unchanged), even over an earlier `done`, and the orchestrator gets, through
+  `deliver`,
   `[report] <window> blocked: its CLI (<cli> <model>) is out of usage: "<line>".
   Check its pane, then hand it off: <agent-monitor> handoff <window> --cli <cli>
-  --model <model>`. While the orchestrator pane is in copy mode, or if typing
-  fails, the record is left as it was and the next scan tries again. `handoff`,
+  --model <model>`. `handoff`,
   or a scan seeing that worker thinking, clears the status, so a later run-out
   is reported again. An orchestrator that runs out itself is not reported.
 
@@ -332,7 +362,7 @@ reports, the workflow and the board are shared, behind one multiplexer seam.
   display changes: lookups and records keep the stored label.
 - **Data:** `$DATA_DIR/rex/` holds Rex's stages, stage-events, reports,
   prompts, `seen` and `codex-sessions` (`<block id>\t<value>` lines) and
-  `watch.lock`; `$DATA_DIR/scorecard.md` is shared. State files in `STATE_DIR`
+  `watch.lock`, `deliver.lock`; `$DATA_DIR/scorecard.md` is shared. State files in `STATE_DIR`
   are keyed by the full block id. Under Rex, records are pruned only for blocks
   that no longer exist.
 - **Dashboard:** a floating pane opened by an `init.lua` action as
@@ -357,10 +387,9 @@ reports, the workflow and the board are shared, behind one multiplexer seam.
   role, journal lines, report, state file and codex-session line to the new
   block, then closes the old block; if the move fails the new block is closed,
   and if closing the old one fails the error names both.
-- **report / watch messages:** `rex send` (text on stdin), 1.5 s, `rex send-key
-  enter`, only when an agent CLI runs in the target block; otherwise the report
-  is only saved for the dashboard. watch ends when `rex ls` fails three times in
-  a row, and has no copy-mode check.
+- **Delivery:** as in §4b, with `rex capture --format vt`, `rex send` (text on
+  stdin) and `rex send-key enter`; Rex has no copy-mode check. watch and deliver
+  end when `rex ls` fails three times in a row.
 - **Claude background sessions** open in a new Rex window with `claude attach`.
 - **Restart:** Rex resumes Claude via its SessionStart hook. On macOS the watcher
   reports foreground Codex and agy conversations to Rex for resume.

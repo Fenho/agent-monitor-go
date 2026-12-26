@@ -161,7 +161,7 @@ tab's name; for a tab you never renamed, that is the title the program set, or
 the CLI's name. Differences from tmux:
 
 - Rex records live in `$DATA_DIR/rex/` (roles, journal, reports, prompts, `seen`,
-  `codex-sessions`, `watch.lock`); `scorecard.md` is shared. Each backend prunes
+  `codex-sessions`, `watch.lock`, `deliver.lock`); `scorecard.md` is shared. Each backend prunes
   only its own records, so neither deletes the other's.
 - A record is dropped only when its block is closed, not when the agent in it
   stops. Quit an agent launched by dispatch, handoff, move or background
@@ -177,7 +177,7 @@ the CLI's name. Differences from tmux:
   or bash. Fish is unsupported because it cannot parse the launch command.
   A `[report]` is typed into the orchestrator only while an agent CLI runs
   there; into a shell it would run as a command, so it is only saved for the
-  dashboard.
+  dashboard. tmux does the same.
 - `handoff` opens the new CLI in a new window of the same name (Rex can't
   respawn a block) and moves the worker's role, record and journal to it.
 - Rex handles Claude directly. On macOS, the Rex watcher reports foreground
@@ -284,13 +284,17 @@ agent-monitor role
 agent-monitor handoff fix-login --cli codex --model gpt-6.3-astra --effort high
 ```
 
-A CLI stopped on a usage limit can't report, so `agent-monitor watch` does it: every 30s (`--interval` to change) it looks at the bottom of each dispatched worker's pane, and on a usage-limit message from Claude Code, Codex or agy it marks the worker `blocked` (`out of usage: …`, not counted in the scorecard's Blocked) and types one `[report]` line into the orchestrator pane. Only one runs at a time (per data dir, watching one tmux server), and it exits with the tmux server; after rebuilding, stop the old one (`pkill -f 'agent-monitor watch'`) and start it again. Start it from `~/.tmux.conf`:
+A CLI stopped on a usage limit can't report, so `agent-monitor watch` does it: every 30s (`--interval` to change) it looks at the bottom of each dispatched worker's pane, and on a usage-limit message from Claude Code, Codex or agy it marks the worker `blocked` (`out of usage: …`, not counted in the scorecard's Blocked) and leaves one `[report]` line for the orchestrator (see below for when it is typed). Only one runs at a time (per data dir, watching one tmux server), and it exits with the tmux server; after rebuilding, stop the old one (`pkill -f 'agent-monitor watch'`) and start it again. Start it from `~/.tmux.conf`:
 
 ```tmux
 run-shell -b '/path/to/agent-monitor watch'
 ```
 
-The report is saved for the dashboard and typed into the orchestrator pane as `[report] <window> <status>: <message>`. A worker is `WORKING` while it runs, `READY` once it reports `done`, and `NEEDS YOU` when it waits, reports `blocked`, or stops without reporting. Its report message shows under its card. For `--cli agy` in a git worktree of a repo you already trust in agy, dispatch trusts the worktree for that session only (agy otherwise asks again for every new folder; nothing is saved to its settings). Codex runs every session's commands in its shared background server, whose `$TMUX_PANE` is wherever that server started, so under Codex `dispatch` and `report` find their pane by the thread id in its title instead. Put it first in `~/.codex/config.toml`: `[tui] terminal_title = ["thread-id", "thread-name", "project-name"]`. Prompts are kept in `$DATA_DIR/prompts/`. Each worker's record (how it was dispatched, its latest report, and how many times it reported `done`) is in `$DATA_DIR/reports/`; on ship it becomes a `scorecard.md` row the orchestrator can use to route task types to the CLI and model that do them best.
+The report is saved for the dashboard and typed into the orchestrator pane as `[report] <window> <status>: <message>`, as its own message.
+
+**A report never interrupts you.** It is typed only when the orchestrator's turn is over and its prompt is empty (grey placeholder text counts as empty). While it works, asks something, or holds a half-written message, the report waits, and the orchestrator's card says `1 report waiting`. Reports go in oldest first, one at a time; if a worker reports again before the first got in, only the latest does. If you type in the 1.5 s between the report's text and its Enter, Enter is not pressed: the text stays in your prompt, the card says `1 report unsent`, and it is not typed again. With vim keys on, normal mode is left with `i` first. This works for Claude Code, Codex and Antigravity; another CLI, or a new version with a prompt agent-monitor doesn't recognise, keeps reports waiting. A detached `agent-monitor deliver`, started by `report` and `watch`, does the typing and exits when nothing is left.
+
+A worker is `WORKING` while it runs, `READY` once it reports `done`, and `NEEDS YOU` when it waits, reports `blocked`, or stops without reporting. Its report message shows under its card. For `--cli agy` in a git worktree of a repo you already trust in agy, dispatch trusts the worktree for that session only (agy otherwise asks again for every new folder; nothing is saved to its settings). Codex runs every session's commands in its shared background server, whose `$TMUX_PANE` is wherever that server started, so under Codex `dispatch` and `report` find their pane by the thread id in its title instead. Put it first in `~/.codex/config.toml`: `[tui] terminal_title = ["thread-id", "thread-name", "project-name"]`. Prompts are kept in `$DATA_DIR/prompts/`. Each worker's record (how it was dispatched, its latest report, and how many times it reported `done`) is in `$DATA_DIR/reports/`; on ship it becomes a `scorecard.md` row the orchestrator can use to route task types to the CLI and model that do them best.
 
 **Worktree cleanup on ship.** Dispatch records the worker's directory (`dir=`, symlinks resolved; handoff keeps it). When you ship, that directory is moved to `~/.Trash/<folder>-<date>-<time>`, its git entry is removed and its local branch is deleted, but only if all of this holds, else the footer says `kept worktree: <reason>` and nothing is touched: it is a linked git worktree (never a main checkout), not locked, with no submodules and no other worktree inside it, on a branch; its record has a `dir` and no other unshipped worker's record has the same one (or one inside or around it); no other tmux or Rex pane (the orchestrator included) is inside it; there are no modified, staged or untracked files and none marked `assume-unchanged` / `skip-worktree`; and the work is on the remote main, after a fresh `git fetch origin main`: the branch tip is an ancestor of it, or (GitHub with `gh`) its pull request is merged into `main` at exactly that tip. Ignored files (`node_modules`, a copied `.env`, build output) don't block it; they go to the Trash with the folder, so anything missed is recoverable there. The branch goes with `git update-ref -d` against the checked tip, so it stays if it moved meanwhile; `main`/`master` and remote branches are never deleted. Workers shipped before this are not cleaned up.
 
@@ -474,6 +478,7 @@ Subcommands:
 - `agent-monitor scan` — Print discovered agents as JSON (handy for debugging/scripting)
 - `agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <m>] [--effort <level>] [--type <t>] [--mcp <server>]... [--prompt-file <path>]` / `report <done|blocked> <message>` / `role` / `handoff <name> [--cli] [--model] [--effort]` — Orchestrator workflow (see above)
 - `agent-monitor watch [--interval 30s]` — Report workers that ran out of usage to their orchestrator (see above)
+- `agent-monitor deliver` — Type waiting reports into their orchestrators, then exit; `report` and `watch` start it (see above)
 - `agent-monitor move <tmux session> [--yes]` — Reopen a tmux session's agents in Rex (see above)
 - `agent-monitor save` / `restore` — `tmux-resurrect` crash recovery hooks
 - `agent-monitor hook` / `seen [pane_id]` — Lifecycle hook receiver and `DONE` acknowledger

@@ -63,7 +63,7 @@ func run() {
 		MinColW:         envInt("MIN_COL_W", 22),
 	}
 
-	// Leading options: --backend tmux|rex (the detached Rex watch), and --from
+	// Leading options: --backend tmux|rex (the detached watch and deliver), and --from
 	// <block> --client <app> (the Rex dashboard: where it was opened from).
 	var backend, from, client string
 	for len(os.Args) > 2 && (os.Args[1] == "--backend" || os.Args[1] == "--from" || os.Args[1] == "--client") {
@@ -196,6 +196,16 @@ func run() {
 		interval := fs.Duration("interval", 30*time.Second, "time between scans")
 		_ = fs.Parse(os.Args[2:])
 		if err := tmux.Watch(cfg.StateDir, cfg.DataDir, max(*interval, time.Second)); err != nil {
+			fmt.Fprintln(os.Stderr, "agent-monitor:", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	// `deliver` types waiting reports into their orchestrators' prompts and
+	// exits when none is left; `report` and `watch` start it.
+	if cmd == "deliver" {
+		if err := tmux.Deliver(cfg.StateDir, cfg.DataDir); err != nil {
 			fmt.Fprintln(os.Stderr, "agent-monitor:", err)
 			os.Exit(1)
 		}

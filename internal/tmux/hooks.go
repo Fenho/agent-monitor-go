@@ -54,17 +54,22 @@ func HandleHook(stateDir, dataDir, argState string, stdin io.Reader, paneID stri
 // Ready instead. Codex has no hooks installed here, so its waits aren't seen.
 func addWait(dataDir, key string, from, to time.Time) {
 	dir := agent.ReportsDir(dataDir)
-	r := agent.ReadReport(dir, key)
-	if dataDir == "" || r == nil || r.Status == agent.StatusDone {
+	if dataDir == "" || agent.ReadReport(dir, key) == nil {
 		return
 	}
-	if d := time.Unix(r.Dispatched, 0); from.Before(d) {
-		from = d
-	}
-	if w := to.Sub(from); w > 0 {
-		r.Waited += int64(w.Seconds())
-		_ = agent.WriteReport(dir, key, *r)
-	}
+	_ = agent.UpdateReport(dir, key, func(r *agent.Report) *agent.Report {
+		if r == nil || r.Status == agent.StatusDone {
+			return nil
+		}
+		if d := time.Unix(r.Dispatched, 0); from.Before(d) {
+			from = d
+		}
+		if w := to.Sub(from); w > 0 {
+			r.Waited += int64(w.Seconds())
+			return r
+		}
+		return nil
+	})
 }
 
 func handleHookWith(stateDir, argState string, stdin io.Reader, paneID string, isVisible func(string) bool, now func() time.Time) (string, error) {

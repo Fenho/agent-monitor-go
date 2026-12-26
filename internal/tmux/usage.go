@@ -48,68 +48,51 @@ func usageLimitLine(tail string) string {
 
 const outOfUsage = "out of usage: "
 
-// NotifyOutOfUsage tells each session's orchestrator, once, about a dispatched
-// worker showing a usage-limit message. The record's blocked status is what
-// remembers it was told; Handoff, or the worker running again, clears it. The
-// Blocked count is not touched: the model didn't get stuck.
-// Two scans at once may both send it; rare and harmless.
+// NotifyOutOfUsage leaves a report, once, for the orchestrator of each
+// dispatched worker showing a usage-limit message. The record's blocked status
+// is what remembers it was told; Handoff, or the worker running again, clears
+// it. The Blocked count is not touched: the model didn't get stuck.
+// It also starts Deliver when any report is waiting, in case it died.
 func NotifyOutOfUsage(dataDir string, projects []agent.Project) error {
-	exe, err := workflowExecutable()
-	if err != nil {
-		return err
-	}
 	dir := agent.ReportsDir(dataDir)
 	var errs []error
 	for _, p := range projects {
 		for _, a := range p.Agents {
-			if a.Report == nil {
+			if a.Report == nil || (a.OutOfUsage == "" && !toldOutOfUsage(a.Report)) {
 				continue
 			}
-			key := strings.TrimPrefix(a.PaneID, "%")
-			// Read again: an earlier send took seconds, and the worker may have reported since.
-			r := agent.ReadReport(dir, key)
-			if r == nil {
-				continue
-			}
-			told := r.Status == agent.StatusBlocked && strings.HasPrefix(r.Msg, outOfUsage)
-			u := *r
-			switch {
-			case told && a.State == state.Thinking: // resumed without a handoff: report the next run-out too
-				u.Status, u.Msg, u.TS = "", "", time.Time{}
-				errs = append(errs, agent.WriteReport(dir, key, u))
-				continue
-			case told || a.OutOfUsage == "":
-				continue
-			}
-			orch, err := orchestratorOf(dataDir, keyOf(a), a.PaneID)
-			if err != nil {
-				errs = append(errs, err)
-				continue
-			}
-			if orch != "" {
-				// Keys sent to a scrolled-up pane run copy-mode commands, and can
-				// hang on a prompt: try again next time.
-				if mux.busy(orch) {
-					continue
+			// The scan is a moment old: the worker may have reported since.
+			errs = append(errs, agent.UpdateReport(dir, strings.TrimPrefix(a.PaneID, "%"), func(r *agent.Report) *agent.Report {
+				switch {
+				case r == nil:
+					return nil
+				case toldOutOfUsage(r) && a.State == state.Thinking: // resumed without a handoff: report the next run-out too
+					clearReport(r)
+					return r
+				case toldOutOfUsage(r) || a.OutOfUsage == "":
+					return nil
 				}
-			}
-			u.Status, u.TS, u.Msg = agent.StatusBlocked, time.Now(), outOfUsage+a.OutOfUsage
-			if err := agent.WriteReport(dir, key, u); err != nil {
-				errs = append(errs, err)
-				continue
-			}
-			// A handed-off record reads "claude→codex": the last one is running.
-			cli, model := lastOf(u.CLI), lastOf(u.Model)
-			// <cli> <model> stay blank: the orchestrator picks one with quota left.
-			line := fmt.Sprintf(`[report] %s blocked: its CLI (%s) is out of usage: %q. Check its pane, then hand it off: %s handoff %s --cli <cli> --model <model>`,
-				a.WindowName, strings.TrimSpace(cli+" "+model), a.OutOfUsage, exe, a.WindowName)
-			if _, err := tellOrchestrator(dataDir, keyOf(a), a.PaneID, line); err != nil {
-				// Not told: put the record back so the next scan tries again.
-				errs = append(errs, err, agent.WriteReport(dir, key, *r))
-			}
+				now := time.Now()
+				r.Status, r.TS, r.Msg = agent.StatusBlocked, now, outOfUsage+a.OutOfUsage
+				r.Session, r.SessionKey, r.Window = a.Session, keyOf(a), a.WindowName
+				r.Pending, r.PendingAt = agent.PendingWaiting, now.UnixNano()
+				return r
+			}))
 		}
 	}
+	if len(waitingReports(dataDir)) > 0 {
+		startDeliver(mux.Name())
+	}
 	return errors.Join(errs...)
+}
+
+func toldOutOfUsage(r *agent.Report) bool {
+	return r.Status == agent.StatusBlocked && strings.HasPrefix(r.Msg, outOfUsage)
+}
+
+// clearReport drops what the worker last said, and its delivery with it.
+func clearReport(r *agent.Report) {
+	r.Status, r.Msg, r.TS, r.Pending, r.PendingAt = "", "", time.Time{}, "", 0
 }
 
 // keyOf is an agent's session key; a tmux key is the session name.

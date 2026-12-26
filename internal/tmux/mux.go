@@ -19,6 +19,9 @@ type Mux interface {
 	Name() string // "tmux" or "rex"
 	listPanes() ([]pane, error)
 	capture(id string) string
+	captureStyled(id string) string // the end of the screen with its escape sequences
+	// front is the program in the pane's foreground: its pid and command line.
+	front(id string) (pid, cmd string, err error)
 	sessionOf(id string) (key, name string, err error)
 	locate(id string) (key, name, window string, err error)
 	sessionPanes(key string) ([]string, error)
@@ -73,6 +76,40 @@ func (tmuxMux) listPanes() ([]pane, error) { return listPanes() }
 func (tmuxMux) capture(id string) string {
 	out, _ := exec.Command("tmux", "capture-pane", "-p", "-t", id, "-S", "-20").Output()
 	return string(out)
+}
+
+func (tmuxMux) captureStyled(id string) string {
+	out, _ := exec.Command("tmux", "capture-pane", "-e", "-p", "-t", id).Output()
+	return string(out)
+}
+
+// front prefers an agent CLI over the wrapper that started it. Only processes
+// in the terminal's foreground group count: an agent suspended under a shell
+// is not in front.
+func (tmuxMux) front(id string) (string, string, error) {
+	tty, err := tmuxOut("display-message", "-p", "-t", id, "#{pane_tty}")
+	if err != nil {
+		return "", "", err
+	}
+	out, err := exec.Command("ps", "-o", "pid=,pgid=,tpgid=,command=", "-t", strings.TrimPrefix(tty, "/dev/")).Output()
+	if err != nil && len(out) > 0 {
+		return "", "", err
+	}
+	var pid, cmd string // ps exits 1 and prints nothing when the pane runs nothing
+	for _, line := range strings.Split(string(out), "\n") {
+		f := strings.Fields(line)
+		if len(f) < 4 || f[1] != f[2] {
+			continue
+		}
+		c := strings.Join(f[3:], " ")
+		if classifyCmd(c) != "" {
+			return f[0], c, nil
+		}
+		if pid == "" || f[0] == f[1] {
+			pid, cmd = f[0], c
+		}
+	}
+	return pid, cmd, nil
 }
 
 func (tmuxMux) sessionOf(id string) (string, string, error) {
@@ -271,12 +308,18 @@ var startWatch = func() {
 }
 
 // startRexWatch starts the Rex watch whatever backend is in use (see Move).
-var startRexWatch = func() {
+var startRexWatch = func() { startDetached("rex", "watch") }
+
+// startDeliver starts `agent-monitor deliver` for backend, detached. Its lock
+// keeps one running per data dir.
+var startDeliver = func(backend string) { startDetached(backend, "deliver") }
+
+func startDetached(backend, cmdName string) {
 	exe, err := os.Executable()
 	if err != nil {
 		return
 	}
-	cmd := exec.Command(exe, "--backend", "rex", "watch") // stdio: /dev/null
+	cmd := exec.Command(exe, "--backend", backend, cmdName) // stdio: /dev/null
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if cmd.Start() == nil {
 		_ = cmd.Process.Release()

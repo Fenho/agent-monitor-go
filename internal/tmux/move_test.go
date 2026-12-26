@@ -27,6 +27,7 @@ type moveSetup struct {
 	tmuxData, rexData, st   string
 	ended                   []string
 	watched                 int
+	delivering              []string          // backends Deliver was started for
 	capture                 map[string]string // pane -> screen
 	paneLine                map[string]string // pane -> list-panes line, replacing the default
 	rexSessions, failWindow string
@@ -54,7 +55,7 @@ func newMoveSetup(t *testing.T) *moveSetup {
 		"-o pgid=,tpgid=", "7 7")
 	writeLines(t, filepath.Join(s.tmuxData, "stages"), "%1=ORCHESTRATOR", "%5=ORCHESTRATOR")
 	writeLines(t, filepath.Join(s.tmuxData, "stage-events"), "100 %1 ORCHESTRATOR", "200 %5 ORCHESTRATOR", "50 %2 WORKER")
-	_ = agent.WriteReport(agent.ReportsDir(s.tmuxData), "2", agent.Report{Session: "proj", Window: "w1", Task: "w1", CLI: "claude", Dispatched: 50})
+	_ = agent.WriteReport(agent.ReportsDir(s.tmuxData), "2", agent.Report{Session: "proj", Window: "w1", Task: "w1", CLI: "claude", Dispatched: 50, Pending: agent.PendingWaiting, PendingAt: 7})
 	_ = agent.WriteReport(agent.ReportsDir(s.tmuxData), "6", agent.Report{Session: "other", Window: "x", Task: "x"})
 	writeLines(t, filepath.Join(s.tmuxData, "resume"), "proj\t1\t0\t%1\tconv-orch\t/proj\t100\tclaude", "proj\t2\t0\t%2\tconv-w1\t/proj\t50\tclaude", "other\t1\t0\t%5\tconv-other\t/o\t1\tclaude")
 	writeLines(t, filepath.Join(s.tmuxData, "prompts", "proj-w1-50.md"), "do the task")
@@ -70,6 +71,7 @@ func newMoveSetup(t *testing.T) *moveSetup {
 	endAgent = func(pid string) error { s.ended = append(s.ended, pid); return nil }
 	pidAlive = func(pid string) bool { return !slices.Contains(s.ended, pid) }
 	startRexWatch = func() { s.watched++ }
+	startDeliver = func(backend string) { s.delivering = append(s.delivering, backend) }
 	t.Cleanup(func() {
 		Use(tmuxMux{})
 		moveWait, movePoll, moveSettle, moveRetry, endAgent, pidAlive, startRexWatch, argvOf = oldWait, oldPoll, oldSettle, oldRetry, oldEnd, oldAlive, oldWatch, oldArgv
@@ -332,7 +334,7 @@ func TestMoveSession(t *testing.T) {
 		t.Errorf("tmux roles = %v", got)
 	}
 	r := agent.ReadReport(agent.ReportsDir(s.rexData), "block:w1")
-	if r == nil || r.Task != "w1" || r.Dispatched != 50 || agent.ReadReport(agent.ReportsDir(s.rexData), "block:y") == nil {
+	if r == nil || r.Task != "w1" || r.Dispatched != 50 || r.Pending != agent.PendingWaiting || !slices.Equal(s.delivering, []string{"rex"}) || agent.ReadReport(agent.ReportsDir(s.rexData), "block:y") == nil {
 		t.Errorf("Rex reports: w1 %+v", r)
 	}
 	if agent.ReadReport(agent.ReportsDir(s.tmuxData), "2") != nil || agent.ReadReport(agent.ReportsDir(s.tmuxData), "6") == nil {

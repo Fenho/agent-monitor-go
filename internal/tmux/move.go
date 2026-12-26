@@ -498,6 +498,9 @@ func finishMove(w io.Writer, tmuxData, rexData, stateDir, session string, moved 
 	if worker {
 		startRexWatch()
 	}
+	if len(waitingReports(rexData)) > 0 {
+		startDeliver("rex")
+	}
 	var ids []string
 	for _, m := range moved {
 		ids = append(ids, m.old)

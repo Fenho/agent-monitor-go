@@ -229,6 +229,19 @@ func (r rexMux) capture(id string) string {
 	return strings.Join(lines[max(0, len(lines)-60):], "\n") + "\n"
 }
 
+func (r rexMux) captureStyled(id string) string {
+	out, _ := blockOut("", id, "capture", "--format", "vt", "--trim")
+	return out
+}
+
+func (r rexMux) front(id string) (string, string, error) {
+	pid, err := r.panePID(id)
+	if err != nil {
+		return "", "", err
+	}
+	return pid, snapshotProcs().cmd[pid], nil
+}
+
 // From inside a Rex terminal, rex finds a block given with -b only in that
 // terminal's own session, unless -s names the block's session too (even
 // `block inspect`). So every block call goes through blockOut.

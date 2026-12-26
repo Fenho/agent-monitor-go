@@ -144,6 +144,25 @@ func TestBoardShowsColumnsAndReports(t *testing.T) {
 	}
 }
 
+// The orchestrator's card says when it hasn't got a report yet; a worker's doesn't.
+func TestOrchestratorCardShowsHeldReports(t *testing.T) {
+	m := New(Config{DataDir: t.TempDir(), MinColW: 22})
+	m.w, m.loaded = 160, true
+	m.stages["%1"] = agent.Orchestrator
+	p := agent.Project{Session: "p", Agents: []agent.Agent{{PaneID: "%1", Label: "orch"}, {PaneID: "%2", Label: "fix"}}}
+	for _, c := range []struct {
+		waiting, unsent int
+		want            string
+	}{{1, 0, "1 report waiting"}, {2, 0, "2 reports waiting"}, {0, 1, "1 report unsent"}, {0, 0, ""}} {
+		p.ReportsWaiting, p.ReportsUnsent = c.waiting, c.unsent
+		m.projects = []agent.Project{p}
+		v := m.View()
+		if n := strings.Count(v, "waiting") + strings.Count(v, "unsent"); (c.want == "" && n != 0) || (c.want != "" && (n != 1 || !strings.Contains(v, c.want))) {
+			t.Errorf("%+v: view:\n%s", c, v)
+		}
+	}
+}
+
 func TestVerticalMoveWalksStackedCards(t *testing.T) {
 	m := New(Config{DataDir: t.TempDir()})
 	m.projects = []agent.Project{

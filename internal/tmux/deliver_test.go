@@ -1,0 +1,600 @@
+package tmux
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Fenho/agent-monitor-go/internal/agent"
+	"github.com/Fenho/agent-monitor-go/internal/state"
+)
+
+// fakeMux is a session "proj" whose pane %1 is a Claude orchestrator with a
+// prompt that takes keys, and whose other panes are workers.
+type fakeMux struct {
+	Mux
+	mu       sync.Mutex
+	name     string
+	box      string // what the orchestrator's prompt holds
+	screen   string // shown instead of the prompt when set
+	foot     string
+	cmd      string // the program in front of %1
+	pid      string
+	orch     string // "" once closed
+	copyMode bool
+	gone     bool     // the server
+	normal   bool     // vim normal mode
+	sent     []string // submitted messages
+	keys     []string // everything typed
+	onType   func()   // runs after a report was typed: the gap before Enter
+	onEnter  func()
+	onLook   func()
+	looks    int
+}
+
+func (m *fakeMux) Name() string { return m.name }
+func (m *fakeMux) alive() bool  { return !m.gone }
+func (m *fakeMux) listPanes() ([]pane, error) {
+	var ps []pane
+	for i, id := range []string{m.orch, "%2", "%3"} {
+		if id != "" {
+			ps = append(ps, pane{id: id, pid: fmt.Sprint(100 + i + 1), session: "proj", sessionKey: "proj", windowIndex: fmt.Sprint(i), windowName: "w" + fmt.Sprint(i)})
+		}
+	}
+	return ps, nil
+}
+func (m *fakeMux) capture(id string) string {
+	if id != m.orch {
+		return ""
+	}
+	var b strings.Builder
+	for _, l := range parseStyled(m.captureStyled(id)) {
+		b.WriteString(l.String() + "\n")
+	}
+	return b.String()
+}
+func (m *fakeMux) captureStyled(string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.screen != "" {
+		return m.screen
+	}
+	foot := m.foot
+	if m.normal {
+		foot = claudeNormal
+	}
+	return claudeScreen(m.box, foot)
+}
+func (m *fakeMux) front(string) (string, string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.looks++; m.onLook != nil {
+		m.onLook()
+	}
+	return m.pid, m.cmd, nil
+}
+func (m *fakeMux) sessionOf(string) (string, string, error) { return "proj", "proj", nil }
+func (m *fakeMux) locate(id string) (string, string, string, error) {
+	return "proj", "proj", "w" + strings.TrimPrefix(id, "%"), nil
+}
+func (m *fakeMux) sessionPanes(string) ([]string, error) {
+	return []string{"%1", "%2", "%3", "%8"}, nil
+}
+func (m *fakeMux) busy(string) bool { return m.copyMode }
+func (m *fakeMux) typeText(id, text string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.keys = append(m.keys, text)
+	switch {
+	case m.normal && text == "i":
+		m.normal = false
+		return m.pid, nil
+	case text == "\x7f":
+		m.box = m.box[:len(m.box)-1]
+		return m.pid, nil
+	}
+	m.box += text
+	if m.onType != nil && strings.HasPrefix(text, "[report]") {
+		m.onType()
+	}
+	return m.pid, nil
+}
+func (m *fakeMux) enter(id, pid string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sent, m.box = append(m.sent, strings.TrimSpace(m.box)), ""
+	if m.onEnter != nil {
+		m.onEnter()
+	}
+	return nil
+}
+
+type deliverRig struct {
+	t           *testing.T
+	m           *fakeMux
+	f           *fake
+	data, state string
+	d           deliverer
+}
+
+func newDeliverRig(t *testing.T) *deliverRig {
+	f := newFake(t)
+	f.on("ps", "-axo", "101 1 claude\\n102 1 claude\\n103 1 codex\\n")
+	t.Setenv("HOME", t.TempDir())
+	r := &deliverRig{t: t, f: f, data: t.TempDir(), state: t.TempDir(),
+		m: &fakeMux{name: "tmux", foot: claudeFoot, cmd: "claude", pid: "101", orch: "%1"}}
+	Use(r.m)
+	oldStart, oldEvery, oldKey := startDeliver, deliverEvery, keyDelay
+	startDeliver, deliverEvery, keyDelay = func(string) {}, time.Millisecond, 0
+	t.Cleanup(func() { Use(tmuxMux{}); startDeliver, deliverEvery, keyDelay = oldStart, oldEvery, oldKey })
+	r.role("%1")
+	r.d = deliverer{stateDir: r.state, dataDir: r.data, settled: map[string]bool{}, woken: map[string]bool{}, lost: map[string]int{}}
+	return r
+}
+
+func (r *deliverRig) role(orch string) {
+	if err := agent.WriteStages(filepath.Join(r.data, "stages"), map[string]agent.Role{orch: agent.Orchestrator}); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *deliverRig) report(pane, msg string) {
+	r.t.Helper()
+	if _, err := Report(r.data, pane, "done", msg); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *deliverRig) steps(n int) {
+	r.t.Helper()
+	for range n {
+		if err := r.d.step(); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+}
+
+func (r *deliverRig) pending(key string) string {
+	r.t.Helper()
+	rec := agent.ReadReport(agent.ReportsDir(r.data), key)
+	if rec == nil {
+		r.t.Fatalf("no record %s", key)
+	}
+	return rec.Pending
+}
+
+func (r *deliverRig) hook(s state.State, ago time.Duration) {
+	if err := state.Write(r.state, "1", s, time.Now().Add(-ago)); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *deliverRig) wantSent(want ...string) {
+	r.t.Helper()
+	if !slices.Equal(r.m.sent, want) {
+		r.t.Errorf("sent %q, want %q", r.m.sent, want)
+	}
+}
+
+func (r *deliverRig) wantHeld(what string) {
+	r.t.Helper()
+	if len(r.m.keys) != 0 || len(r.m.sent) != 0 || r.pending("2") != agent.PendingWaiting {
+		r.t.Errorf("%s: typed %q, sent %q, pending %q; want it held", what, r.m.keys, r.m.sent, r.pending("2"))
+	}
+}
+
+func TestDraftHoldsReportUntilSent(t *testing.T) {
+	r := newDeliverRig(t)
+	r.m.box = "half a draft"
+	r.report("%2", "it works")
+	r.steps(5)
+	r.wantHeld("draft in the prompt")
+	if r.m.box != "half a draft" {
+		t.Errorf("draft = %q", r.m.box)
+	}
+	r.m.box = "" // sent
+	r.steps(5)
+	r.wantSent("[report] w2 done: it works")
+	if r.pending("2") != "" {
+		t.Errorf("pending = %q", r.pending("2"))
+	}
+}
+
+func TestTwoReportsInOrderOnceEach(t *testing.T) {
+	r := newDeliverRig(t)
+	r.report("%3", "first")
+	r.report("%2", "second")
+	r.m.onEnter = func() { // the report starts a turn
+		if r.pending("2") != agent.PendingWaiting {
+			t.Error("the second report was taken before the first was in")
+		}
+		r.m.onEnter = nil
+	}
+	if err := Deliver(r.state, r.data); err != nil {
+		t.Fatal(err)
+	}
+	r.wantSent("[report] w3 done: first", "[report] w2 done: second")
+}
+
+func TestOnlyTheLatestReportOfAWorker(t *testing.T) {
+	r := newDeliverRig(t)
+	r.report("%2", "first try")
+	r.report("%2", "second try")
+	r.steps(8)
+	r.wantSent("[report] w2 done: second try")
+}
+
+func TestPermissionQuestionIsNeverAnswered(t *testing.T) {
+	// On screen before anything is typed, whatever the hooks last said.
+	for _, st := range []state.State{state.Unknown, state.Idle, state.Done, state.Thinking, state.Waiting} {
+		r := newDeliverRig(t)
+		r.m.screen = claudeQuestion
+		if st != state.Unknown {
+			r.hook(st, 5*time.Minute)
+		}
+		r.report("%2", "it works")
+		r.steps(5)
+		r.wantHeld("question on screen, hooks say " + st.Name())
+	}
+	// It appears between typing and Enter.
+	r := newDeliverRig(t)
+	r.report("%2", "it works")
+	r.m.onType = func() { r.m.screen = claudeQuestion }
+	r.steps(5)
+	r.wantSent()
+	if r.pending("2") != agent.PendingUnsent {
+		t.Errorf("pending = %q, want unsent", r.pending("2"))
+	}
+	// The hooks know first; the prompt still shows.
+	r = newDeliverRig(t)
+	r.report("%2", "it works")
+	r.m.onType = func() { r.hook(state.Waiting, 0) }
+	r.steps(5)
+	r.wantSent()
+}
+
+func TestReportWaitsForTheTurnToEnd(t *testing.T) {
+	r := newDeliverRig(t)
+	r.report("%2", "it works")
+	r.hook(state.Thinking, 0) // the prompt is empty all along
+	r.steps(5)
+	r.wantHeld("working")
+	r.hook(state.Waiting, 0)
+	r.steps(5)
+	r.wantHeld("waiting")
+	r.hook(state.Done, 0)
+	r.steps(5)
+	r.wantSent("[report] w2 done: it works")
+}
+
+func TestWorkingScreenHoldsWithoutHooks(t *testing.T) {
+	r := newDeliverRig(t)
+	r.m.screen = "✢ Baking… (12s · ↓ 1k tokens)\n" + claudeScreen("", claudeFoot)
+	r.report("%2", "it works")
+	r.steps(5)
+	r.wantHeld("spinner on screen")
+}
+
+// Hooks miss an interrupted turn, and a question dismissed with Esc.
+func TestInterruptedTurnStillDelivers(t *testing.T) {
+	for _, st := range []state.State{state.Thinking, state.Waiting} {
+		r := newDeliverRig(t)
+		r.report("%2", "it works")
+		r.hook(st, 10*time.Second)
+		r.steps(5)
+		r.wantHeld("hooks say " + st.Name() + ", 10s old")
+		r.hook(st, 2*time.Minute)
+		r.steps(5)
+		r.wantSent("[report] w2 done: it works")
+	}
+}
+
+// Just after the user presses Enter the prompt is empty and the hooks are late.
+func TestOneFreeLookIsNotEnough(t *testing.T) {
+	r := newDeliverRig(t)
+	r.report("%2", "it works")
+	r.steps(1)
+	r.wantHeld("first look")
+	r.hook(state.Thinking, 0)
+	r.steps(3)
+	r.wantHeld("turn started")
+}
+
+func TestTypedInTheGapNoEnter(t *testing.T) {
+	r := newDeliverRig(t)
+	r.report("%2", "it works")
+	r.m.onType = func() { r.m.box += "and my own words" }
+	r.steps(5)
+	r.wantSent()
+	if want := "[report] w2 done: it worksand my own words"; r.m.box != want { // nothing erased
+		t.Errorf("box = %q", r.m.box)
+	}
+	projects, _, _, err := Scan(r.state, r.data)
+	if err != nil || len(projects) != 1 || projects[0].ReportsUnsent != 1 || projects[0].ReportsWaiting != 0 {
+		t.Errorf("projects = %+v, %v; want one unsent report", projects, err)
+	}
+}
+
+func TestLongLineAndPasteChipGetEnter(t *testing.T) {
+	r := newDeliverRig(t)
+	long := strings.Repeat("a long report ", 40)
+	r.report("%2", long)
+	r.m.onType = func() { // wrapped at 60 columns, indented by 2
+		b := []rune(r.m.box)
+		for i := 58; i < len(b); i += 61 {
+			b = slices.Insert(b, i, '\n', ' ', ' ')
+		}
+		r.m.box = string(b)
+	}
+	r.steps(5)
+	if len(r.m.sent) != 1 || r.pending("2") != "" {
+		t.Errorf("wrapped: sent %q, pending %q", r.m.sent, r.pending("2"))
+	}
+	r = newDeliverRig(t)
+	r.report("%2", long)
+	r.m.onType = func() { r.m.box = "[Pasted text #3 +1 lines]" }
+	r.steps(5)
+	r.wantSent("[Pasted text #3 +1 lines]")
+}
+
+func TestManyReportsAtOnceNeverInterleave(t *testing.T) {
+	r := newDeliverRig(t)
+	var wg sync.WaitGroup
+	for i := range 20 {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, _ = Report(r.data, "%"+fmt.Sprint(20+i), "done", "ok")
+		}()
+		go func() { defer wg.Done(); _ = Deliver(r.state, r.data) }()
+	}
+	wg.Wait()
+	if err := Deliver(r.state, r.data); err != nil {
+		t.Fatal(err)
+	}
+	got := slices.Sorted(slices.Values(r.m.sent))
+	var want []string
+	for i := range 20 {
+		want = append(want, fmt.Sprintf("[report] w%d done: ok", 20+i))
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("sent %q", got)
+	}
+}
+
+func TestOrchestratorReplacedMeanwhile(t *testing.T) {
+	r := newDeliverRig(t)
+	r.m.box = "draft"
+	r.report("%2", "it works")
+	r.steps(3)
+	r.role("%8") // the old pane still has its draft
+	r.m.orch, r.m.box = "%8", ""
+	r.steps(5)
+	r.wantSent("[report] w2 done: it works")
+	// The reporting worker itself became the orchestrator: never typed into its own pane.
+	r = newDeliverRig(t)
+	r.report("%2", "it works")
+	r.role("%2")
+	r.steps(3)
+	if len(r.m.keys) != 0 || r.pending("2") != "" {
+		t.Errorf("typed %q, pending %q", r.m.keys, r.pending("2"))
+	}
+}
+
+func TestNoAgentOrCopyModeNotTyped(t *testing.T) {
+	r := newDeliverRig(t)
+	r.m.copyMode = true
+	r.report("%2", "it works")
+	r.steps(5)
+	r.wantHeld("copy mode")
+	r.m.copyMode = false
+	r.m.cmd = "nvim /tmp/prompt.md" // the user's editor, opened from the prompt
+	r.steps(5)
+	r.wantHeld("editor in front")
+	r.m.cmd = "-zsh"
+	r.steps(5)
+	if len(r.m.keys) != 0 || r.pending("2") != "" {
+		t.Errorf("shell: typed %q, pending %q; want untyped and cleared", r.m.keys, r.pending("2"))
+	}
+	if rec := agent.ReadReport(agent.ReportsDir(r.data), "2"); rec.Status != "done" || rec.Msg != "it works" {
+		t.Errorf("the dashboard lost the report: %+v", rec)
+	}
+	// The agent quits between typing and Enter.
+	r = newDeliverRig(t)
+	r.report("%2", "it works")
+	r.m.onType = func() { r.m.cmd, r.m.pid = "-zsh", "99" }
+	r.steps(5)
+	r.wantSent()
+}
+
+func TestRecoveredOrHandedOffWorkerSendsNoStaleLine(t *testing.T) {
+	r := newDeliverRig(t)
+	r.m.box = "draft"
+	if err := agent.WriteReport(agent.ReportsDir(r.data), "2", agent.Report{Session: "proj", Window: "w2", CLI: "claude"}); err != nil {
+		t.Fatal(err)
+	}
+	out := []agent.Project{{Session: "proj", Agents: []agent.Agent{{PaneID: "%2", Session: "proj", WindowName: "w2",
+		Report: &agent.Report{}, OutOfUsage: "You've hit your usage limit."}}}}
+	if err := NotifyOutOfUsage(r.data, out); err != nil {
+		t.Fatal(err)
+	}
+	if r.pending("2") != agent.PendingWaiting {
+		t.Fatalf("pending = %q", r.pending("2"))
+	}
+	r.m.box = ""
+	if err := state.Write(r.state, "2", state.Thinking, time.Now()); err != nil { // running again; no watch pass since
+		t.Fatal(err)
+	}
+	r.steps(5)
+	if rec := agent.ReadReport(agent.ReportsDir(r.data), "2"); len(r.m.keys) != 0 || rec.Status != "" || rec.Pending != "" {
+		t.Errorf("typed %q, record %+v", r.m.keys, rec)
+	}
+}
+
+func TestCrashNeverTypesTwice(t *testing.T) {
+	// A sender that died before or after Enter leaves the same mark.
+	r := newDeliverRig(t)
+	r.report("%2", "it works")
+	if err := r.d.mark("2", agent.PendingWaiting, agent.PendingTyping); err != nil {
+		t.Fatal(err)
+	}
+	r.report("%3", "another")
+	if err := Deliver(r.state, r.data); err != nil {
+		t.Fatal(err)
+	}
+	r.wantSent("[report] w3 done: another")
+	if r.pending("2") != agent.PendingUnsent {
+		t.Errorf("pending = %q, want unsent", r.pending("2"))
+	}
+}
+
+// The report's own sender finds the lock taken, and the holder is on its way out.
+func TestReportFiledAsDeliverExits(t *testing.T) {
+	r := newDeliverRig(t)
+	r.report("%2", "first")
+	r.m.onEnter = func() {
+		r.m.onEnter = nil
+		go func() {
+			for r.pending("2") != "" {
+				time.Sleep(100 * time.Microsecond)
+			}
+			r.report("%3", "late")
+			_ = Deliver(r.state, r.data)
+		}()
+	}
+	if err := Deliver(r.state, r.data); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+		r.m.mu.Lock()
+		n := len(r.m.sent)
+		r.m.mu.Unlock()
+		if n == 2 {
+			break
+		}
+	}
+	r.wantSent("[report] w2 done: first", "[report] w3 done: late")
+	for r.pending("3") != "" { // let the other sender finish before the temp dirs go
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestReportReplacedWhileTyping(t *testing.T) {
+	r := newDeliverRig(t)
+	r.report("%2", "first")
+	r.m.onType = func() { r.m.onType = nil; r.report("%2", "second") }
+	r.steps(8)
+	r.wantSent("[report] w2 done: first", "[report] w2 done: second")
+}
+
+func TestServerGoneKeepsReport(t *testing.T) {
+	r := newDeliverRig(t)
+	r.report("%2", "it works")
+	r.m.gone = true
+	if err := Deliver(r.state, r.data); err != nil {
+		t.Fatal(err)
+	}
+	r.wantHeld("server gone")
+}
+
+func TestVimNormalModeIsLeftFirst(t *testing.T) {
+	settings := func(r *deliverRig) {
+		put(t, filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "settings.json"), `{"editorMode": "vim"}`)
+	}
+	r := newDeliverRig(t)
+	settings(r)
+	r.m.normal = true
+	r.report("%2", "it works")
+	r.steps(6)
+	if !slices.Equal(r.m.keys, []string{"i", "[report] w2 done: it works"}) {
+		t.Errorf("typed %q", r.m.keys)
+	}
+	r.wantSent("[report] w2 done: it works")
+	// The settings say vim but this session has it off: the i comes out again, once.
+	r = newDeliverRig(t)
+	settings(r)
+	r.m.foot = claudeNormal
+	r.report("%2", "it works")
+	r.steps(8)
+	if !slices.Equal(r.m.keys, []string{"i", "\x7f"}) || r.m.box != "" || len(r.m.sent) != 0 {
+		t.Errorf("typed %q, box %q, sent %q", r.m.keys, r.m.box, r.m.sent)
+	}
+}
+
+func TestPendingSurvivesPruneNotShip(t *testing.T) {
+	r := newDeliverRig(t)
+	r.report("%2", "it works")
+	dir := agent.ReportsDir(r.data)
+	agent.PruneReports(dir, []string{"%1"}) // the worker quit; a dashboard refreshed
+	if r.pending("2") != agent.PendingWaiting {
+		t.Error("pruned before delivery")
+	}
+	if err := agent.RemoveReport(dir, "2"); err != nil { // shipped
+		t.Fatal(err)
+	}
+	r.steps(4)
+	if len(r.m.keys) != 0 {
+		t.Errorf("typed %q after ship", r.m.keys)
+	}
+}
+
+func TestReportLineClosesCompletionMenus(t *testing.T) {
+	for msg, want := range map[string]string{"see @notes.md": " ", "proof in /plans": " ", "all good": ""} {
+		if got := reportLine("am", agent.Report{Window: "w", Status: "done", Msg: msg}); got != "[report] w done: "+msg+want {
+			t.Errorf("%q", got)
+		}
+	}
+}
+
+// A real tmux: what is in front of a pane, and the keys a report sends.
+func TestTmuxFront(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("no tmux")
+	}
+	sock, err := os.MkdirTemp("/tmp", "am") // short: socket paths are limited
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMUX", "")
+	t.Setenv("TMUX_TMPDIR", sock)
+	t.Cleanup(func() { _, _ = tmuxOut("kill-server"); os.RemoveAll(sock) })
+	claude := filepath.Join(sock, "claude") // named like the CLI
+	if err := os.Symlink("/bin/sleep", claude); err != nil {
+		t.Fatal(err)
+	}
+	wait := func(id string, ok func(cmd string) bool) string {
+		cmd := ""
+		for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+			if _, cmd, err = (tmuxMux{}).front(id); err == nil && ok(cmd) {
+				return cmd
+			}
+		}
+		t.Errorf("front = %q, %v", cmd, err)
+		return cmd
+	}
+	isClaude := func(cmd string) bool { return classifyCmd(cmd) == agent.KindClaude }
+	id, err := tmuxOut("-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "s", "exec /bin/bash --norc -i")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait(id, isShell)
+	if _, err := tmuxOut("send-keys", "-t", id, claude+" 60", "Enter"); err != nil {
+		t.Fatal(err)
+	}
+	wait(id, isClaude)
+	if _, err := tmuxOut("send-keys", "-t", id, "C-z"); err != nil {
+		t.Fatal(err)
+	}
+	wait(id, isShell) // suspended: its shell is in front
+	wrapped, err := tmuxOut("new-window", "-d", "-P", "-F", "#{pane_id}", claude+" 60; true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait(wrapped, isClaude)
+}

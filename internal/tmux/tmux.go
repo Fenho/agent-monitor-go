@@ -489,28 +489,11 @@ func scan(m Mux, stateDir, dataDir string, readOnly bool, reports resumeCache) (
 		paneKey := strings.TrimPrefix(p.id, "%")
 		st, ts := state.ReadNewest(stateDir, paneKey, conversationKey)
 		tailStr := tails[i]
-		paneSt := state.FromPane(tailStr)
-		if fp.kind == agent.KindCodex {
-			paneSt = state.FromCodexPane(tailStr)
-		}
-		switch {
-		case st == state.Done:
-			// If the agent started working/waiting again without a hook firing,
-			// prefer the live pane; if the pane is visible, mark Done as seen.
-			if paneSt == state.Thinking || paneSt == state.Waiting {
-				st, ts = paneSt, time.Time{}
-			} else if p.visible && !readOnly {
-				_ = state.ClearDone(stateDir, paneKey, conversationKey)
-				st, ts = state.Idle, time.Time{}
-			}
-		case st == state.Thinking && paneSt == state.Waiting:
-			// A visible question/approval prompt always overrides a Thinking hook.
-			st, ts = state.Waiting, time.Time{}
-		case st == state.Unknown || st == state.Idle || (st == state.Thinking && time.Since(ts) > time.Minute):
-			st = paneSt
-			if st == state.Idle {
-				ts = time.Time{}
-			}
+		paneSt := paneState(fp.kind, tailStr)
+		st, ts = resolveState(st, ts, paneSt)
+		if st == state.Done && p.visible && !readOnly { // seen
+			_ = state.ClearDone(stateDir, paneKey, conversationKey)
+			st, ts = state.Idle, time.Time{}
 		}
 		if fp.kind == agent.KindAntigravity && summary.status == "CASCADE_RUN_STATUS_WAITING_FOR_USER" {
 			st = state.Waiting
@@ -559,9 +542,14 @@ func scan(m Mux, stateDir, dataDir string, readOnly bool, reports resumeCache) (
 		addAgent(a)
 	}
 
+	var waiting, unsent map[string]int
+	if dataDir != "" {
+		waiting, unsent = countPending(dataDir, panes)
+	}
 	projects = make([]agent.Project, 0, len(order))
 	for _, s := range order {
 		q := *bySession[s]
+		q.ReportsWaiting, q.ReportsUnsent = waiting[s], unsent[s]
 		for i, a := range q.Agents {
 			if !a.Background && perWindow[a.SessionKey+":"+a.WindowIndex] == 1 {
 				q.Agents[i].Label = strings.TrimSuffix(a.Label, "."+a.PaneIndex) // alone in its window: no pane suffix
@@ -580,6 +568,53 @@ func scan(m Mux, stateDir, dataDir string, readOnly bool, reports resumeCache) (
 	}
 	slices.SortFunc(free, byName)
 	return projects, free, live, nil
+}
+
+// paneState classifies an agent by the end of its screen.
+func paneState(kind agent.Kind, tail string) state.State {
+	if kind == agent.KindCodex {
+		return state.FromCodexPane(tail)
+	}
+	return state.FromPane(tail)
+}
+
+// resolveState settles what the hooks last said (st at ts) against the screen.
+func resolveState(st state.State, ts time.Time, paneSt state.State) (state.State, time.Time) {
+	switch {
+	case st == state.Done && (paneSt == state.Thinking || paneSt == state.Waiting):
+		// Working or waiting again without a hook firing: prefer the live pane.
+		return paneSt, time.Time{}
+	case st == state.Thinking && paneSt == state.Waiting:
+		// A visible question/approval prompt always overrides a Thinking hook.
+		return state.Waiting, time.Time{}
+	case st == state.Unknown || st == state.Idle || (st == state.Thinking && time.Since(ts) > time.Minute):
+		if paneSt == state.Idle {
+			ts = time.Time{}
+		}
+		return paneSt, ts
+	}
+	return st, ts
+}
+
+// countPending is the reports of each session (by key) still waiting, and
+// typed but not submitted. A worker whose CLI quit has no card, so this reads
+// the records, not the agents.
+func countPending(dataDir string, panes []pane) (waiting, unsent map[string]int) {
+	waiting, unsent = map[string]int{}, map[string]int{}
+	session := map[string]string{}
+	for _, p := range panes {
+		session[strings.TrimPrefix(p.id, "%")] = p.sessionKey
+	}
+	for key, r := range agent.LoadReports(agent.ReportsDir(dataDir)) {
+		s := cmp.Or(session[key], r.SessionKey)
+		switch r.Pending {
+		case agent.PendingWaiting, agent.PendingTyping:
+			waiting[s]++
+		case agent.PendingUnsent:
+			unsent[s]++
+		}
+	}
+	return waiting, unsent
 }
 
 // shownName is the name of p's tab as the user sees it. A Rex tab nobody renamed

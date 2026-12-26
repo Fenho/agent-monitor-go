@@ -120,25 +120,36 @@ func TestRexWorkflow(t *testing.T) {
 	if _, err := Report(data, rexCodex, "done", msg); err != nil {
 		t.Fatal(err)
 	}
+	screen := filepath.Join(t.TempDir(), "screen")
+	put(t, screen, claudeScreen("[report] cx done: "+msg, claudeFoot))
+	resp, _ := os.ReadFile(filepath.Join(f.dir, "rex.resp"))
+	put(t, filepath.Join(f.dir, "rex.resp"), r+" capture --format vt\t@"+screen+"\n"+string(resp))
+	f.calls("rex")
+	d := deliverer{stateDir: t.TempDir(), dataDir: data, settled: map[string]bool{}, woken: map[string]bool{}, lost: map[string]int{}}
+	if err := d.send(rexCodex, rexClaude, "75205", ""); err != nil {
+		t.Fatal(err)
+	}
 	calls = f.calls("rex")
 	sent, _ := os.ReadFile(filepath.Join(f.dir, "stdin"))
 	if string(sent) != "[report] cx done: "+msg {
 		t.Errorf("typed %q", sent)
 	}
-	n := len(calls)
-	if n < 3 || !slices.Equal(calls[n-3], []string{r, "send", "-s", rexSess, "-b", rexClaude}) || !slices.Equal(calls[n-1], []string{r, "send-key", "enter", "-s", rexSess, "-b", rexClaude}) {
+	if !slices.ContainsFunc(calls, func(c []string) bool { return slices.Equal(c, []string{r, "send", "-s", rexSess, "-b", rexClaude}) }) ||
+		!slices.Equal(calls[len(calls)-1], []string{r, "send-key", "enter", "-s", rexSess, "-b", rexClaude}) {
 		t.Errorf("report calls: %q", calls)
 	}
 
 	// A report aimed at a shell is saved, not typed.
 	_ = os.Remove(filepath.Join(f.dir, "stdin"))
 	f.on("ps", "-axo", "76399 1 codex\\n75205 1 -zsh\\n75206 99 claude\\n")
-	out, err := Report(data, rexCodex, "blocked", "need $(whoami)")
-	if err != nil {
+	if _, err := Report(data, rexCodex, "blocked", "need $(whoami)"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(f.dir, "stdin")); err == nil || !strings.Contains(out, "saved for the dashboard") {
-		t.Errorf("typed into a shell: %q", out)
+	if err := Deliver(t.TempDir(), data); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(f.dir, "stdin")); err == nil {
+		t.Error("typed into a shell")
 	}
 	if slices.ContainsFunc(f.calls("rex"), func(c []string) bool { return slices.Contains(c, "send-key") }) {
 		t.Error("pressed Enter in a shell")
@@ -431,11 +442,13 @@ func TestRexNoTypingOverSuspendedAgent(t *testing.T) {
 		"--autostart=false session inspect", "@testdata/rex/inspect.json",
 		"--autostart=false block ls", "@testdata/rex/block-ls.json")
 	f.on("ps", "-axo", "9998 1 -zsh\\n75205 9998 claude\\n")
-	out, err := Report(data, rexCodex, "done", "x $(whoami)")
-	if err != nil || !strings.Contains(out, "runs no agent now") {
-		t.Errorf("Report = %q, %v", out, err)
+	if _, err := Report(data, rexCodex, "done", "x $(whoami)"); err != nil {
+		t.Fatal(err)
 	}
-	if rec := agent.ReadReport(agent.ReportsDir(data), rexCodex); rec == nil || rec.Msg != "x $(whoami)" {
+	if err := Deliver(t.TempDir(), data); err != nil {
+		t.Fatal(err)
+	}
+	if rec := agent.ReadReport(agent.ReportsDir(data), rexCodex); rec == nil || rec.Msg != "x $(whoami)" || rec.Pending != "" {
 		t.Fatalf("missing saved report: %+v", rec)
 	}
 	if slices.ContainsFunc(f.calls("rex"), func(c []string) bool { return slices.Contains(c, "send") || slices.Contains(c, "send-key") }) {

@@ -3,7 +3,6 @@ package tmux
 import (
 	"cmp"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -273,13 +272,15 @@ func Dispatch(dataDir, callerPane, name, dir, prompt string, w Worker) (string, 
 	}
 	startWatch()
 	rec := agent.Report{Session: session, Window: name, Task: name, CLI: w.CLI, Model: w.Model, Effort: w.Effort, Type: w.Type, Dispatched: started}
-	if mux.Name() == "rex" {
-		mergeStartupReport(&rec, agent.ReadReport(agent.ReportsDir(dataDir), pane))
-	}
 	if real, err := filepath.EvalSymlinks(dir); err == nil { // ship may clean this directory up; without a record it never does
 		rec.Dir = real
 	}
-	if err := agent.WriteReport(agent.ReportsDir(dataDir), strings.TrimPrefix(pane, "%"), rec); err != nil {
+	if err := agent.UpdateReport(agent.ReportsDir(dataDir), strings.TrimPrefix(pane, "%"), func(early *agent.Report) *agent.Report {
+		if mux.Name() == "rex" {
+			mergeStartupReport(&rec, early)
+		}
+		return &rec
+	}); err != nil {
 		return "", fmt.Errorf("worker launched in %s but its record was not written: %w", pane, err)
 	}
 	return fmt.Sprintf("dispatched %s → %s:%s (%s); it reports back to this pane", name, session, name, pane) + remoteControlNote(w.CLI), nil
@@ -292,6 +293,7 @@ func mergeStartupReport(rec, early *agent.Report) {
 		return
 	}
 	rec.Status, rec.Msg, rec.TS = early.Status, early.Msg, early.TS
+	rec.SessionKey, rec.Pending, rec.PendingAt = early.SessionKey, early.Pending, early.PendingAt
 	rec.Rounds += early.Rounds
 	rec.Blocked += early.Blocked
 	rec.Waited += early.Waited
@@ -371,9 +373,9 @@ func Handoff(dataDir, callerPane, name string, w Worker) (string, error) {
 	startWatch()
 	r := *old
 	r.CLI, r.Model, r.Effort = handedOff(old.CLI, w.CLI), handedOff(old.Model, w.Model), handedEffort(old.Effort, w.Effort)
-	r.Status, r.Msg, r.TS = "", "", time.Time{}
+	clearReport(&r)
 	mergeStartupReport(&r, early)
-	if err := agent.WriteReport(agent.ReportsDir(dataDir), key, r); err != nil {
+	if err := agent.UpdateReport(agent.ReportsDir(dataDir), key, func(*agent.Report) *agent.Report { return &r }); err != nil {
 		return "", fmt.Errorf("worker restarted in %s but its record was not updated: %w", pane, err)
 	}
 	if rerr != nil {
@@ -392,7 +394,7 @@ func remoteControlNote(cli string) string {
 	return "; remote control is off: type /remote-control in its window"
 }
 
-// submitDelay is the pause between typing a line and pressing Enter (see tellOrchestrator).
+// submitDelay is the pause between typing a line and pressing Enter (see deliverer.send).
 var submitDelay = 1500 * time.Millisecond
 
 const takeoverMark = "The task, as first given:\n\n"
@@ -487,7 +489,7 @@ func paneForThread(listing, id string) string {
 }
 
 // Report records the caller's report for the dashboard and, when its session
-// has another pane as orchestrator, types it there.
+// has another pane as orchestrator, leaves it for Deliver to type there.
 func Report(dataDir, pane, status, msg string) (string, error) {
 	msg = strings.Join(strings.Fields(msg), " ")
 	switch {
@@ -502,31 +504,33 @@ func Report(dataDir, pane, status, msg string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	key := strings.TrimPrefix(pane, "%")
-	r := agent.Report{}
-	if old := agent.ReadReport(agent.ReportsDir(dataDir), key); old != nil {
-		r = *old // keep the dispatch keys and the round count
-	}
-	r.Status, r.TS, r.Session, r.Window, r.Msg = status, time.Now(), session, window, msg
-	if status == agent.StatusDone {
-		r.Rounds++
-	} else {
-		r.Blocked++
-	}
-	if err := agent.WriteReport(agent.ReportsDir(dataDir), key, r); err != nil {
+	orch, err := orchestratorOf(dataDir, skey, pane)
+	held := err != nil || orch != "" // on an error Deliver looks again
+	err = agent.UpdateReport(agent.ReportsDir(dataDir), strings.TrimPrefix(pane, "%"), func(r *agent.Report) *agent.Report {
+		if r == nil {
+			r = &agent.Report{}
+		}
+		// The dispatch keys and the round count stay.
+		r.Status, r.TS, r.Session, r.SessionKey, r.Window, r.Msg = status, time.Now(), session, skey, window, msg
+		if status == agent.StatusDone {
+			r.Rounds++
+		} else {
+			r.Blocked++
+		}
+		r.Pending, r.PendingAt = "", 0
+		if held {
+			r.Pending, r.PendingAt = agent.PendingWaiting, time.Now().UnixNano()
+		}
+		return r
+	})
+	if err != nil {
 		return "", err
 	}
-	orch, err := tellOrchestrator(dataDir, skey, pane, fmt.Sprintf("[report] %s %s: %s", window, status, msg))
-	if err != nil && !errors.Is(err, errNotAgent) {
-		return "", err
-	}
-	if errors.Is(err, errNotAgent) {
-		return fmt.Sprintf("the orchestrator in %s (%s) runs no agent now: report saved for the dashboard", session, orch), nil
-	}
-	if orch == "" {
+	if !held {
 		return fmt.Sprintf("no orchestrator in %s: report saved for the dashboard", session), nil
 	}
-	return fmt.Sprintf("reported %s to the orchestrator (%s)", status, orch), nil
+	startDeliver(mux.Name())
+	return "report saved; it is delivered to the orchestrator once it is idle with an empty prompt", nil
 }
 
 // orchestratorOf is the orchestrator pane of session key, or "" when it has none besides pane.
@@ -540,26 +544,4 @@ func orchestratorOf(dataDir, key, pane string) (string, error) {
 		return "", nil
 	}
 	return orch, nil
-}
-
-// tellOrchestrator types line into the orchestrator pane of session key and
-// submits it. orch is "" when the session has none besides pane. Under Rex,
-// when no agent runs there (a shell would run the line) it returns orch and
-// errNotAgent, untyped.
-func tellOrchestrator(dataDir, key, pane, line string) (orch string, err error) {
-	orch, err = orchestratorOf(dataDir, key, pane)
-	if err != nil || orch == "" {
-		return "", err
-	}
-	// ponytail: typing into the orchestrator pane can mix with text the user is
-	// typing there at that moment.
-	pid, err := mux.typeText(orch, line)
-	if err != nil {
-		return orch, err
-	}
-	// Claude Code and Codex read an Enter that arrives soon after the typed
-	// burst as part of a paste and don't submit. Checked live: Claude Code
-	// submits 300ms apart, Codex needs longer (1.5s submits).
-	time.Sleep(submitDelay)
-	return orch, mux.enter(orch, pid)
 }

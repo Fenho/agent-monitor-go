@@ -115,6 +115,8 @@ type Project struct {
 	Session    string
 	SessionKey string
 	Agents     []Agent
+	// Reports not yet submitted to the session's orchestrator.
+	ReportsWaiting, ReportsUnsent int
 }
 
 // PaneIDs lists the panes of the projects' agents.
@@ -431,6 +433,11 @@ func MovePane(srcDir, dstDir, stateDir, old, nu string) error {
 			return err
 		}
 	}
+	unlock, err := lockReports(ReportsDir(srcDir))
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	ok, nk := strings.TrimPrefix(old, "%"), strings.TrimPrefix(nu, "%")
 	for _, d := range [][2]string{{ReportsDir(srcDir), ReportsDir(dstDir)}, {stateDir, stateDir}} {
 		if d[0] == "" {

@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -470,69 +469,47 @@ func TestUsageLimit(t *testing.T) {
 
 // A private tmux server: the orchestrator pane runs cat, so what is typed shows.
 func TestNotifyOutOfUsage(t *testing.T) {
-	if _, err := exec.LookPath("tmux"); err != nil {
-		t.Skip("no tmux")
-	}
-	sock, err := os.MkdirTemp("/tmp", "am") // short: socket paths are limited
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("TMUX", "")
-	t.Setenv("TMUX_TMPDIR", sock)
-	t.Cleanup(func() { _, _ = tmuxOut("kill-server"); os.RemoveAll(sock) })
-	tm := func(args ...string) string {
-		out, err := tmuxOut(args...)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return out
-	}
-	orch := tm("-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "s", "-x", "400", "stty -echo; exec cat")
-	worker := tm("split-window", "-d", "-P", "-F", "#{pane_id}", "-t", orch, "exec sleep 60")
-	time.Sleep(500 * time.Millisecond) // let stty run
-
+	newFake(t)
+	started := 0
+	startDeliver = func(string) { started++ }
 	dir := t.TempDir()
-	reports, key := agent.ReportsDir(dir), strings.TrimPrefix(worker, "%")
-	if err := agent.WriteStages(filepath.Join(dir, "stages"), map[string]agent.Role{orch: agent.Orchestrator}); err != nil {
-		t.Fatal(err)
-	}
-	if err := agent.WriteReport(reports, key, agent.Report{Session: "s", Window: "w", CLI: "claude", Blocked: 2}); err != nil {
+	reports := agent.ReportsDir(dir)
+	if err := agent.WriteReport(reports, "2", agent.Report{Session: "s", Window: "w", CLI: "agy→claude", Model: "x→opus", Blocked: 2}); err != nil {
 		t.Fatal(err)
 	}
 	notify := func(st state.State, line string) *agent.Report {
+		t.Helper()
 		err := NotifyOutOfUsage(dir, []agent.Project{{Session: "s", Agents: []agent.Agent{{
-			PaneID: worker, Session: "s", WindowName: "w", State: st,
-			Report: agent.ReadReport(reports, key), OutOfUsage: line,
+			PaneID: "%2", Session: "s", WindowName: "w", State: st,
+			Report: agent.ReadReport(reports, "2"), OutOfUsage: line,
 		}}}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(200 * time.Millisecond)
-		return agent.ReadReport(reports, key)
+		return agent.ReadReport(reports, "2")
 	}
-	typed := func() int { return strings.Count(tm("capture-pane", "-p", "-J", "-t", orch, "-S", "-"), "[report]") }
 	const limit = "You've hit your usage limit."
 
-	tm("copy-mode", "-t", orch)
-	if r := notify(state.Idle, limit); r.Status != "" {
-		t.Errorf("scrolled-up orchestrator: record = %+v, want untouched", r)
-	}
-	tm("send-keys", "-t", orch, "-X", "cancel")
-
 	r := notify(state.Idle, limit)
-	if r.Status != agent.StatusBlocked || r.Msg != "out of usage: "+limit || r.Blocked != 2 || typed() != 1 {
-		t.Errorf("first call: typed %d, record = %+v", typed(), r)
+	if r.Status != agent.StatusBlocked || r.Msg != "out of usage: "+limit || r.Blocked != 2 || r.Pending != agent.PendingWaiting || started != 1 {
+		t.Errorf("first call: started %d, record = %+v", started, r)
 	}
-	before, _ := os.ReadFile(filepath.Join(reports, key))
-	notify(state.Idle, limit)
-	if after, _ := os.ReadFile(filepath.Join(reports, key)); string(after) != string(before) || typed() != 1 {
-		t.Errorf("second call: typed %d, record:\n%s", typed(), after)
+	if got, want := reportLine("/am", *r), `[report] w blocked: its CLI (claude opus) is out of usage: "You've hit your usage limit.". Check its pane, then hand it off: /am handoff w --cli <cli> --model <model>`; got != want {
+		t.Errorf("line = %q", got)
 	}
-	if r := notify(state.Thinking, ""); r.Status != "" || r.Blocked != 2 {
+	if again := notify(state.Idle, limit); *again != *r || started != 2 { // still waiting: a dead sender is replaced
+		t.Errorf("second call: started %d, record = %+v", started, again)
+	}
+	r.Pending = "" // delivered
+	_ = agent.WriteReport(reports, "2", *r)
+	if again := notify(state.Idle, limit); again.Pending != "" || started != 2 {
+		t.Errorf("told already: started %d, record = %+v", started, again)
+	}
+	if r := notify(state.Thinking, ""); r.Status != "" || r.Blocked != 2 || r.Pending != "" {
 		t.Errorf("running again: record = %+v, want cleared", r)
 	}
-	if notify(state.Idle, limit); typed() != 2 {
-		t.Errorf("second run-out: typed %d, want 2", typed())
+	if r := notify(state.Idle, limit); r.Pending != agent.PendingWaiting {
+		t.Errorf("second run-out: record = %+v", r)
 	}
 }
 

@@ -59,7 +59,9 @@ func newFake(t *testing.T) *fake {
 	t.Setenv("SHELL", "/bin/zsh")
 	old := submitDelay
 	submitDelay = 0
-	t.Cleanup(func() { submitDelay = old })
+	oldDeliver := startDeliver
+	startDeliver = func(string) {}
+	t.Cleanup(func() { submitDelay, startDeliver = old, oldDeliver })
 	return &fake{t, dir}
 }
 
@@ -149,11 +151,31 @@ func TestTmuxArgvReport(t *testing.T) {
 	f.want("tmux", [][]string{
 		a("display-message", "-p", "-t", "%2", "#{session_name}\t#{window_name}"),
 		a("list-panes", "-s", "-t", "=proj", "-F", "#{pane_id}"),
+	}, false)
+	if r := agent.ReadReport(agent.ReportsDir(data), "2"); r == nil || r.Status != "done" || r.Rounds != 1 || r.Pending != agent.PendingWaiting {
+		t.Errorf("record = %+v", r)
+	}
+
+	screen := filepath.Join(t.TempDir(), "screen")
+	put(t, screen, claudeScreen("[report] w1 done: ok; $(rm -rf x) `y`", claudeFoot))
+	f.on("tmux",
+		"display-message -p -t %1 #{pane_tty}", "/dev/ttys001",
+		"display-message -p -t %1 #{pane_in_mode}", "0",
+		"capture-pane -e", "@"+screen)
+	f.on("ps", "-o pid=,pgid=,tpgid=,command= -t ttys001", "100 100 101 -zsh\\n101 101 101 claude\\n")
+	d := deliverer{stateDir: t.TempDir(), dataDir: data}
+	if err := d.send("2", "%1", "101", ""); err != nil {
+		t.Fatal(err)
+	}
+	f.want("tmux", [][]string{
 		a("send-keys", "-t", "%1", "-l", "[report] w1 done: ok; $(rm -rf x) `y`"),
+		a("display-message", "-p", "-t", "%1", "#{pane_tty}"),
+		a("display-message", "-p", "-t", "%1", "#{pane_in_mode}"),
+		a("capture-pane", "-e", "-p", "-t", "%1"),
 		a("send-keys", "-t", "%1", "Enter"),
 	}, false)
-	if r := agent.ReadReport(agent.ReportsDir(data), "2"); r == nil || r.Status != "done" || r.Rounds != 1 {
-		t.Errorf("record = %+v", r)
+	if r := agent.ReadReport(agent.ReportsDir(data), "2"); r.Pending != "" {
+		t.Errorf("pending = %q", r.Pending)
 	}
 }
 
@@ -189,26 +211,6 @@ func TestTmuxArgvWatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.want("tmux", [][]string{a("list-sessions")}, false)
-
-	_ = agent.WriteStages(filepath.Join(data, "stages"), map[string]agent.Role{"%1": agent.Orchestrator})
-	_ = agent.WriteReport(agent.ReportsDir(data), "2", agent.Report{CLI: "claude"})
-	f.on("tmux",
-		"list-panes -s -t =proj", "%1\\n%2",
-		"display-message -p -t %1 #{pane_in_mode}", "0")
-	exe, _ := os.Executable()
-	err := NotifyOutOfUsage(data, []agent.Project{{Session: "proj", Agents: []agent.Agent{{
-		PaneID: "%2", Session: "proj", WindowName: "w1", Report: &agent.Report{}, OutOfUsage: "You've hit your usage limit.",
-	}}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.want("tmux", [][]string{
-		a("list-panes", "-s", "-t", "=proj", "-F", "#{pane_id}"),
-		a("display-message", "-p", "-t", "%1", "#{pane_in_mode}"),
-		a("list-panes", "-s", "-t", "=proj", "-F", "#{pane_id}"),
-		a("send-keys", "-t", "%1", "-l", `[report] w1 blocked: its CLI (claude) is out of usage: "You've hit your usage limit.". Check its pane, then hand it off: `+exe+` handoff w1 --cli <cli> --model <model>`),
-		a("send-keys", "-t", "%1", "Enter"),
-	}, false)
 }
 
 func TestTmuxArgvSaveRestore(t *testing.T) {

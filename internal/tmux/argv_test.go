@@ -299,11 +299,12 @@ func TestTmuxArgvSeenJumpAttach(t *testing.T) {
 	f.want("tmux", [][]string{a("display-message", "-p", "-t", "%3", "#{session_attached}\t#{window_active}")}, false)
 
 	t.Setenv("CODEX_THREAD_ID", "01a20000-2222-7333-8444-555555555555")
-	f.on("tmux", "list-panes -a", "%1\\tzsh\\n%6\\t01a20000-2222-7333-8444-55555... | x")
+	f.on("tmux", "list-panes -a", "%1\\tzsh\\n%6\\t01a20000-2222-7333-8444-55555... | x", "display-message", "/dev/tty1")
+	f.on("ps", "-o", "101 101 101 codex")
 	if p, err := CallerPane(); err != nil || p != "%6" {
 		t.Errorf("CallerPane = %q, %v", p, err)
 	}
-	f.want("tmux", [][]string{a("list-panes", "-a", "-F", "#{pane_id}\t#{pane_title}")}, false)
+	f.want("tmux", [][]string{a("list-panes", "-a", "-F", "#{pane_id}\t#{pane_title}"), a("display-message", "-p", "-t", "%6", "#{pane_tty}")}, false)
 
 	f.on("tmux", "display-message -p -t %6 #{pane_pid}", "300")
 	f.on("ps", "-axo", "300 1 -zsh\\n301 300 codex\\n")

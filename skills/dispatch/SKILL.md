@@ -12,6 +12,25 @@ that its first line matches the path. Also read `models.md` and `rules.md` in
 `${XDG_CONFIG_HOME:-~/.config}/agent-monitor/` if present. Apply these preferences
 to the workflow. Commented examples are inactive. Never put private notes in the repo.
 
+## Keep progress current
+
+At the start of every orchestrator turn, even an unrelated one, run
+`agent-monitor progress`. Compare its accepted scorecard rows with the open
+milestones. The dashboard can ship work while you are idle. On acceptance,
+including direct notice from the user, run
+`agent-monitor progress milestone done N "what shipped"` for each milestone
+the work completes. Skip plan approvals, rejected work and milestones already
+done. No further confirmation is needed.
+
+Use `agent-monitor progress goal "sentence"` and `agent-monitor progress
+milestone add "text"` as the project takes shape. Draw proposals from plans,
+recent changes and open tasks. Flag proposals with `progress suggested on`
+until reviewed. Apply corrections with `progress milestone undo N` or
+`progress milestone remove N` and clear the flag with `progress suggested off`.
+Keep `agent-monitor progress next "action"` and `agent-monitor progress waiting`
+current. Use `me` when asking the user a question, `agent` during work,
+`"other: who"` for external dependencies and `none` to clear.
+
 ## Plan and agree
 
 Keep plans and decisions on disk so the orchestrator or worker can restart.

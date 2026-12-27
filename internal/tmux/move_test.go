@@ -105,7 +105,7 @@ func (s *moveSetup) answer(panes ...string) {
 		}
 		lines = append(lines, all[id])
 	}
-	tm := []string{"list-panes -a", strings.Join(lines, "\\n")}
+	tm := []string{"list-sessions", "$1\\t\\tproj", "list-panes -a", strings.Join(lines, "\\n")}
 	for id, scr := range s.capture {
 		tm = append(tm, "capture-pane -p -t "+id+" ", scr)
 	}
@@ -545,5 +545,29 @@ func TestMoveFailedStartClosesShellAndRestoresTmux(t *testing.T) {
 		return strings.Join(c, " ") == "--autostart=false block close -s "+moveSess+" block:w1"
 	}) || !slices.ContainsFunc(calls["tmux"], func(c []string) bool { return slices.Contains(c, "respawn-pane") }) {
 		t.Fatalf("calls: %v", calls)
+	}
+}
+
+func TestMoveTransfersProgress(t *testing.T) {
+	s := newMoveSetup(t)
+	s.answer("%1", "%2", "%4")
+	if err := agent.WithProgress(s.tmuxData, func(b *agent.Book) error {
+		_, err := b.Save("", agent.Progress{Name: "proj", Goal: "Publish", Milestones: []agent.Milestone{{Text: "Index"}}})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := Move(s.tmuxData, s.rexData, s.st, "proj", true, &out); err != nil {
+		t.Fatal(err, out.String())
+	}
+	if err := agent.WithProgress(s.tmuxData, func(b *agent.Book) error {
+		p := b.Notes[b.Resolve("proj", moveSess, nil)]
+		if p.Goal != "Publish" || len(p.Milestones) != 1 || p.Milestones[0].Text != "Index" || b.Resolve("proj", "", nil) != "" {
+			t.Fatal(p)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

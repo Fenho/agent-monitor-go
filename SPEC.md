@@ -430,6 +430,28 @@ reports, the workflow and the board are shared, behind one multiplexer seam.
   the moved panes from the resume file; start the Rex watch if a worker moved.
   tmux panes are never closed.
 
+## 4d. Project progress
+
+`p` opens the current backend’s session list from the board snapshot. p/Esc
+returns. Enter prioritizes NEEDS YOU over READY, then the orchestrator, then
+the session. A manual wait also puts a session in the first group. Within
+each group order by newest state change, accepted non-plan scorecard entry
+or completed milestone. Unknown activity sorts last. Notes have their own
+timestamp. Last shows the newer delivery or milestone with evidence. Without
+milestones, show 14 days of deliveries and open workers including planners.
+
+`progress` uses the same caller lookup as report. Private JSON files (0600)
+under the shared progress directory (0700) use random IDs and locked atomic
+replacement. Each note holds a session name, optional Rex ID, goal, ordered
+milestones with completion times and evidence, next action, waiting party,
+question time, update time and suggestion flag. Text fields are single lines
+of up to 240 printable characters. Missing or malformed notes leave live facts
+visible. Rex uses the session ID. tmux carries the ID in
+`@agent-monitor-project` and reclaims a unique unheld name after restart.
+A successful move transfers ownership to Rex. Closing keeps the notes.
+Prompt hooks record a per-pane turn marker so a later turn clears a manual
+wait even when the board was closed. Live worker states remain authoritative.
+
 ## 5. Time tracking
 
 - Every lane transition is journaled (append-only) to the lane-events log.

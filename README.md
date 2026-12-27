@@ -250,6 +250,39 @@ dry run: nothing changed. Run again with --yes to move.
 
 ---
 
+## Project progress
+
+Press `p` on the dashboard for every open session on this backend, including
+empty sessions. Projects waiting on you come first. The cursor starts where
+you opened the dashboard. Scroll with j/k or the arrows, press Enter to visit
+a question, orchestrator or session, and use p or Esc to return to the board.
+
+Tell the project's agent to correct its notes, or run these in that session.
+
+```sh
+agent-monitor progress
+agent-monitor progress goal "Publish the field guide"
+agent-monitor progress milestone add "Print the index"
+agent-monitor progress milestone done 1 "Index included in release 4"
+agent-monitor progress next "Order the first copies"
+agent-monitor progress waiting "other: print shop"
+```
+
+Use `milestone undo N` to reopen a milestone or `milestone remove N` to
+delete it. Numbers start at 1. Use `suggested on` for a proposed outline and
+`suggested off` once reviewed. Waiting accepts `me`, `agent`, `other: who` or
+`none`. Install the lifecycle hooks for automatic clearing of `waiting me`
+at the next prompt. Without milestones the screen lists recent deliveries
+and open tasks. Notes stay in `$DATA_DIR/progress` on this machine.
+
+For a session without an orchestrator, add this rule to your agent instructions.
+
+> On every turn, even an unrelated one, run `agent-monitor progress` and check
+> accepted work against open milestones. When work ships, run
+> `agent-monitor progress milestone done N "what shipped"` for each milestone
+> it completes. Keep goal, milestones, next and waiting current with
+> `agent-monitor progress`. Ask me to review proposed milestones once.
+
 ## Orchestrator workflow
 
 For a separate planning conversation, run

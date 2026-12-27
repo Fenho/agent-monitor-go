@@ -277,6 +277,9 @@ func CodexHookPane(thread, fallback string) string {
 const threadFormat = "#{pane_id}\t#{pane_dead}\t#{@agent-monitor-codex-session}\t#{pane_title}"
 
 func findCodexPane(thread, fallback string) string {
+	if thread == "" {
+		return ""
+	}
 	var local string
 	for _, m := range codexSearch {
 		var panes []pane
@@ -303,7 +306,7 @@ func findCodexPane(thread, fallback string) string {
 			}
 		}
 		for _, p := range panes {
-			match := thread != "" && paneForThread(p.id+"\t"+p.title, thread) == p.id
+			match := paneForThread(p.id+"\t"+p.title, thread) == p.id
 			if !match && (fallback == "" || p.id != fallback || m.Name() != Backend()) {
 				continue
 			}
@@ -311,17 +314,16 @@ func findCodexPane(thread, fallback string) string {
 			if err != nil || classifyCmd(cmd) != agent.KindCodex {
 				continue
 			}
-			// Ignore bindings left by a previous process in the same pane.
-			bound, id, ok := strings.Cut(p.codexSession, " ")
-			if thread != "" && ok && bound == pid && id != thread {
-				continue
-			}
+			// /new and /resume change threads without changing the PID.
+			// The live title must win so SessionStart can replace the old binding.
 			if match {
 				Use(m)
 				return p.id
 			}
-			prefix := codexThreadPrefix(p.title)
-			if thread == "" || !codexTitleID.MatchString(prefix) {
+			// A daemon can inherit another live Codex's pane. Require positive
+			// evidence for the fallback and never override another thread's title.
+			bound, id, ok := strings.Cut(p.codexSession, " ")
+			if ok && bound == pid && id == thread && !codexTitleID.MatchString(codexThreadPrefix(p.title)) {
 				local = p.id
 			}
 		}

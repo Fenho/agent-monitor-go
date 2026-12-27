@@ -122,13 +122,15 @@ func handleHookWith(stateDir, dataDir, argState string, stdin io.Reader, paneID 
 	at := now()
 	// Only prompt starts count. A tool or Stop hook in the asking turn must
 	// leave waiting me intact, even if the dashboard is closed.
-	if stateDir != "" && isPaneID(paneID) && p.startsTurn(stateDir, paneID) {
-		answerProgress(dataDir, paneID, at)
-	}
+	startsTurn := stateDir != "" && isPaneID(paneID) && p.startsTurn(stateDir, paneID)
 	for _, k := range keys {
 		if err := state.Write(stateDir, k, st, at); err != nil && firstErr == nil {
 			firstErr = err
 		}
+	}
+	// The progress lock can outlast a hook timeout. Publish state first.
+	if startsTurn {
+		answerProgress(dataDir, paneID, at)
 	}
 	return resp, firstErr
 }

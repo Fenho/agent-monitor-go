@@ -235,7 +235,7 @@ func run() {
 				SessionID string `json:"session_id"`
 			}
 			_ = json.Unmarshal(payload, &p)
-			pane = tmux.CodexHookPane(cmp.Or(os.Getenv("CODEX_THREAD_ID"), p.SessionID), pane)
+			pane = tmux.CodexHookPane(cmp.Or(p.SessionID, os.Getenv("CODEX_THREAD_ID")), pane)
 		}
 		resp, _ := tmux.HandleHook(cfg.StateDir, dataDir(), argState, stdin, pane)
 		if resp != "" {

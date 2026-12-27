@@ -90,6 +90,9 @@ func Move(tmuxData, rexData, stateDir, session string, yes bool, w io.Writer) er
 		return err
 	}
 	defer unlock()
+	if err := moveProgress(tmuxData, session, key, true); err != nil {
+		return err
+	}
 	var moved []movedPane
 	defer func() { finishMove(w, tmuxData, rexData, stateDir, session, moved) }()
 	for _, it := range items {
@@ -101,7 +104,7 @@ func Move(tmuxData, rexData, stateDir, session string, yes bool, w io.Writer) er
 			return fmt.Errorf("%w\nmoved before it: %d agent(s). Run `agent-monitor move %s --yes` again to move the rest", err, len(moved), session)
 		}
 		if len(moved) == len(items) {
-			if err := moveProgress(tmuxData, session, key); err != nil {
+			if err := moveProgress(tmuxData, session, key, false); err != nil {
 				return fmt.Errorf("agents moved but progress: %w", err)
 			}
 		}

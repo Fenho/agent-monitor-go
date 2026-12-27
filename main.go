@@ -233,14 +233,13 @@ func run() {
 		if argState == "codex" {
 			// Codex's shared daemon has no trustworthy pane variable: find the
 			// thread's pane, in either backend.
+			pane = ""
 			var p struct {
 				SessionID string `json:"session_id"`
 			}
 			_ = json.Unmarshal(payload, &p)
 			if id := cmp.Or(os.Getenv("CODEX_THREAD_ID"), p.SessionID); id != "" {
-				if found := tmux.ThreadPane(id); found != "" {
-					pane = found
-				}
+				pane = tmux.ThreadPane(id)
 			}
 		}
 		resp, _ := tmux.HandleHook(cfg.StateDir, dataDir(), argState, stdin, pane)

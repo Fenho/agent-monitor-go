@@ -105,8 +105,9 @@ type Agent struct {
 
 	State      state.State
 	StateSince time.Time
-	Report     *Report `json:",omitempty"` // latest worker report, if any
-	OutOfUsage string  `json:",omitempty"` // a worker's usage-limit message, while on screen
+	LastChange time.Time `json:"-"`          // hook evidence retained when the board hides idle timers
+	Report     *Report   `json:",omitempty"` // latest worker report, if any
+	OutOfUsage string    `json:",omitempty"` // a worker's usage-limit message, while on screen
 }
 
 // Project is all agents in one session: one board row. A FREE session is a

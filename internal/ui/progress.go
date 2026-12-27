@@ -65,6 +65,9 @@ func (m Model) projectBlock(q agent.Project, p agent.Progress, rows []agent.Fini
 		if detached(a) || m.isShipped(a.PaneID) {
 			continue
 		}
+		if a.LastChange.After(b.activity) {
+			b.activity = a.LastChange
+		}
 		if a.StateSince.After(b.activity) {
 			b.activity = a.StateSince
 		}
@@ -136,7 +139,7 @@ func (m Model) projectBlock(q agent.Project, p agent.Progress, rows []agent.Fini
 }
 
 func (m *Model) loadProgress() {
-	qs := slices.Concat(m.projects, m.free)
+	qs := slices.Concat(m.projects, m.free, m.withoutTerminal)
 	qs = slices.DeleteFunc(qs, func(q agent.Project) bool {
 		return len(q.Agents) > 0 && !slices.ContainsFunc(q.Agents, func(a agent.Agent) bool { return !detached(a) })
 	})

@@ -334,6 +334,18 @@ func Scan(stateDir, dataDir string) (projects, free []agent.Project, live []stri
 	return scan(mux, stateDir, dataDir, false, nil)
 }
 
+// ScanBoard also keeps Rex sessions without terminal blocks for progress.
+// Those sessions have no pane to put in the board's FREE row.
+func ScanBoard(stateDir, dataDir string) (projects, free, withoutTerminal []agent.Project, live []string, err error) {
+	m := mux
+	if r, ok := m.(rexMux); ok {
+		r.withoutTerminal = &withoutTerminal
+		m = r
+	}
+	projects, free, live, err = scan(m, stateDir, dataDir, false, nil)
+	return
+}
+
 // scan is Scan on backend m; readOnly leaves the state dir alone (Scan
 // clears Done for visible panes otherwise).
 func scan(m Mux, stateDir, dataDir string, readOnly bool, reports resumeCache) (projects, free []agent.Project, live []string, err error) {
@@ -488,6 +500,7 @@ func scan(m Mux, stateDir, dataDir string, readOnly bool, reports resumeCache) (
 
 		paneKey := strings.TrimPrefix(p.id, "%")
 		st, ts := state.ReadNewest(stateDir, paneKey, conversationKey)
+		lastChange := ts
 		tailStr := tails[i]
 		paneSt := paneState(fp.kind, tailStr)
 		st, ts = resolveState(st, ts, paneSt)
@@ -517,6 +530,7 @@ func scan(m Mux, stateDir, dataDir string, readOnly bool, reports resumeCache) (
 			PID:         p.pid,
 			State:       st,
 			StateSince:  ts,
+			LastChange:  lastChange,
 			Title:       agentTitle(fp.kind, p.title, name, summary.title),
 			AgentPID:    fp.pid,
 			Effort:      effortOf(fp.kind, fp.pid, p.title, procs.cmd[fp.pid], sessionID, agyLogs[fp.pid]),

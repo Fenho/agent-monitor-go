@@ -35,31 +35,32 @@ type Config struct {
 
 // Model is the dashboard state.
 type Model struct {
-	progress       *progressView
-	cfg            Config
-	projects       []agent.Project
-	free           []agent.Project // sessions with no agent
-	live           []string        // panes whose records to keep (see tmux.Scan)
-	stages         map[string]agent.Role
-	loaded         bool // true after the first scan finishes
-	row            int  // cursor: index into rows()
-	col            int  // selected agent within the row (left-to-right), or free session
-	frame          int  // spinner animation frame
-	w, h           int
-	err            error                // scan failure
-	saveErr        error                // last failure writing stages/journal/scorecard, shown in the footer
-	shipNote       string               // what the last ship did with the worker's worktree, shown in the footer
-	digits         string               // grid address typed so far, e.g. "1" or "12"
-	shipping       string               // pane id awaiting a verdict to ship
-	shipped        map[string]shipState // panes hidden after y/r until a post-ship refresh omits them
-	exit           tea.Cmd              // quit or jump waiting for unfinished ships
-	exiting        bool                 // input locked while waiting to exit or running a quit/jump cmd
-	seq            int                  // orders refreshes against ships
-	appliedSeq     int                  // newest sequenced refresh applied
-	stickyStage    int                  // preferred board column while moving vertically across project rows
-	hasStickyStage bool
-	stickyFlat     int // preferred item index while moving vertically through FREE/STANDING
-	hasStickyFlat  bool
+	withoutTerminal []agent.Project
+	progress        *progressView
+	cfg             Config
+	projects        []agent.Project
+	free            []agent.Project // sessions with no agent
+	live            []string        // panes whose records to keep (see tmux.Scan)
+	stages          map[string]agent.Role
+	loaded          bool // true after the first scan finishes
+	row             int  // cursor: index into rows()
+	col             int  // selected agent within the row (left-to-right), or free session
+	frame           int  // spinner animation frame
+	w, h            int
+	err             error                // scan failure
+	saveErr         error                // last failure writing stages/journal/scorecard, shown in the footer
+	shipNote        string               // what the last ship did with the worker's worktree, shown in the footer
+	digits          string               // grid address typed so far, e.g. "1" or "12"
+	shipping        string               // pane id awaiting a verdict to ship
+	shipped         map[string]shipState // panes hidden after y/r until a post-ship refresh omits them
+	exit            tea.Cmd              // quit or jump waiting for unfinished ships
+	exiting         bool                 // input locked while waiting to exit or running a quit/jump cmd
+	seq             int                  // orders refreshes against ships
+	appliedSeq      int                  // newest sequenced refresh applied
+	stickyStage     int                  // preferred board column while moving vertically across project rows
+	hasStickyStage  bool
+	stickyFlat      int // preferred item index while moving vertically through FREE/STANDING
+	hasStickyFlat   bool
 }
 
 type shipState struct {
@@ -78,12 +79,13 @@ type (
 		note string // what ship did with the worktree
 	}
 	refreshedMsg struct {
-		projects []agent.Project
-		free     []agent.Project
-		live     []string
-		focus    []string
-		err      error
-		seq      int
+		withoutTerminal []agent.Project
+		projects        []agent.Project
+		free            []agent.Project
+		live            []string
+		focus           []string
+		err             error
+		seq             int
 	}
 )
 
@@ -109,7 +111,7 @@ func (m Model) refresh() tea.Cmd {
 	dir, data := m.cfg.StateDir, m.cfg.DataDir
 	seq := max(1, m.seq)
 	return func() tea.Msg {
-		p, free, live, err := tmux.Scan(dir, data)
+		p, free, extra, live, err := tmux.ScanBoard(dir, data)
 		if err == nil && len(live) > 0 {
 			agent.PruneReports(agent.ReportsDir(data), live)
 			if tmux.Backend() == "rex" { // roles of closed blocks; tmux prunes on the next role change
@@ -121,7 +123,7 @@ func (m Model) refresh() tea.Cmd {
 		if err == nil && !m.loaded && len(p) > 0 {
 			focus = tmux.FocusHistory()
 		}
-		return refreshedMsg{projects: p, free: free, live: live, focus: focus, err: err, seq: seq}
+		return refreshedMsg{withoutTerminal: extra, projects: p, free: free, live: live, focus: focus, err: err, seq: seq}
 	}
 }
 
@@ -204,6 +206,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.loaded = true
 			m.projects = msg.projects
 			m.free = msg.free
+			m.withoutTerminal = msg.withoutTerminal
 			m.live = msg.live
 			for pane, st := range m.shipped {
 				if st.done && (msg.seq == 0 || msg.seq >= st.seq) && !hasPane(msg.projects, pane) {

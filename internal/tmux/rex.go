@@ -20,6 +20,7 @@ import (
 // terminal block, named by its full block id; a session key is a session id.
 // Per-pane values (last seen, codex session) live in files in dataDir.
 type rexMux struct {
+	withoutTerminal   *[]agent.Project // optional dashboard snapshot, local to one scan
 	dataDir, stateDir string
 	from, client      string // the dashboard's own block and the app that opened it
 }
@@ -183,7 +184,11 @@ func (r rexMux) listPanes() ([]pane, error) {
 	}
 	var panes []pane
 	for _, s := range sessions {
-		panes = append(panes, s.panes()...)
+		blocks := s.panes()
+		if len(blocks) == 0 && r.withoutTerminal != nil {
+			*r.withoutTerminal = append(*r.withoutTerminal, agent.Project{Session: s.Label, SessionKey: s.ID})
+		}
+		panes = append(panes, blocks...)
 	}
 	sessionsMu.Lock()
 	for _, p := range panes {

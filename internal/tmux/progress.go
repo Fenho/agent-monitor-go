@@ -52,6 +52,9 @@ func ProgressNotes(root, stateDir string, projects []agent.Project, args []strin
 			rex := q.SessionKey
 			if live != nil {
 				if _, ok := live[q.Session]; !ok {
+					if len(args) == 0 {
+						continue
+					}
 					return fmt.Errorf("session disappeared")
 				}
 				rex = ""
@@ -129,14 +132,12 @@ func Progress(scorecard, stateDir, pane string, args []string) (string, error) {
 	var out strings.Builder
 	out.WriteString(notes[key].Summary())
 	for _, r := range agent.AcceptedWork(scorecard)[name] {
-		if time.Since(r.At) <= 14*24*time.Hour {
-			fmt.Fprintf(&out, "\nAccepted %s: %s", r.At.Format("2006-01-02 15:04"), r.What)
-		}
+		fmt.Fprintf(&out, "\nAccepted %s: %s", r.At.Format("2006-01-02 15:04"), r.What)
 	}
 	return out.String(), nil
 }
 
-func moveProgress(root, name, key string) error {
+func moveProgress(root, name, key string, preflight bool) error {
 	return agent.WithProgress(root, func(b *agent.Book) error {
 		if len(b.Notes) == 0 {
 			return nil
@@ -149,8 +150,11 @@ func moveProgress(root, name, key string) error {
 		if id == "" {
 			return nil
 		}
-		if b.Resolve(name, key, nil) != "" {
+		if key != "" && b.Resolve(name, key, nil) != "" {
 			return fmt.Errorf("destination already has progress notes")
+		}
+		if preflight {
+			return nil
 		}
 		p := b.Notes[id]
 		p.Name, p.RexID = name, key

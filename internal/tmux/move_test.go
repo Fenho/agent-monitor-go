@@ -571,3 +571,23 @@ func TestMoveTransfersProgress(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestMoveProgressConflictLeavesAgentsAlone(t *testing.T) {
+	s := newMoveSetup(t)
+	s.rexSessions = `{"sessions":[{"session_id":"` + moveSess + `","label":"proj"}]}`
+	s.answer("%1", "%2", "%4")
+	if err := agent.WithProgress(s.tmuxData, func(b *agent.Book) error {
+		for _, key := range []string{"", moveSess} {
+			if _, err := b.Save("", agent.Progress{Name: "proj", RexID: key, Goal: "Publish"}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := Move(s.tmuxData, s.rexData, s.st, "proj", true, &out); err == nil || !strings.Contains(err.Error(), "progress") || len(s.ended) != 0 {
+		t.Fatal(err, out.String(), s.ended)
+	}
+}

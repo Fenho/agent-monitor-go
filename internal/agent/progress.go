@@ -42,7 +42,7 @@ func Line(s string) string {
 }
 
 func (p *Progress) Edit(args []string, now time.Time) error {
-	usage := fmt.Errorf("usage: progress goal|next <text> | waiting me|agent|other: who|none | milestone add <text>|done N <evidence>|undo N|remove N | suggested on|off")
+	usage := fmt.Errorf("usage: progress goal|next <text> | waiting me|agent|other: who|none | milestone add <text>|rename N <text>|done N <evidence>|undo N|remove N | suggested on|off")
 	if len(args) < 2 {
 		return usage
 	}
@@ -90,6 +90,12 @@ func (p *Progress) Edit(args []string, now time.Time) error {
 		}
 		m := &p.Milestones[n-1]
 		switch args[1] {
+		case "rename":
+			text := Line(strings.Join(args[3:], " "))
+			if text == "" {
+				return usage
+			}
+			m.Text = text
 		case "done":
 			evidence := Line(strings.Join(args[3:], " "))
 			if evidence == "" {

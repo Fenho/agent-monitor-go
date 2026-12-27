@@ -22,13 +22,17 @@ including direct notice from the user, run
 the work completes. Skip plan approvals, rejected work and milestones already
 done. No further confirmation is needed.
 
-Use `agent-monitor progress goal "sentence"` and `agent-monitor progress
-milestone add "text"` as the project takes shape. Draw proposals from plans,
+Use `agent-monitor progress goal "phrase"` and `agent-monitor progress
+milestone add "text"` as the project takes shape. Keep 3 to 6 steps, each
+1 to 4 plain words a person who forgot everything would understand. The goal
+is one short phrase; `next` is one action for whoever it waits on, starting
+with a verb; never put task codes in any of them. Draw proposals from plans,
 recent changes and open tasks. Flag proposals with `progress suggested on`
-until reviewed. Apply corrections with `progress milestone undo N` or
-`progress milestone remove N` and clear the flag with `progress suggested off`.
+until reviewed. Apply corrections with `progress milestone rename N "text"`
+(keeps the done date and evidence), `progress milestone undo N` or
+`progress milestone remove N`, and clear the flag with `progress suggested off`.
 Keep `agent-monitor progress next "action"` and `agent-monitor progress waiting`
-current. Use `me` when asking the user a question, `agent` during work,
+current. Set `waiting me` whenever `next` is the user's, `agent` during work,
 `"other: who"` for external dependencies and `none` to clear.
 
 ## Plan and agree

@@ -432,26 +432,39 @@ reports, the workflow and the board are shared, behind one multiplexer seam.
 
 ## 4d. Project progress
 
-`p` opens the current backend’s session list from the board snapshot. p/Esc
-returns. Enter prioritizes NEEDS YOU over READY, then the orchestrator, then
-the session. A manual wait also puts a session in the first group. Within
-each group order by newest state change, accepted non-plan scorecard entry
-or completed milestone. Unknown activity sorts last. Notes have their own
-timestamp. Last shows the newer delivery or milestone with evidence. Without
-milestones, show 14 days of deliveries and open workers including planners.
+`p` opens the current backend's project overview (`WHERE THINGS STAND`) from
+the board snapshot. p/Esc returns. Projects are grouped in order: `NEEDS YOU`
+(note `waiting` is `me`, or a live non-standing agent has a question or
+finished work on the board), `MOVING WITHOUT YOU` (a non-standing agent is
+thinking), `WAITING ON OTHERS` (note `waiting` starts with `other:`), and
+`QUIET` (none of those; an old idle agent alone does not make a project need
+you). Empty groups are hidden. Within each group, projects sort by newest
+state change, accepted non-plan scorecard entry or completed milestone;
+unknown activity sorts last. Each non-quiet project shows its name (with `*`
+when `suggested` is on) and goal (`no goal yet` when unset), named steps
+(`✓` done, `●` first step not done, `○` later steps; wrapped between steps,
+nothing invented when there are no steps), and a `→` line (the note's `next`,
+or plain-words board counts such as `An agent has a question` / `2 finished
+pieces to check` when the board needs the user and `waiting` is not `me`).
+Quiet projects take one line with their goal and how long it has been (`no
+work since <date>` / `no work for <dur>` / `no recent work`). No task codes,
+finished-task lists, counts or progress bars appear on the screen. Enter
+prioritizes an asking agent over finished work, then the orchestrator, then
+the session.
 
-`progress` uses the same caller lookup as report. Private JSON files (0600)
-under the shared progress directory (0700) use random IDs and locked atomic
-replacement. Each note holds a session name, optional Rex ID, goal, ordered
-milestones with completion times and evidence, next action, waiting party,
-question time, update time and suggestion flag. Text fields are single lines
-of up to 240 printable characters. Missing or malformed notes leave live facts
-visible. Rex uses the session ID. tmux carries the ID in
-`@agent-monitor-project` and reclaims a unique unheld name after restart.
-A successful move transfers ownership to Rex. Closing keeps the notes.
-Prompt hooks clear a manual wait in the answering session at turn start,
-even if the pane closes before the dashboard opens. For agy only the first
-model invocation counts. Live worker states remain authoritative.
+`progress` uses the same caller lookup as report, and supports `milestone
+rename N <text>` while keeping the milestone's done date and evidence.
+Private JSON files (0600) under the shared progress directory (0700) use
+random IDs and locked atomic replacement. Each note holds a session name,
+optional Rex ID, goal, ordered milestones with completion times and evidence,
+next action, waiting party, question time, update time and suggestion flag.
+Text fields are single lines of up to 240 printable characters. Missing or
+malformed notes leave live facts visible. Rex uses the session ID. tmux
+carries the ID in `@agent-monitor-project` and reclaims a unique unheld name
+after restart. A successful move transfers ownership to Rex. Closing keeps
+the notes. Prompt hooks clear a manual wait in the answering session at turn
+start, even if the pane closes before the dashboard opens. For agy only the
+first model invocation counts. Live worker states remain authoritative.
 
 ## 4e. Usage screen
 

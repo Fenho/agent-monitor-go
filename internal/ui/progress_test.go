@@ -283,6 +283,15 @@ func TestProgressOldIdleAgentSitsUnderQuietOnOneLine(t *testing.T) {
 			Agents:     []agent.Agent{{PaneID: "%6", State: state.Idle, StateSince: yesterday}},
 		},
 		{
+			Session:    "note-edited",
+			SessionKey: "note-edited",
+			Agents:     []agent.Agent{{PaneID: "%9", State: state.Idle, StateSince: old}},
+		},
+		{
+			Session:    "note-only",
+			SessionKey: "note-only",
+		},
+		{
 			Session:    "live-work",
 			SessionKey: "live-work",
 			Agents:     []agent.Agent{{PaneID: "%7", State: state.Thinking, StateSince: old}},
@@ -323,6 +332,14 @@ func TestProgressOldIdleAgentSitsUnderQuietOnOneLine(t *testing.T) {
 			Goal:    "garden shed.",
 			Updated: yesterday,
 		},
+		"note-edited": {
+			Goal:    "old barn.",
+			Updated: today,
+		},
+		"note-only": {
+			Goal:    "new idea.",
+			Updated: today,
+		},
 		"live-work": {
 			Goal:    "active work.",
 			Updated: old,
@@ -354,11 +371,13 @@ func TestProgressOldIdleAgentSitsUnderQuietOnOneLine(t *testing.T) {
 	// Old idle, old me, old other, old finished, and recent quiet all sit under QUIET on one line, with final period dropped.
 	wantQuiet := map[string]string{
 		"windmill":    "deciding whether to restore it, no work since 2 Dec",
-		"old-me":      "review the draft, no work since 2 Dec",
-		"old-other":   "wait for council, no work since 2 Dec",
+		"old-me":      "review the draft, no recent work",
+		"old-other":   "wait for council, no recent work",
 		"old-done":    "old finished work, no work since 2 Dec",
 		"quiet-today": "board games, last worked on today",
 		"quiet-yest":  "garden shed, last worked on yesterday",
+		"note-edited": "old barn, no work since 2 Dec",
+		"note-only":   "new idea, no recent work",
 	}
 	for name, wantText := range wantQuiet {
 		if idx := strings.Index(got, name); idx < iQuiet {
@@ -376,6 +395,10 @@ func TestProgressOldIdleAgentSitsUnderQuietOnOneLine(t *testing.T) {
 		if matches != 1 {
 			t.Fatalf("%s should take one line, got %d:\n%s", name, matches, got)
 		}
+	}
+	// Note edits don't bump sort order: real activity today comes before old/none even if notes were edited today.
+	if !(strings.Index(got, "quiet-today") < strings.Index(got, "note-edited") && strings.Index(got, "note-edited") < strings.Index(got, "note-only")) {
+		t.Fatalf("quiet sort order should use real activity only:\n%s", got)
 	}
 	for _, bad := range []string{"check timber", "stale-task", "old-piece", ".,", "Read it", "Call them"} {
 		if strings.Contains(got, bad) {

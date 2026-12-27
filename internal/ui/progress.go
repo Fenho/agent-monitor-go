@@ -132,7 +132,6 @@ func (m Model) projectBlock(q agent.Project, p agent.Progress, rows []agent.Fini
 		name:      agent.Line(q.Session),
 		suggested: p.Suggested,
 		goal:      cmp.Or(goal, "no goal yet"),
-		activity:  p.Updated,
 	}
 	for _, r := range rows {
 		if r.At.After(b.activity) {
@@ -233,7 +232,8 @@ func (m Model) projectBlock(q agent.Project, p agent.Progress, rows []agent.Fini
 	waitingMe := p.Waiting == "me"
 	boardNeeds := questions > 0 || stopped > 0 || finished > 0
 	waitingOther := strings.HasPrefix(p.Waiting, "other:")
-	stale := !b.activity.IsZero() && now.Sub(b.activity) >= quietAfter
+	touched := maxTime(b.activity, p.Updated)
+	stale := !touched.IsZero() && now.Sub(touched) >= quietAfter
 
 	switch {
 	case askingNow:

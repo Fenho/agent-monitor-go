@@ -20,6 +20,9 @@ func codexThreadPrefix(title string) string {
 
 var codexThreadID = regexp.MustCompile(`(?i)^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 
+// A shortened UUID in a title can identify a conflicting thread too.
+var codexTitleID = regexp.MustCompile(`(?i)^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{1,12}$`)
+
 type codexIDs map[string]struct{}
 
 func readCodexIDs() codexIDs {

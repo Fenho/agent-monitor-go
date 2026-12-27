@@ -43,7 +43,8 @@ func TestProgressCallerAndAnswer(t *testing.T) {
 				t.Fatal("tool cleared wait")
 			}
 			if kind == agent.KindAntigravity {
-				hook(`{"hookEventName":"PreInvocation"}`)
+				hook(`{"hookEventName":"Stop"}`)
+				hook(`{"hookEventName":"PreInvocation","invocationNum":0}`)
 			} else {
 				hook(`{"hook_event_name":"UserPromptSubmit"}`)
 			}
@@ -77,5 +78,60 @@ func TestProgressCodexSkipsStaleTitle(t *testing.T) {
 	out, err := Progress(root+"/scorecard.md", root, id, []string{"goal", "check"})
 	if err != nil || !strings.Contains(out, "sample  Goal: check") {
 		t.Fatal(out, err)
+	}
+}
+
+func TestAgySecondInvocationKeepsWait(t *testing.T) {
+	old := mux
+	defer func() { mux = old }()
+	Use(&fakeMux{name: "rex"})
+	dir := t.TempDir()
+	hook := func(body string) {
+		if _, err := handleHookWith(dir, "", strings.NewReader(body), "%1", func(string) bool { return false }, time.Now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	call := func(args ...string) string {
+		out, err := Progress(dir+"/scorecard.md", dir, "%1", args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	hook(`{"hookEventName":"PreInvocation","invocationNum":0}`)
+	call("waiting", "me")
+	time.Sleep(10 * time.Millisecond)
+	hook(`{"hookEventName":"PostToolUse"}`)
+	hook(`{"hookEventName":"PreInvocation","invocationNum":1}`)
+	hook(`{"hookEventName":"PreInvocation"}`)
+	hook(`{"hookEventName":"PreInvocation","invocationNum":0,"rootConversationId":"parent","conversationId":"child"}`)
+	hook(`{"hookEventName":"Stop"}`)
+	if out := call(); !strings.Contains(out, "Waiting: me") {
+		t.Fatal(out)
+	}
+	hook(`{"hookEventName":"PreInvocation","invocationNum":0}`)
+	if out := call(); strings.Contains(out, "Waiting: me") {
+		t.Fatal(out)
+	}
+}
+
+func TestCodexHookFallback(t *testing.T) {
+	f := newFake(t)
+	old, search := mux, codexSearch
+	defer func() { mux = old; codexSearch = search }()
+	Use(NewTmux())
+	SearchCodex(mux)
+	thread := "01a20000-2222-7333-8444-555555555555"
+	other := "01a20000-1111-7333-8444-555555555555"
+	f.on("tmux", "list-panes -a -F #{pane_id} ", "%3 33 "+other,
+		"list-panes -a", "%1\\t"+thread+"\\n%2\\tstarting",
+		"display-message -p -t %1", "/dev/stale",
+		"display-message -p -t %4 #{pane_title}", other,
+		"display-message", "/dev/live")
+	f.on("ps", "-o pid=,pgid=,tpgid=,command= -t stale", "10 10 10 sh", "-o", "33 33 33 codex")
+	for _, tc := range []struct{ id, env, want string }{{thread, "%1", ""}, {thread, "%2", "%2"}, {"", "%2", "%2"}, {thread, "%3", ""}, {thread, "%4", ""}} {
+		if got := CodexHookPane(tc.id, tc.env); got != tc.want {
+			t.Errorf("%+v got %q", tc, got)
+		}
 	}
 }

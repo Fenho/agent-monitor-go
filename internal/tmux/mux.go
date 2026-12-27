@@ -331,3 +331,39 @@ func startDetached(backend, cmdName string) {
 		_ = cmd.Process.Release()
 	}
 }
+
+// CodexHookPane prefers a live thread match across both backends. Before
+// the title is set, a local hook may still have a valid pane. Keep this
+// fallback out of CallerPane, where guessing could edit another project.
+func CodexHookPane(thread, fallback string) string {
+	if thread != "" {
+		if id := ThreadPane(thread); id != "" {
+			return id
+		}
+	}
+	if !isPaneID(fallback) {
+		return ""
+	}
+	pid, cmd, err := mux.front(fallback)
+	if err != nil || classifyCmd(cmd) != agent.KindCodex {
+		return ""
+	}
+	if thread != "" {
+		// A shared daemon can inherit another live Codex's environment.
+		if mux.Name() == "tmux" {
+			title, _ := tmuxOut("display-message", "-p", "-t", fallback, "#{pane_title}")
+			prefix := codexThreadPrefix(title)
+			if codexTitleID.MatchString(prefix) && !strings.HasPrefix(thread, prefix) {
+				return ""
+			}
+		}
+		bindings, _ := mux.opts("codex-session")
+		for _, kv := range bindings {
+			bound, id, ok := strings.Cut(kv[1], " ")
+			if kv[0] == fallback && ok && bound == pid && id != thread {
+				return ""
+			}
+		}
+	}
+	return fallback
+}

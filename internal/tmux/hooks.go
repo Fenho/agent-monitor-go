@@ -22,6 +22,8 @@ type hookPayload struct {
 	ToolName           string `json:"tool_name"`
 	// Antigravity
 	HookEventNameCamel string `json:"hookEventName"`
+	InvocationNum      *int   `json:"invocationNum"`
+	RootConversationID string `json:"rootConversationId"`
 	ConversationID     string `json:"conversationId"`
 	TerminationReason  string `json:"terminationReason"`
 	ToolCall           struct {
@@ -120,7 +122,7 @@ func handleHookWith(stateDir, argState string, stdin io.Reader, paneID string, i
 	at := now()
 	// Only prompt starts count. A tool or Stop hook in the asking turn must
 	// leave waiting me intact, even if the dashboard is closed.
-	if stateDir != "" && isPaneID(paneID) && (p.HookEventNameSnake == "UserPromptSubmit" || p.HookEventNameCamel == "PreInvocation") {
+	if stateDir != "" && isPaneID(paneID) && p.startsTurn(stateDir, paneID) {
 		_ = state.Write(stateDir, "turn-"+strings.TrimPrefix(paneID, "%"), state.Idle, at)
 	}
 	for _, k := range keys {
@@ -129,6 +131,23 @@ func handleHookWith(stateDir, argState string, stdin io.Reader, paneID string, i
 		}
 	}
 	return resp, firstErr
+}
+
+func (p hookPayload) startsTurn(dir, pane string) bool {
+	if p.HookEventNameCamel != "PreInvocation" {
+		return p.HookEventNameSnake == "UserPromptSubmit"
+	}
+	// agy calls PreInvocation before each model call, including continuations
+	// after tools. Subagents may also inherit the parent terminal.
+	if p.RootConversationID != "" && p.RootConversationID != p.ConversationID {
+		return false
+	}
+	if p.InvocationNum != nil {
+		return *p.InvocationNum == 0
+	}
+	// Older payloads can omit the counter. Stop leaves the pane idle or done.
+	prev, _ := state.Read(dir, strings.TrimPrefix(pane, "%"))
+	return prev == state.Unknown || prev == state.Idle || prev == state.Done
 }
 
 // Bind the session to the detected CLI process so restarting Codex in the

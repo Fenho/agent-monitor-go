@@ -3,10 +3,13 @@ package setup
 import (
 	"bufio"
 	"bytes"
+	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -111,6 +114,120 @@ func TestUsage(t *testing.T) {
 	cmd = exec.Command(python, "../../skills/dispatch/usage")
 	cmd.Env = []string{"HOME=" + home, "PATH=" + home}
 	if data, e := cmd.CombinedOutput(); e != nil || !bytes.Contains(data, []byte("77% left")) {
+		t.Fatal(string(data), e)
+	}
+}
+
+// The plain table orchestrators read and --json, from the same fixtures.
+func TestUsageJSON(t *testing.T) {
+	python, e := exec.LookPath("python3")
+	if e != nil {
+		t.Skip("needs python3")
+	}
+	home := t.TempDir()
+	put := func(path, body string, mode os.FileMode) {
+		path = filepath.Join(home, path)
+		if e := os.MkdirAll(filepath.Dir(path), 0700); e != nil {
+			t.Fatal(e)
+		}
+		if e := os.WriteFile(path, []byte(body), mode); e != nil {
+			t.Fatal(e)
+		}
+	}
+	run := func(args ...string) string {
+		cmd := exec.Command(python, append([]string{"../../skills/dispatch/usage"}, args...)...)
+		cmd.Env = []string{"HOME=" + home, "CODEX_HOME=" + home, "PATH=" + home, "TZ=UTC"}
+		data, e := cmd.Output()
+		if e != nil {
+			t.Fatal(string(data), e)
+		}
+		return string(data)
+	}
+	rows := func() (got []string) {
+		var rs []struct {
+			Provider, Window, Note string
+			Left                   *float64
+			Reset                  *float64
+			At                     *float64
+		}
+		if e := json.Unmarshal([]byte(run("--json")), &rs); e != nil {
+			t.Fatal(e)
+		}
+		for _, r := range rs {
+			s := r.Provider + " " + r.Window
+			if r.Left != nil {
+				s += fmt.Sprintf(" %.0f", *r.Left)
+			}
+			if r.Reset != nil {
+				s += fmt.Sprintf(" @%d", int64(*r.Reset))
+			}
+			if r.At != nil {
+				s += " dated"
+			}
+			if r.Note != "" {
+				s += " (" + r.Note + ")"
+			}
+			got = append(got, s)
+		}
+		return got
+	}
+	check := func(plain []string, want ...string) {
+		t.Helper()
+		out := run()
+		for _, line := range plain {
+			if !strings.Contains(strings.Join(strings.Fields(out), " "), line) {
+				t.Errorf("plain lacks %q:\n%s", line, out)
+			}
+		}
+		if got := rows(); !slices.Equal(got, want) {
+			t.Errorf("json %q, want %q", got, want)
+		}
+	}
+
+	// nothing to read: no session, no agy
+	check([]string{"claude ? ? no data: open a Claude Code session", "codex ? ? no data: no recent Codex session", "agy ? ? agy usage failed"},
+		"claude ? (no data: open a Claude Code session)", "codex ? (no data: no recent Codex session)", "agy ? (agy usage failed)")
+
+	put(".cache/agent-usage/claude-statusline.json", `{"rate_limits":{"five_hour":{"used_percentage":81,"resets_at":4102444800},"seven_day":{"used_percentage":90,"resets_at":1}}}`, 0600)
+	put("sessions/2000/01/01/rollout-a.jsonl", `{"rate_limits":{"primary":{"window_minutes":300,"used_percent":66,"resets_at":4102444800}}}`+"\n", 0600)
+	put("agy", "#!/bin/sh\nprintf 'Gemini Models\\tWeekly Limit Remaining\\t70%%\\t2100-01-01T00:00:00Z\\nClaude and GPT models\\tFive Hour Limit Remaining\\tdisabled\\t\\n'\n", 0700)
+	check([]string{"claude 5h 19% left resets Fri 01 Jan 00:00", "claude week 100% left reset already", "codex 5h 34% left",
+		"agy gemini week 70% left resets 2100-01-01 00:00 UTC live", "agy claude+gpt 5h disabled live"},
+		"claude 5h 19 @4102444800 dated", "claude week 100 @1 dated", "codex 5h 34 @4102444800 dated",
+		"agy gemini week 70 @4102444800 dated", "agy claude+gpt 5h dated (disabled)")
+
+	// decimals, NaN, a date out of range and an agy that is not text are still JSON
+	put(".cache/agent-usage/claude-statusline.json", `{"rate_limits":{"five_hour":{"used_percentage":NaN,"resets_at":4102444800.5},"seven_day":{"used_percentage":1,"resets_at":1e20}}}`, 0600)
+	put("agy", "#!/bin/sh\nprintf '\\377\\n'\n", 0700)
+	if got := rows(); len(got) != 3 || got[0] != "claude 5h @4102444800 dated" || got[2] != "agy ? (agy usage failed)" {
+		t.Error(got)
+	}
+
+	// a Codex file it cannot make sense of leaves the other providers
+	put("sessions/2000/01/01/rollout-a.jsonl", `{"rate_limits":{"primary":{"used_percent":66}}}`+"\n", 0600)
+	if got := rows(); len(got) != 3 || got[1] != "codex ? (no data: unreadable Codex session)" {
+		t.Error(got)
+	}
+}
+
+// The dashboard's way in runs the checkout's script with --json.
+func TestUsageJSONCommand(t *testing.T) {
+	exe, e := os.Executable()
+	if e != nil {
+		t.Fatal(e)
+	}
+	skills := filepath.Join(filepath.Dir(exe), "skills") // next to the test binary
+	t.Cleanup(func() { os.RemoveAll(skills) })
+	for _, f := range []string{"dispatch/usage", "council/ask", "dispatch/SKILL.md", "council/SKILL.md"} {
+		path := filepath.Join(skills, f)
+		if e := os.MkdirAll(filepath.Dir(path), 0700); e != nil {
+			t.Fatal(e)
+		}
+		if e := os.WriteFile(path, []byte("#!/bin/sh\necho \"$@\"\n"), 0700); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if data, e := UsageJSON(t.Context()); e != nil || string(data) != "--json\n" {
 		t.Fatal(string(data), e)
 	}
 }

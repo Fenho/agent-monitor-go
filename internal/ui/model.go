@@ -7,6 +7,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"os/exec"
@@ -31,12 +32,15 @@ type Config struct {
 	MinColW         int
 	NotesCmd        string // run by n through an interactive Shell, so aliases work
 	Shell           string
+	// ReadUsage returns what skills/dispatch/usage --json prints; nil runs it.
+	ReadUsage func(context.Context) ([]byte, error)
 }
 
 // Model is the dashboard state.
 type Model struct {
 	withoutTerminal []agent.Project
 	progress        *progressView
+	usage           usageState
 	cfg             Config
 	projects        []agent.Project
 	free            []agent.Project // sessions with no agent
@@ -190,7 +194,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, spinnerTick()
 
 	case refreshTickMsg:
-		return m, tea.Batch(m.nextRefresh(), refreshTick(m.cfg.RefreshInterval))
+		var read tea.Cmd
+		// ponytail: rides the board's tick, so "every minute" is only as fine as REFRESH_INTERVAL
+		if m.usage.open && time.Since(m.usage.tried) >= usageEvery {
+			read = m.startUsage()
+		}
+		return m, tea.Batch(m.nextRefresh(), refreshTick(m.cfg.RefreshInterval), read)
+
+	case usageMsg:
+		m.gotUsage(msg)
+		return m, nil
 
 	case refreshedMsg:
 		if msg.seq > 0 {
@@ -298,6 +311,9 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.progress != nil {
 		return m.progressKey(k)
 	}
+	if m.usage.open {
+		return m.usageKey(k)
+	}
 	m.shipNote = ""
 	if m.shipping != "" { // y accepts, r rejects, any other key cancels
 		pane := m.shipping
@@ -318,6 +334,9 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	m.digits = ""
 	switch k {
+	case "u":
+		m.usage.open, m.usage.offset = true, 0
+		return m, m.startUsage()
 	case "p":
 		m.progress = &progressView{selected: tmux.Origin()}
 		m.loadProgress()

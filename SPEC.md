@@ -453,6 +453,18 @@ Prompt hooks clear a manual wait in the answering session at turn start,
 even if the pane closes before the dashboard opens. For agy only the first
 model invocation counts. Live worker states remain authoritative.
 
+## 4e. Usage screen
+
+`u` opens it, u/Esc returns. It runs `skills/dispatch/usage --json`, the one
+collector (same rows as its table: provider, window, left %, reset and data
+time as epoch seconds, note), off the event loop with a 90s timeout. It reads
+on open, on `r` and every minute while open, one read at a time, and never
+while closed. The last numbers stay during a read and after a failed one.
+Groups: Claude, Codex, Gemini, Claude+GPT (via Gemini), 5 hours before week.
+Under 20% left is highlighted and marked `!`. A passed reset shows as reset.
+Claude and Codex rows show the age of their data; agy rows only once two
+minutes old or after a failed read. A provider with no numbers says so.
+
 ## 5. Time tracking
 
 - Every lane transition is journaled (append-only) to the lane-events log.

@@ -4,8 +4,10 @@
 Claude Code: what its status line last received (newest session or aggregate).
 Codex: the rate limits in its newest session file. agy: `agy usage`.
 Each line says how old its data is; a window whose reset time has passed is fresh again.
+--json prints the same rows for the dashboard: left (percent) and reset and at
+(epoch seconds) are null when unknown.
 """
-import glob, json, os, subprocess, time
+import calendar, glob, json, math, os, subprocess, sys, time
 
 now = time.time()
 
@@ -16,7 +18,13 @@ def age(path):
     m = (now - os.path.getmtime(path)) / 60
     return f"data {m:.0f} min old" if m < 120 else f"data {m / 60:.0f} h old"
 
-rows = []
+rows, data = [], []  # data: rows again, for --json
+
+def add(row, left=None, reset=None, at=None, note=""):
+    rows.append(row)
+    if left is not None and not math.isfinite(left):  # NaN is not JSON
+        left = None
+    data.append({"provider": row[0], "window": row[1], "left": left, "reset": reset, "at": at, "note": note})
 cache = os.path.expanduser("~/.cache/agent-usage")
 sessions = glob.glob(os.path.join(glob.escape(cache), "claude-sessions", "*.json"))
 aggregate = os.path.join(cache, "claude-statusline.json")
@@ -27,58 +35,73 @@ for p in [max(sessions, key=os.path.getmtime, default=aggregate), aggregate]:
             w = rl.get(key)
             if w:
                 left = 100 if w["resets_at"] <= now else 100 - w["used_percentage"]
-                rows.append(("claude", name, f"{left:.0f}%", when(w["resets_at"]), age(p)))
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                add(("claude", name, f"{left:.0f}%", when(w["resets_at"]), age(p)), left, w["resets_at"], os.path.getmtime(p))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
         pass
     if rows:
         break
 else:
-    rows.append(("claude", "?", "?", "no data: open a Claude Code session", ""))
-
-home = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
-files = sorted(glob.glob(os.path.join(glob.escape(home), "sessions/*/*/*/rollout-*.jsonl")), key=os.path.getmtime)
-codex = None
-for f in reversed(files[-5:]):
-    for line in open(f, errors="replace"):
-        if '"rate_limits"' in line:
-            try:
-                o = json.loads(line)
-            except ValueError:
-                continue
-            stack = [o]
-            while stack:  # find the rate_limits object wherever it sits
-                x = stack.pop()
-                if isinstance(x, dict):
-                    if isinstance(x.get("rate_limits"), dict) and x["rate_limits"].get("primary"):
-                        codex = (x["rate_limits"], f)
-                    stack.extend(x.values())
-                elif isinstance(x, list):
-                    stack.extend(x)
-    if codex:
-        break
-if codex:
-    rl, f = codex
-    for key in ("primary", "secondary"):
-        w = rl.get(key)
-        if w:
-            name = "5h" if w.get("window_minutes") == 300 else "week" if w.get("window_minutes") == 10080 else f"{w.get('window_minutes')}m"
-            left = 100 if w["resets_at"] <= now else 100 - w["used_percent"]
-            rows.append(("codex", name, f"{left:.0f}%", when(w["resets_at"]), age(f)))
-else:
-    rows.append(("codex", "?", "?", "no data: no recent Codex session", ""))
+    add(("claude", "?", "?", "no data: open a Claude Code session", ""), note="no data: open a Claude Code session")
 
 try:
-    out = subprocess.run(["agy", "usage"], capture_output=True, text=True, timeout=60).stdout
-    for line in out.splitlines():
+    home = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
+    files = sorted(glob.glob(os.path.join(glob.escape(home), "sessions/*/*/*/rollout-*.jsonl")), key=os.path.getmtime)
+    codex = None
+    for f in reversed(files[-5:]):
+        for line in open(f, errors="replace"):
+            if '"rate_limits"' in line:
+                try:
+                    o = json.loads(line)
+                except ValueError:
+                    continue
+                stack = [o]
+                while stack:  # find the rate_limits object wherever it sits
+                    x = stack.pop()
+                    if isinstance(x, dict):
+                        if isinstance(x.get("rate_limits"), dict) and x["rate_limits"].get("primary"):
+                            codex = (x["rate_limits"], f)
+                        stack.extend(x.values())
+                    elif isinstance(x, list):
+                        stack.extend(x)
+        if codex:
+            break
+    if codex:
+        rl, f = codex
+        for key in ("primary", "secondary"):
+            w = rl.get(key)
+            if w:
+                name = "5h" if w.get("window_minutes") == 300 else "week" if w.get("window_minutes") == 10080 else f"{w.get('window_minutes')}m"
+                left = 100 if w["resets_at"] <= now else 100 - w["used_percent"]
+                add(("codex", name, f"{left:.0f}%", when(w["resets_at"]), age(f)), left, w["resets_at"], os.path.getmtime(f))
+    else:
+        add(("codex", "?", "?", "no data: no recent Codex session", ""), note="no data: no recent Codex session")
+except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+    add(("codex", "?", "?", "no data: unreadable Codex session", ""), note="no data: unreadable Codex session")
+
+try:
+    p = subprocess.run(["agy", "usage"], capture_output=True, text=True, timeout=60)
+    for line in p.stdout.splitlines():
         parts = line.split("\t")
         if len(parts) == 4:
             fam, label, left, reset = parts
             fam = "agy gemini" if fam.startswith("Gemini") else "agy claude+gpt"
             name = "week" if "Weekly" in label else "5h"
-            rows.append((fam, name, left, reset if left == "disabled" else "resets " + reset[:16].replace("T", " ") + " UTC", "live"))
-except (OSError, subprocess.TimeoutExpired):
-    rows.append(("agy", "?", "?", "agy usage failed", ""))
+            row = (fam, name, left, reset if left == "disabled" else "resets " + reset[:16].replace("T", " ") + " UTC", "live")
+            try:
+                pct = float(left.rstrip("%"))
+            except ValueError:
+                pct = None
+            try:
+                ts = calendar.timegm(time.strptime(reset[:19], "%Y-%m-%dT%H:%M:%S"))
+            except ValueError:
+                ts = None
+            add(row, pct, ts, now, "disabled" if left == "disabled" else "" if pct is not None else left)
+except (OSError, ValueError, subprocess.TimeoutExpired):  # ValueError: not text
+    add(("agy", "?", "?", "agy usage failed", ""), note="agy usage failed")
 
-for r in rows:
-    left = r[2] if r[2] in ("?", "disabled") else r[2] + " left"
-    print(f"{r[0]:<15} {r[1]:<5} {left:>9}   {r[3]:<26} {r[4]}")
+if "--json" in sys.argv[1:]:
+    print(json.dumps(data))
+else:
+    for r in rows:
+        left = r[2] if r[2] in ("?", "disabled") else r[2] + " left"
+        print(f"{r[0]:<15} {r[1]:<5} {left:>9}   {r[3]:<26} {r[4]}")

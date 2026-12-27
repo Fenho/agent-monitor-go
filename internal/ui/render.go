@@ -63,6 +63,9 @@ func (m Model) view() string {
 	if m.progress != nil {
 		return m.progressScreen()
 	}
+	if m.usage.open {
+		return m.usageScreen()
+	}
 	if m.err != nil {
 		if m.exit != nil {
 			return fmt.Sprintf("\n  tmux scan failed: %v\n\n  finishing ship…\n", m.err)
@@ -266,7 +269,7 @@ func (m Model) footer() string {
 	if m.exit != nil {
 		return "  " + waitingStyle.Render("finishing ship…")
 	}
-	f := footerStyle.Render("  h/l ↔  j/k ↕  00-99 go to card  o orchestrator  s standing  f ship worker  n notes  Enter jump  r refresh  q quit")
+	f := footerStyle.Render("  h/l ↔  j/k ↕  u usage  00-99 go to card  o orchestrator  s standing  f ship worker  n notes  Enter jump  r refresh  q quit")
 	if m.digits != "" {
 		f += "  " + laneLabel.Render("go "+m.digits+"_")
 	}

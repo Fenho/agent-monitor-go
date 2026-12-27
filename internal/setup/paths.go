@@ -3,6 +3,7 @@ package setup
 
 import (
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 )
 
 func configDir() string {
@@ -65,4 +67,15 @@ func Usage() error {
 	cmd := exec.Command(filepath.Join(filepath.Dir(exe), "skills", "dispatch", "usage"))
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return cmd.Run()
+}
+
+// UsageJSON is what the usage script knows, for the dashboard's usage screen.
+func UsageJSON(ctx context.Context) ([]byte, error) {
+	exe, err := checkout()
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(ctx, filepath.Join(filepath.Dir(exe), "skills", "dispatch", "usage"), "--json")
+	cmd.WaitDelay = time.Second // don't wait for an agy left holding the pipe
+	return cmd.Output()
 }

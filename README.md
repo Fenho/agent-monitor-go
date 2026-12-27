@@ -245,8 +245,22 @@ dry run: nothing changed. Run again with --yes to move.
 | `s` | Toggle `STANDING` (moves always-on agents to the `STANDING` row) |
 | `n` | Run `NOTES_CMD` in your interactive shell, resuming the dashboard on exit |
 | `r` | Refresh immediately |
+| `u` | What is left of each subscription (see below) |
 | `Esc` | Cancel a half-typed grid address, or quit |
 | `q` | Quit |
+
+---
+
+## Subscription usage
+
+Press `u` on the dashboard for one group per subscription (Claude, Codex,
+Gemini and agy's Claude+GPT) with a row per limit: what is left, when it
+resets and, for Claude Code and Codex, how old the number is, since theirs
+come from their latest session. Under 20% is highlighted and marked `!`, and
+a limit whose reset time has passed shows as reset. It reads when opened, then
+every minute while open, without blocking keys; `r` reads again, j/k scroll,
+and u or Esc go back. It shows what `agent-monitor usage` prints, so it needs
+the same checkout and `python3`.
 
 ---
 

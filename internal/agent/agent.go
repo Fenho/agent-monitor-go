@@ -306,7 +306,7 @@ func ForgetPane(path, pane string) error {
 	return os.WriteFile(path, []byte(out), 0o644)
 }
 
-const scorecardHeader = "| Shipped | Session | Task | Type | CLI | Model | Effort | Rounds | Blocked | Verdict | Branch | Working | Waited | Ready | Total |"
+const scorecardHeader = "| Shipped | Session | Task | Type | CLI | Model | Effort | Rounds | Blocked | Verdict | Branch | Working | Waited | Ready | Total | Planner |"
 
 // Verdicts the user gives when shipping.
 const (
@@ -324,7 +324,7 @@ func AppendScorecard(path string, a Agent, verdict string, start, shipped time.T
 		return err
 	}
 	var b strings.Builder
-	hdr := scorecardHeader + "\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n"
+	hdr := scorecardHeader + "\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n"
 	switch data, err := os.ReadFile(path); {
 	case os.IsNotExist(err):
 		b.WriteString("# Agent scorecard\n\n" + hdr)
@@ -337,7 +337,7 @@ func AppendScorecard(path string, a Agent, verdict string, start, shipped time.T
 		ready = min(shipped.Sub(a.Report.TS), total)
 	}
 	var waited time.Duration
-	task, cli, model, effort, typ, rounds, blocked := a.Title, string(a.Kind), "?", "", "", 0, 0
+	task, cli, model, effort, typ, planner, rounds, blocked := a.Title, string(a.Kind), "?", "", "", "", 0, 0
 	if cli == string(KindAntigravity) {
 		cli = "agy"
 	}
@@ -353,12 +353,15 @@ func AppendScorecard(path string, a Agent, verdict string, start, shipped time.T
 			model = r.Model
 		}
 		effort, typ = r.Effort, r.Type
+		if typ != "plan" {
+			planner = r.Planner
+		}
 		waited = min(time.Duration(r.Waited)*time.Second, total-ready)
 	}
 	cell := func(s string) string { return strings.ReplaceAll(s, "|", "\\|") }
-	fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %d | %d | %s | %s | %s | %s | %s | %s |\n",
+	fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %d | %d | %s | %s | %s | %s | %s | %s | %s |\n",
 		shipped.Format("2006-01-02 15:04"), cell(a.Session), cell(task), cell(typ), cell(cli), cell(model), cell(effort),
-		rounds, blocked, verdict, cell(a.Branch), Dur(total-ready-waited), Dur(waited), Dur(ready), Dur(total))
+		rounds, blocked, verdict, cell(a.Branch), Dur(total-ready-waited), Dur(waited), Dur(ready), Dur(total), cell(planner))
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err

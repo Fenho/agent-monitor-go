@@ -124,11 +124,12 @@ ORCHESTRATOR | WORKING | NEEDS YOU | READY. Nothing is moved by hand.
   still quits at once.
   `f` does nothing on orchestrators and standing agents.
 - Scorecard rows are `| Shipped | Session | Task | Type | CLI | Model | Effort | Rounds
-  | Blocked | Verdict | Branch | Working | Waited | Ready | Total |`, so the orchestrator can
-  route task types to the CLI/model that does them best. Task, CLI, Model, Effort,
-  Type, Rounds and Blocked come from the worker's record (§4b); without one, Task is the
+  | Blocked | Verdict | Branch | Working | Waited | Ready | Total | Planner |`, so the orchestrator can
+  route task types to the CLI/model that does them best and the user can compare
+  same-model vs mixed-model planning. Task, CLI, Model, Effort,
+  Type, Planner, Rounds and Blocked come from the worker's record (§4b); without one, Task is the
   agent title, CLI comes from its kind (`claude`, `agy`, `gemini`, `codex`), Model is
-  `?`, Effort and Type empty, Rounds and Blocked 0. (`history.md` is an archive, no longer written.) Total is ship time minus the task's start; Ready is ship time minus
+  `?`, Effort, Type and Planner empty (never guessed; `plan` rows leave Planner empty), Rounds and Blocked 0. (`history.md` is an archive, no longer written.) Total is ship time minus the task's start; Ready is ship time minus
   the report time when the report is `done`, else 0; Waited is the record's `waited` (seconds a hook saw the worker out of work before its first `done`, from dispatch on; Codex has no hooks); Working is the rest. The
   start is the Claude process's start, or the oldest line of
   `$DATA_DIR/stage-events` for the pane if older (that journal, `<unix> <pane
@@ -180,7 +181,7 @@ agent conversations in those panes.
 
 ## 4b. Orchestrator workflow (dispatch / report / role / handoff)
 
-- `agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <model>] [--effort <level>] [--type <task type>] [--mcp <server>]...`, prompt on stdin or from `--prompt-file <path>`, is run by
+- `agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <model>] [--effort <level>] [--type <task type>] [--planner <model>] [--mcp <server>]...`, prompt on stdin or from `--prompt-file <path>`, is run by
   the orchestrator from its Bash tool (so `$TMUX_PANE` is its pane; under Codex,
   whose shared daemon has another pane's `$TMUX_PANE`, the pane whose title starts
   with `$CODEX_THREAD_ID`, shortened to 29 characters plus "..."). It marks
@@ -227,7 +228,7 @@ agent conversations in those panes.
   `Launched: <task> <date>`. It ships the planner as accepted without
   worktree cleanup. Report failures without retrying to avoid duplicate rows.
 - The worker's record is the report file `$DATA_DIR/reports/<pane id without
-  %>`. Dispatch creates it with `task`, `cli`, `model`, `effort`, `type`, `dispatched`
+  %>`. Dispatch creates it with `task`, `cli`, `model`, `effort`, `type`, `planner` (empty when omitted or on type `plan`), `dispatched`
   (unix), `session`, `window`, `dir` (the canonical path, symlinks resolved, of the
   directory the worker was dispatched into; handoff keeps it; older records
   have none) and an empty `status`; an empty status counts as no report.
@@ -312,7 +313,7 @@ agent conversations in those panes.
   (cut before the worker protocol and after any earlier takeover preamble)
   under orders to continue from the Progress section, `git log`, `git status`
   and `git diff`, plus the worker protocol. The record's status and message are
-  cleared, and `cli`/`model`/`effort` become `old→new` (an omitted `--effort` reads `default` in a change, and stays empty if never changed). The worker protocol has workers
+  cleared, `planner` is kept unchanged, and `cli`/`model`/`effort` become `old→new` (an omitted `--effort` reads `default` in a change, and stays empty if never changed). The worker protocol has workers
   commit each step and keep the plan's `## Progress` section current for this.
   Planners instead resume the conversation from `## Planning progress` in
   the plan, with the planner protocol and no git inspection orders.

@@ -28,7 +28,7 @@ When you have 5–15 coding agents scattered across tmux sessions, it's easy to 
 - **Multi-agent discovery** — Automatically finds Claude Code (`claude`), Antigravity CLI (`agy`), Gemini CLI (`gemini`), and Codex CLI (`codex`) across all tmux sessions. Antigravity and Gemini cards have blue dots, and Codex cards have purple dots. `agy` cards pull conversation titles from Antigravity's local summary DB.
 - **Reasoning effort** — Each card shows the effort its agent runs at (`low`, `med`, `high`, `xhigh`, `max`). Codex and `agy` need no setup; Claude Code needs [a status line line](#optional-claude-codes-effort).
 - **Live state tracking** — Shows `THINKING`, `WAITING` (questions & permission prompts), unseen `DONE`, and `IDLE` states with time-based color escalation. Works out of the box via pane-scan fallback, or instantaneously with lifecycle hooks.
-- **Orchestrator workflow** — Each project has one orchestrator agent (`o`); it launches workers in new windows with `agent-monitor dispatch`, and they report back with `agent-monitor report`. Columns are derived from agent state and reports, never moved by hand. `f` ships a worker: you answer `y` (accepted) or `r` (rejected), it appends a row (task, type, CLI, model, effort, rounds, verdict, working/ready/total times) to `~/.local/share/agent-monitor/scorecard.md` and closes the pane, then moves the worker's git worktree to the Trash and deletes its local branch when that is safe (see below). Always-on agents go in `STANDING` (`s`). Claude background jobs no pane is attached to (`claude agents`) are listed in `BACKGROUND`: they belong to no session, and `Enter` attaches one in a new window.
+- **Orchestrator workflow** — Each project has one orchestrator agent (`o`); it launches workers in new windows with `agent-monitor dispatch`, and they report back with `agent-monitor report`. Columns are derived from agent state and reports, never moved by hand. `f` ships a worker: you answer `y` (accepted) or `r` (rejected), it appends a row (task, type, CLI, model, effort, rounds, verdict, working/ready/total times, planner) to `~/.local/share/agent-monitor/scorecard.md` and closes the pane, then moves the worker's git worktree to the Trash and deletes its local branch when that is safe (see below). Always-on agents go in `STANDING` (`s`). Claude background jobs no pane is attached to (`claude agents`) are listed in `BACKGROUND`: they belong to no session, and `Enter` attaches one in a new window.
 - **Two-keystroke jumping** — Navigate with `h/j/k/l` or type a card's grid address (`01`, `12`, `70` for background, `80` for standing, `90` for free sessions) to switch tmux client, window, and pane immediately.
 - **Crash recovery** — Integrates with `tmux-resurrect` so `claude --resume`, `agy --resume`, `gemini --resume`, and `codex resume` restore your conversations, roles, reports, and tracked times after a reboot.
 
@@ -328,7 +328,8 @@ Talk to one agent per project (press `o` on it, or just run `dispatch` from it).
 # orchestrator, from its Bash tool: prompt on stdin or --prompt-file <path> (a plain
 # one-line command that Codex's and agy's allow rules can match), optional --dir (default: its cwd),
 # --cli claude|agy|codex (default agy), --model, --effort low|medium|high|xhigh|max (the CLI's
-# reasoning effort; omitted: its default), --type (task type for the scorecard)
+# reasoning effort; omitted: its default), --type (task type for the scorecard),
+# --planner (model that wrote the plan, for the scorecard)
 # and --mcp <server> to pre-approve a project MCP server (claude only)
 agent-monitor dispatch fix-login --dir ~/code/app --cli codex --type bugfix <<'EOF'
 Fix the login redirect loop. Acceptance: ...
@@ -538,7 +539,7 @@ Subcommands:
 - `agent-monitor` — Launch the TUI dashboard (`--from <block> --client <app>` under Rex, from the key binding above)
 - `agent-monitor --backend tmux|rex <subcommand>` — Pick the backend instead of detecting it
 - `agent-monitor scan` — Print discovered agents as JSON (handy for debugging/scripting)
-- `agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <m>] [--effort <level>] [--type <t>] [--mcp <server>]... [--prompt-file <path>]` / `report <done|blocked> <message>` / `role` / `handoff <name> [--cli] [--model] [--effort]` — Orchestrator workflow (see above)
+- `agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <m>] [--effort <level>] [--type <t>] [--planner <m>] [--mcp <server>]... [--prompt-file <path>]` / `report <done|blocked> <message>` / `role` / `handoff <name> [--cli] [--model] [--effort]` — Orchestrator workflow (see above)
 - `agent-monitor watch [--interval 30s]` — Report workers that ran out of usage to their orchestrator (see above)
 - `agent-monitor deliver` — Type waiting reports into their orchestrators, then exit; `report` and `watch` start it (see above)
 - `agent-monitor move <tmux session> [--yes]` — Reopen a tmux session's agents in Rex (see above)

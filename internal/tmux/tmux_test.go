@@ -683,3 +683,98 @@ func TestLaunchSaysAgyRemoteControlOff(t *testing.T) {
 		}
 	}
 }
+
+func TestDispatchPlannerAndShip(t *testing.T) {
+	f := newFake(t)
+	data := t.TempDir()
+	t.Setenv("HOME", data)
+	card := filepath.Join(data, "scorecard.md")
+	f.on("tmux", "display-message", "proj", "list-panes", "%1", "list-windows", "main", "new-window", "%2", "kill-pane", "")
+	f.on("ps", "-o lstart=", fakeStart)
+
+	if _, err := Dispatch(data, "%1", "feat", data, "build feat", Worker{
+		CLI: "codex", Model: "gpt-5", Effort: "high", Type: "backend", Planner: "claude-opus-4-6",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rec := agent.ReadReport(agent.ReportsDir(data), "2")
+	if rec == nil || rec.Planner != "claude-opus-4-6" {
+		t.Fatalf("record = %+v, want Planner=claude-opus-4-6", rec)
+	}
+	a := agent.Agent{PaneID: "%2", AgentPID: "99", Kind: agent.KindCodex, Session: "proj", Branch: "feat", Report: rec}
+	if _, err := Ship(data, card, a, agent.Accepted); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(card)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	row := lines[len(lines)-1]
+	t.Logf("shipped row: %s", row)
+	if !strings.HasSuffix(row, "| claude-opus-4-6 |") {
+		t.Fatalf("row = %q, want Planner=claude-opus-4-6", row)
+	}
+
+	// Without --planner, record and scorecard cell stay empty (not guessed).
+	f.on("tmux", "display-message", "proj", "list-panes", "%1", "list-windows", "main", "new-window", "%3", "kill-pane", "")
+	if _, err := Dispatch(data, "%1", "trivial", data, "small fix", Worker{CLI: "claude", Model: "sonnet", Type: "bug"}); err != nil {
+		t.Fatal(err)
+	}
+	rec2 := agent.ReadReport(agent.ReportsDir(data), "3")
+	if rec2 == nil || rec2.Planner != "" {
+		t.Fatalf("record without planner = %+v, want empty Planner", rec2)
+	}
+	a2 := agent.Agent{PaneID: "%3", AgentPID: "99", Kind: agent.KindClaude, Session: "proj", Branch: "trivial", Report: rec2}
+	if _, err := Ship(data, card, a2, agent.Accepted); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = os.ReadFile(card)
+	lines = strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if row2 := lines[len(lines)-1]; !strings.HasSuffix(row2, "|  |") {
+		t.Fatalf("row without planner = %q, want empty cell", row2)
+	}
+
+	// Planner's own dispatch (type plan) leaves Planner empty even if passed.
+	f.on("tmux", "display-message", "proj", "list-panes", "%1", "list-windows", "main", "new-window", "%4")
+	if _, err := Dispatch(data, "%1", "plan-next", data, "plan it", Worker{CLI: "claude", Model: "claude-opus-4-6", Type: "plan", Planner: "claude-opus-4-6"}); err != nil {
+		t.Fatal(err)
+	}
+	if rec3 := agent.ReadReport(agent.ReportsDir(data), "4"); rec3 == nil || rec3.Planner != "" {
+		t.Fatalf("plan record = %+v, want empty Planner", rec3)
+	}
+}
+
+func TestHandoffKeepsPlanner(t *testing.T) {
+	f := newFake(t)
+	data := t.TempDir()
+	t.Setenv("HOME", data)
+	card := filepath.Join(data, "scorecard.md")
+	f.on("tmux", "display-message", "proj", "list-panes -t =proj:=feat", "%2\\t"+data, "list-panes", "%1", "list-windows", "main", "new-window", "%2", "respawn-pane", "", "kill-pane", "")
+	f.on("ps", "-o lstart=", fakeStart)
+
+	if _, err := Dispatch(data, "%1", "feat", data, "build feat", Worker{
+		CLI: "claude", Model: "sonnet", Type: "backend", Planner: "claude-opus-4-6",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Handoff(data, "%1", "feat", Worker{CLI: "codex", Model: "gpt-5"}); err != nil {
+		t.Fatal(err)
+	}
+	rec := agent.ReadReport(agent.ReportsDir(data), "2")
+	if rec == nil || rec.CLI != "claude→codex" || rec.Model != "sonnet→gpt-5" || rec.Planner != "claude-opus-4-6" {
+		t.Fatalf("record after handoff = %+v", rec)
+	}
+	a := agent.Agent{PaneID: "%2", AgentPID: "99", Kind: agent.KindCodex, Session: "proj", Branch: "feat", Report: rec}
+	if _, err := Ship(data, card, a, agent.Accepted); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(card)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if row := lines[len(lines)-1]; !strings.Contains(row, "| claude→codex | sonnet→gpt-5 |") || !strings.HasSuffix(row, "| claude-opus-4-6 |") {
+		t.Fatalf("row after handoff = %q", row)
+	}
+}

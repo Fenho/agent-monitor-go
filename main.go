@@ -263,7 +263,7 @@ func run() {
 	}
 }
 
-// runWorkflow runs, as the calling pane, `dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <m>] [--effort <l>] [--type <t>] [--mcp <server>]... [--prompt-file <path>]` (prompt from the file, else stdin) or
+// runWorkflow runs, as the calling pane, `dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <m>] [--effort <l>] [--type <t>] [--planner <m>] [--mcp <server>]... [--prompt-file <path>]` (prompt from the file, else stdin) or
 // `report <done|blocked> <message...>`, `role`, `close-planner <task>` or `handoff <name> [--cli] [--model] [--effort]`.
 func runWorkflow(dataDirOf func() string, stateDir, scorecard, cmd string, args []string) (string, error) {
 	pane, err := tmux.CallerPane()
@@ -316,10 +316,13 @@ func runWorkflow(dataDirOf func() string, stateDir, scorecard, cmd string, args 
 		case args[i] == "--type" && i+1 < len(args):
 			i++
 			w.Type = args[i]
+		case args[i] == "--planner" && i+1 < len(args):
+			i++
+			w.Planner = args[i]
 		case name == "":
 			name = args[i]
 		default:
-			return "", fmt.Errorf("usage: agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <model>] [--effort <level>] [--type <task type>] [--mcp <server>]... [--prompt-file <path> | < prompt]")
+			return "", fmt.Errorf("usage: agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <model>] [--effort <level>] [--type <task type>] [--planner <model>] [--mcp <server>]... [--prompt-file <path> | < prompt]")
 		}
 	}
 	if cmd == "handoff" {

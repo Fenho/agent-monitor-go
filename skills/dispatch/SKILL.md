@@ -155,7 +155,9 @@ Check `${DATA_DIR:-~/.local/share/agent-monitor}/scorecard.md`. Compare
 models and effort for the same task type. Rounds count done reports, blocked
 counts requests for help, and verdicts include rejections and later bugs.
 Treat sparse results as uncertain. Working time excludes measured waits.
-Ready time runs from report to ship. Older rows may lack Waited or Effort.
+Ready time runs from report to ship. Older rows may lack Waited, Effort or
+Planner. The Planner column is for the user's comparison; it does not change
+how a builder is chosen.
 For large read-only questions when quota is tight, write a question file and
 run the council helper from the checkout with choices ordered by capacity.
 
@@ -170,10 +172,14 @@ such as backend, ui, bug, refactor, research, game, infra or other. Run one plai
 from the project, without redirects, pipes or shell wrappers.
 
 ```sh
-agent-monitor dispatch <name> --type <type> --cli <cli> --dir <worktree> --prompt-file <file>
+agent-monitor dispatch <name> --type <type> --cli <cli> --planner <model> --dir <worktree> --prompt-file <file>
 ```
 
-Directory defaults to the current directory. Add `--model <model>` and
+Directory defaults to the current directory. Always pass `--planner <model>`
+using the full model id (as in the Model column) of whoever wrote the plan:
+the planner window's model when a planner wrote it, or your own model when
+you wrote it. Leave `--planner` out for trivial tasks with no plan and for
+planner windows (`--type plan`). Add `--model <model>` and
 `--effort <level>` when configured. Only use `--mcp <server>` for Claude
 with explicit user approval. Leave trust prompts to the user.
 Dispatch marks you as orchestrator and adds the reporting protocol. Say what

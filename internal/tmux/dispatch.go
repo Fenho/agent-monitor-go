@@ -86,9 +86,9 @@ You are the worker for task %[2]s, launched by this project's orchestrator into 
 // approvals written in the project's own settings files. TrustDir, for agy, is
 // a directory to trust for this session only (see agyTrustDir).
 type Worker struct {
-	CLI, Model, Effort, Type string
-	MCP                      []string
-	TrustDir                 string
+	CLI, Model, Effort, Type, Planner string
+	MCP                               []string
+	TrustDir                          string
 }
 
 // efforts are the levels --effort takes, as the CLIs spell them.
@@ -215,7 +215,7 @@ func Dispatch(dataDir, callerPane, name, dir, prompt string, w Worker) (string, 
 	case callerPane == "":
 		return "", errNoPane("dispatch")
 	case strings.TrimSpace(name) == "":
-		return "", fmt.Errorf("usage: agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <model>] [--effort <level>] [--type <task type>] [--mcp <server>]... [--prompt-file <path> | < prompt]")
+		return "", fmt.Errorf("usage: agent-monitor dispatch <name> [--dir <path>] [--cli claude|agy|codex] [--model <model>] [--effort <level>] [--type <task type>] [--planner <model>] [--mcp <server>]... [--prompt-file <path> | < prompt]")
 	case strings.TrimSpace(prompt) == "":
 		return "", fmt.Errorf("empty prompt: pass --prompt-file or pipe the task prompt on stdin")
 	}
@@ -274,7 +274,11 @@ func Dispatch(dataDir, callerPane, name, dir, prompt string, w Worker) (string, 
 		return "", err
 	}
 	startWatch()
-	rec := agent.Report{Session: session, Window: name, Task: name, CLI: w.CLI, Model: w.Model, Effort: w.Effort, Type: w.Type, Dispatched: started}
+	planner := w.Planner
+	if w.Type == "plan" {
+		planner = ""
+	}
+	rec := agent.Report{Session: session, Window: name, Task: name, CLI: w.CLI, Model: w.Model, Effort: w.Effort, Type: w.Type, Planner: planner, Dispatched: started}
 	if real, err := filepath.EvalSymlinks(dir); err == nil { // ship may clean this directory up; without a record it never does
 		rec.Dir = real
 	}

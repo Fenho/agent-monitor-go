@@ -122,8 +122,87 @@ func TestScorecard(t *testing.T) {
 	_ = AppendScorecard(old, a, Rejected, t0, at(5))
 	data, _ = os.ReadFile(old)
 	s = string(data)
-	if !strings.HasPrefix(s, oldTable+"\n| Shipped | Session | Task | Type | CLI | Model | Effort | Rounds | Blocked | Verdict | Branch | Working | Waited | Ready | Total |\n") || strings.Count(s, "| Working |") != 1 {
+	if !strings.HasPrefix(s, oldTable+"\n| Shipped | Session | Task | Type | CLI | Model | Effort | Rounds | Blocked | Verdict | Branch | Working | Waited | Ready | Total | Planner |\n") || strings.Count(s, "| Working |") != 1 {
 		t.Errorf("old history:\n%s", s)
+	}
+}
+
+func TestScorecardPlanner(t *testing.T) {
+	dir := t.TempDir()
+	t0 := time.Date(2026, 12, 27, 10, 0, 0, 0, time.Local)
+	t1 := t0.Add(30 * time.Minute)
+
+	// Older record on disk without a planner= line reads cleanly with empty Planner.
+	oldRec := "status=done\nts=1700000000\nsession=proj\nwindow=legacy\nmsg=ok\ntask=legacy\ncli=claude\nmodel=sonnet\neffort=high\ntype=bug\ndispatched=1700000000\nrounds=1\nblocked=0\nwaited=0\n"
+	if err := os.WriteFile(filepath.Join(dir, "42"), []byte(oldRec), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gotRec := ReadReport(dir, "42")
+	if gotRec == nil || gotRec.Task != "legacy" || gotRec.Planner != "" {
+		t.Fatalf("older record: %+v", gotRec)
+	}
+
+	// Scorecard with the previous 15-column header keeps existing rows byte for byte
+	// and starts a new 16-column table below it; AcceptedWork reads both old and new rows.
+	card := filepath.Join(dir, "scorecard.md")
+	prevHeader := "| Shipped | Session | Task | Type | CLI | Model | Effort | Rounds | Blocked | Verdict | Branch | Working | Waited | Ready | Total |"
+	oldContent := "# Agent scorecard\n\n" + prevHeader + "\n" +
+		"|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n" +
+		"| 2026-12-26 09:00 | proj | old-task | backend | claude | sonnet | high | 1 | 0 | accepted | old-br | 20m | 0m | 5m | 25m |\n"
+	if err := os.WriteFile(card, []byte(oldContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// New row with planner, row without planner (not guessed), planner's own row (type plan),
+	// row with no report, and row with '|' in planner value.
+	rows := []struct {
+		a       Agent
+		verdict string
+	}{
+		{Agent{Kind: KindCodex, Session: "proj", Branch: "feat-1", Report: &Report{Status: StatusDone, TS: t1, Task: "new-task", CLI: "codex", Model: "gpt-5", Effort: "high", Type: "backend", Planner: "claude-opus-4-6", Rounds: 1}}, Accepted},
+		{Agent{Kind: KindClaude, Session: "proj", Branch: "feat-2", Report: &Report{Status: StatusDone, TS: t1, Task: "no-planner", CLI: "claude", Model: "sonnet", Type: "bug", Rounds: 1}}, Accepted},
+		{Agent{Kind: KindClaude, Session: "proj", Branch: "main", Report: &Report{Status: StatusDone, TS: t1, Task: "plan-feat", CLI: "claude", Model: "claude-opus-4-6", Type: "plan", Planner: "should-be-empty", Rounds: 1}}, Accepted},
+		{Agent{Kind: KindAntigravity, Session: "proj", Title: "ad-hoc", Branch: "main"}, Accepted},
+		{Agent{Kind: KindCodex, Session: "proj", Branch: "feat-3", Report: &Report{Status: StatusDone, TS: t1, Task: "pipe-planner", CLI: "codex", Model: "gpt-5", Type: "backend", Planner: "model-a|model-b", Rounds: 1}}, Accepted},
+	}
+	for _, r := range rows {
+		if err := AppendScorecard(card, r.a, r.verdict, t0, t1); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	raw, err := os.ReadFile(card)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(raw)
+	if !strings.HasPrefix(s, oldContent+"\n"+scorecardHeader+"\n") {
+		t.Fatalf("existing rows were modified or new table missing:\n%s", s)
+	}
+	if strings.Count(s, scorecardHeader) != 1 {
+		t.Fatalf("expected one new table header:\n%s", s)
+	}
+	for _, want := range []string{
+		"| new-task | backend | codex | gpt-5 | high | 1 | 0 | accepted | feat-1 | 30m | 0m | 0m | 30m | claude-opus-4-6 |",
+		"| no-planner | bug | claude | sonnet |  | 1 | 0 | accepted | feat-2 | 30m | 0m | 0m | 30m |  |",
+		"| plan-feat | plan | claude | claude-opus-4-6 |  | 1 | 0 | accepted | main | 30m | 0m | 0m | 30m |  |",
+		"| ad-hoc |  | agy | ? |  | 0 | 0 | accepted | main | 30m | 0m | 0m | 30m |  |",
+		`| pipe-planner | backend | codex | gpt-5 |  | 1 | 0 | accepted | feat-3 | 30m | 0m | 0m | 30m | model-a\|model-b |`,
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("missing row %q in:\n%s", want, s)
+		}
+	}
+
+	// AcceptedWork reads both old 15-column and new 16-column accepted rows, skipping type=plan.
+	finishes := AcceptedWork(card)["proj"]
+	var gotTasks []string
+	for _, f := range finishes {
+		gotTasks = append(gotTasks, f.What)
+	}
+	wantTasks := []string{"old-task", "new-task", "no-planner", "ad-hoc", "pipe-planner"}
+	if strings.Join(gotTasks, ",") != strings.Join(wantTasks, ",") {
+		t.Fatalf("AcceptedWork tasks = %v, want %v", gotTasks, wantTasks)
 	}
 }
 

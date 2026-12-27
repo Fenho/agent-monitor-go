@@ -42,6 +42,7 @@ type Report struct {
 	Model      string // may be empty
 	Effort     string // may be empty: the CLI's default
 	Type       string // task type, may be empty
+	Planner    string // model that wrote the plan, may be empty
 	Dir        string // canonical path of the directory the worker owns; empty on older records
 	Dispatched int64  // unix seconds
 	Rounds     int    // `done` reports so far
@@ -67,7 +68,7 @@ func WriteReport(dir, key string, r Report) error {
 	return writeFile(filepath.Join(dir, key), "status="+r.Status+"\nts="+strconv.FormatInt(ts, 10)+
 		"\nsession="+r.Session+"\nwindow="+r.Window+"\nmsg="+msg+
 		"\nsession_key="+r.SessionKey+"\npending="+r.Pending+"\npending_at="+strconv.FormatInt(r.PendingAt, 10)+
-		"\ntask="+one(r.Task)+"\ncli="+r.CLI+"\nmodel="+r.Model+"\neffort="+r.Effort+"\ntype="+r.Type+"\ndir="+wdir+
+		"\ntask="+one(r.Task)+"\ncli="+r.CLI+"\nmodel="+r.Model+"\neffort="+r.Effort+"\ntype="+r.Type+"\nplanner="+one(r.Planner)+"\ndir="+wdir+
 		"\ndispatched="+strconv.FormatInt(r.Dispatched, 10)+"\nrounds="+strconv.Itoa(r.Rounds)+"\nblocked="+strconv.Itoa(r.Blocked)+"\nwaited="+strconv.FormatInt(r.Waited, 10)+"\n")
 }
 
@@ -108,6 +109,8 @@ func ReadReport(dir, key string) *Report {
 			r.Effort = v
 		case "type":
 			r.Type = v
+		case "planner":
+			r.Planner = v
 		case "dir":
 			r.Dir = v
 		case "dispatched":

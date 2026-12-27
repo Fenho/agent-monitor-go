@@ -46,6 +46,15 @@ func usageLimitLine(tail string) string {
 	return ""
 }
 
+// usageLimitOf returns the usage-limit message on tail for kind, stripping any
+// Codex side panel so a file shown beside the chat doesn't look like a limit.
+func usageLimitOf(kind agent.Kind, tail string) string {
+	if kind == agent.KindCodex {
+		tail = withoutPanel(tail)
+	}
+	return usageLimitLine(tail)
+}
+
 const outOfUsage = "out of usage: "
 
 // NotifyOutOfUsage leaves a report, once, for the orchestrator of each

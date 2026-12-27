@@ -34,6 +34,7 @@ type handoffView struct {
 	infoReady bool
 	info      tmux.OrchestratorInfo
 	busyWhy   string
+	busyLoss  string
 }
 
 type (
@@ -83,7 +84,7 @@ func (m Model) runOrchestratorHandoff(a agent.Agent, targetCLI string, force boo
 	stateDir, dataDir := m.cfg.StateDir, m.cfg.DataDir
 	handoff := m.cfg.HandoffOrchestrator
 	if handoff == nil {
-		handoff = tmux.HandoffOrchestrator
+		handoff = tmux.RunDetachedOrchestratorHandoff
 	}
 	return func() tea.Msg {
 		res, err := handoff(stateDir, dataDir, a, targetCLI, force)
@@ -135,6 +136,7 @@ func (m Model) gotHandoffDone(msg handoffDoneMsg) (tea.Model, tea.Cmd) {
 	if errors.As(msg.err, &busy) {
 		m.handoff.step = handoffForceConfirm
 		m.handoff.busyWhy = busy.Reason
+		m.handoff.busyLoss = cmp.Or(busy.Loss, inferHandoffLoss(busy.Reason))
 		return m, nil
 	}
 	m.handoff = nil
@@ -294,13 +296,17 @@ func (m Model) handoffScreen() string {
 		for _, l := range wrapPlain("Cannot hand off cleanly: "+agent.Line(v.busyWhy)+".", max(20, w-2)) {
 			out = append(out, "  "+errStyle.Render(l))
 		}
-		out = append(out, "  Hand off anyway? The old orchestrator pane will be replaced.", "")
+		loss := cmp.Or(v.busyLoss, inferHandoffLoss(v.busyWhy))
+		for _, l := range wrapPlain("If you continue, "+agent.Line(loss)+".", max(20, w-2)) {
+			out = append(out, "  "+waitingStyle.Render(l))
+		}
+		out = append(out, "  Hand off anyway?", "")
 		out = append(out, footerStyle.Render("  y confirm anyway   n/Esc cancel   q quit"))
 
 	case handoffRunning:
 		spin := state.Thinking.Icon(m.frame)
 		out = append(out, fmt.Sprintf("  Switch:  %s → %s", fromCLI, targetCLI), "")
-		out = append(out, "  "+dimStyle.Render(fmt.Sprintf("%s Handing off to %s…", spin, targetCLI)))
+		out = append(out, "  "+dimStyle.Render(fmt.Sprintf("%s Handing off to %s… (wait until finished)", spin, targetCLI)))
 	}
 
 	for i := range out {
@@ -377,4 +383,24 @@ func (m Model) providerUsageSummary(provider string, now time.Time) string {
 		}
 	}
 	return strings.Join(parts, "  ")
+}
+
+func inferHandoffLoss(reason string) string {
+	low := strings.ToLower(reason)
+	switch {
+	case strings.Contains(low, "typed text"):
+		return "the typed text will be lost"
+	case strings.Contains(low, "working") || strings.Contains(low, "busy"):
+		return "the running turn will be lost"
+	case strings.Contains(low, "question"):
+		return "the running turn and unanswered question will be lost"
+	case strings.Contains(low, "menu"):
+		return "the open menu and any typed text will be lost"
+	case strings.Contains(low, "copy mode"):
+		return "your copy-mode selection will be lost"
+	case strings.Contains(low, "another program"):
+		return "the foreground program and any unsaved work in that pane will be lost"
+	default:
+		return "any typed text or running turn will be lost"
+	}
 }

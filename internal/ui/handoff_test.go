@@ -27,6 +27,8 @@ func keyMsg(k string) tea.KeyMsg {
 		return tea.KeyMsg{Type: tea.KeyDown}
 	case "backspace":
 		return tea.KeyMsg{Type: tea.KeyBackspace}
+	case "ctrl+c":
+		return tea.KeyMsg{Type: tea.KeyCtrlC}
 	default:
 		return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}
 	}
@@ -327,7 +329,10 @@ func TestHandoffBusyAsksSecondTime(t *testing.T) {
 		HandoffOrchestrator: func(_, _ string, a agent.Agent, cli string, force bool) (tmux.OrchestratorHandoffResult, error) {
 			forces = append(forces, force)
 			if !force {
-				return tmux.OrchestratorHandoffResult{}, &tmux.OrchestratorBusyError{Reason: "the orchestrator's prompt has typed text"}
+				return tmux.OrchestratorHandoffResult{}, &tmux.OrchestratorBusyError{
+					Reason: "the orchestrator's prompt has typed text",
+					Loss:   "the typed text will be lost",
+				}
 			}
 			return tmux.OrchestratorHandoffResult{OldPane: a.PaneID, NewPane: "%9", FromCLI: "codex", ToCLI: cli}, nil
 		},
@@ -347,14 +352,14 @@ func TestHandoffBusyAsksSecondTime(t *testing.T) {
 	m = next.(Model)
 	next, cmd = m.Update(keyMsg("y"))
 	m = next.(Model)
-	// First attempt returns busy error -> dashboard stays open, explains why, asks a second time.
+	// First attempt returns busy error -> dashboard stays open, explains why and what is lost, asks a second time.
 	next, _ = m.Update(cmd())
 	m = next.(Model)
 	if m.handoff == nil || m.handoff.step != handoffForceConfirm {
 		t.Fatalf("expected force confirm step, got %+v", m.handoff)
 	}
 	view := ansi.Strip(m.View())
-	for _, want := range []string{"the orchestrator's prompt has typed text", "Hand off anyway?", "y confirm anyway"} {
+	for _, want := range []string{"the orchestrator's prompt has typed text", "the typed text will be lost", "Hand off anyway?", "y confirm anyway"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("force confirm screen missing %q:\n%s", want, view)
 		}
@@ -422,5 +427,98 @@ func TestHandoffShowsErrorOnFailure(t *testing.T) {
 	}
 	if m.saveErr == nil || !strings.Contains(ansi.Strip(m.View()), "claude did not start") {
 		t.Fatalf("error not shown in dashboard footer:\n%s", ansi.Strip(m.View()))
+	}
+}
+
+func TestHandoffRunningIgnoresCtrlCAndQ(t *testing.T) {
+	cfg := Config{
+		DataDir:       t.TempDir(),
+		InstalledCLIs: func() []string { return []string{"claude", "codex"} },
+		ReadUsage:     func(context.Context) ([]byte, error) { return []byte("[]"), nil },
+		InspectOrchestrator: func(a agent.Agent) tmux.OrchestratorInfo {
+			return tmux.OrchestratorInfo{FromCLI: "codex"}
+		},
+		HandoffOrchestrator: func(_, _ string, a agent.Agent, cli string, _ bool) (tmux.OrchestratorHandoffResult, error) {
+			return tmux.OrchestratorHandoffResult{OldPane: a.PaneID, NewPane: "%9", FromCLI: "codex", ToCLI: cli}, nil
+		},
+	}
+	m := New(cfg)
+	m.w, m.h, m.loaded = 100, 30, true
+	m.projects = []agent.Project{{
+		Session: "proj",
+		Agents:  []agent.Agent{{PaneID: "%1", Kind: agent.KindCodex, Session: "proj", Label: "main"}},
+	}}
+	m.stages["%1"] = agent.Orchestrator
+	m.selectPane("%1")
+
+	next, cmd := m.Update(keyMsg("H"))
+	m = runCmdMsgs(next.(Model), cmd)
+	next, _ = m.Update(keyMsg("enter"))
+	m = next.(Model)
+	next, runCmd := m.Update(keyMsg("y"))
+	m = next.(Model)
+	if m.handoff == nil || m.handoff.step != handoffRunning || runCmd == nil {
+		t.Fatal("handoff did not enter running state")
+	}
+
+	// While running, ctrl+c, q, and esc must all be ignored (no tea.Quit!).
+	for _, k := range []string{"ctrl+c", "q", "esc"} {
+		next, kcmd := m.Update(keyMsg(k))
+		m = next.(Model)
+		if kcmd != nil || m.exiting || m.handoff == nil || m.handoff.step != handoffRunning {
+			t.Fatalf("%s during handoffRunning: cmd=%v exiting=%v handoff=%+v", k, kcmd, m.exiting, m.handoff)
+		}
+	}
+
+	// Once handoffDoneMsg arrives, modal closes and q works again.
+	next, _ = m.Update(runCmd())
+	m = next.(Model)
+	if m.handoff != nil {
+		t.Fatal("handoff modal did not close after completion")
+	}
+	next, qcmd := m.Update(keyMsg("q"))
+	m = next.(Model)
+	if qcmd == nil || qcmd() != (tea.QuitMsg{}) {
+		t.Fatal("q did not quit after handoff finished")
+	}
+}
+
+func TestHandoffBusySecondConfirmExplainsRunningTurnLoss(t *testing.T) {
+	cfg := Config{
+		DataDir:       t.TempDir(),
+		InstalledCLIs: func() []string { return []string{"claude", "codex"} },
+		ReadUsage:     func(context.Context) ([]byte, error) { return []byte("[]"), nil },
+		InspectOrchestrator: func(a agent.Agent) tmux.OrchestratorInfo {
+			return tmux.OrchestratorInfo{FromCLI: "codex"}
+		},
+		HandoffOrchestrator: func(_, _ string, _ agent.Agent, _ string, _ bool) (tmux.OrchestratorHandoffResult, error) {
+			return tmux.OrchestratorHandoffResult{}, &tmux.OrchestratorBusyError{
+				Reason: "the orchestrator is still working",
+				Loss:   "the running turn will be lost",
+			}
+		},
+	}
+	m := New(cfg)
+	m.w, m.h, m.loaded = 100, 30, true
+	m.projects = []agent.Project{{
+		Session: "proj",
+		Agents:  []agent.Agent{{PaneID: "%1", Kind: agent.KindCodex, Session: "proj", Label: "main"}},
+	}}
+	m.stages["%1"] = agent.Orchestrator
+	m.selectPane("%1")
+
+	next, cmd := m.Update(keyMsg("H"))
+	m = runCmdMsgs(next.(Model), cmd)
+	next, _ = m.Update(keyMsg("enter"))
+	m = next.(Model)
+	next, cmd = m.Update(keyMsg("y"))
+	m = next.(Model)
+	next, _ = m.Update(cmd())
+	m = next.(Model)
+	view := ansi.Strip(m.View())
+	for _, want := range []string{"the orchestrator is still working", "the running turn will be lost", "Hand off anyway?"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("second confirm missing %q:\n%s", want, view)
+		}
 	}
 }

@@ -545,7 +545,7 @@ func scan(m Mux, stateDir, dataDir string, readOnly bool, reports resumeCache) (
 			a.Report = agent.ReadReport(agent.ReportsDir(dataDir), paneKey)
 		}
 		if a.Report != nil && st != state.Thinking {
-			a.OutOfUsage = usageLimitLine(tailStr)
+			a.OutOfUsage = usageLimitOf(fp.kind, tailStr)
 		}
 		addAgent(a)
 	}

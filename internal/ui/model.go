@@ -328,6 +328,11 @@ func (m Model) ship(a agent.Agent, verdict string) tea.Cmd {
 
 func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	k := msg.String()
+	// Ignore ctrl+c, q, and all other keys while an orchestrator handoff is
+	// running so the user can't quit the dashboard mid-switch.
+	if m.handoff != nil && m.handoff.step == handoffRunning {
+		return m, nil
+	}
 	if k == "ctrl+c" {
 		return m, tea.Quit
 	}

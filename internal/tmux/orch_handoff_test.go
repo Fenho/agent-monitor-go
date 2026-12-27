@@ -1,6 +1,7 @@
 package tmux
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -303,6 +304,7 @@ func setupOrchHandoffTest(t *testing.T, backend string) (*orchFakeMux, string, s
 	oldLockWait := handoffLockWait
 	oldLockPoll := handoffLockPoll
 	oldSettle := handoffSettle
+	oldMove := movePaneRecords
 	oldKeyDelay := keyDelay
 	oldSubmit := submitDelay
 
@@ -318,6 +320,7 @@ func setupOrchHandoffTest(t *testing.T, backend string) (*orchFakeMux, string, s
 	handoffLockWait = 300 * time.Millisecond
 	handoffLockPoll = 5 * time.Millisecond
 	handoffSettle = 0
+	movePaneRecords = agent.MovePane
 	keyDelay = 0
 	submitDelay = 0
 
@@ -329,6 +332,7 @@ func setupOrchHandoffTest(t *testing.T, backend string) (*orchFakeMux, string, s
 		handoffLockWait = oldLockWait
 		handoffLockPoll = oldLockPoll
 		handoffSettle = oldSettle
+		movePaneRecords = oldMove
 		keyDelay = oldKeyDelay
 		submitDelay = oldSubmit
 	})
@@ -748,6 +752,7 @@ func TestOrchestratorHandoffPromptAndConversationFiles(t *testing.T) {
 		for _, want := range []string{
 			"taking over from claude",
 			"`agent-monitor role`",
+			"wait a few seconds and try again",
 			"dispatch skill",
 			"`agent-monitor progress`",
 			"open plans",
@@ -1164,4 +1169,389 @@ func TestOrchestratorHandoffRequiresDir(t *testing.T) {
 	if _, err := HandoffOrchestrator(stateDir, dataDir, a, "codex", false); err == nil || !strings.Contains(err.Error(), "working directory") {
 		t.Fatalf("err = %v, want working directory error", err)
 	}
+}
+
+// Item 1: re-check right before moving records and right before closing old pane.
+// If the user typed a draft or a turn started during startup, close the new agent,
+// put records back, and return the busy reason on both tmux and Rex.
+func TestOrchestratorHandoffAbortsOnDraftOrTurnDuringStartup(t *testing.T) {
+	scenarios := []struct {
+		name     string
+		stage    string // "beforeMove" or "beforeClose"
+		mutate   func(p *handoffPane, stateDir string)
+		wantPart string
+		wantLoss string
+	}{
+		{
+			name:     "draft typed during startup (before MovePane)",
+			stage:    "beforeMove",
+			mutate:   func(p *handoffPane, _ string) { p.box = "wait, hold on" },
+			wantPart: "typed text",
+			wantLoss: "typed text",
+		},
+		{
+			name:  "turn started during startup (before MovePane)",
+			stage: "beforeMove",
+			mutate: func(p *handoffPane, stateDir string) {
+				_ = state.Write(stateDir, strings.TrimPrefix(p.id, "%"), state.Thinking, time.Now())
+			},
+			wantPart: "working",
+			wantLoss: "running turn",
+		},
+		{
+			name:     "draft typed after MovePane (before closing old pane)",
+			stage:    "beforeClose",
+			mutate:   func(p *handoffPane, _ string) { p.box = "last second note" },
+			wantPart: "typed text",
+			wantLoss: "typed text",
+		},
+		{
+			name:  "turn started after MovePane (before closing old pane)",
+			stage: "beforeClose",
+			mutate: func(p *handoffPane, stateDir string) {
+				_ = state.Write(stateDir, strings.TrimPrefix(p.id, "%"), state.Thinking, time.Now())
+			},
+			wantPart: "working",
+			wantLoss: "running turn",
+		},
+	}
+
+	for _, backend := range []string{"tmux", "rex"} {
+		for _, sc := range scenarios {
+			t.Run(backend+"/"+sc.name, func(t *testing.T) {
+				m, stateDir, dataDir, workDir, _, _ := setupOrchHandoffTest(t, backend)
+				oldPane, skey := "%1", "proj"
+				if backend == "rex" {
+					oldPane, skey = "block:orch-1", "session:proj-1"
+				}
+				p := &handoffPane{id: oldPane, sessionKey: skey, session: "proj", window: "main", dir: workDir, pid: "101", cmd: "claude"}
+				m.addPane(p)
+				if err := agent.WriteStages(filepath.Join(dataDir, "stages"), map[string]agent.Role{oldPane: agent.Orchestrator}); err != nil {
+					t.Fatal(err)
+				}
+				if err := agent.LogStage(filepath.Join(dataDir, "stage-events"), oldPane, agent.Orchestrator, time.Unix(1000, 0)); err != nil {
+					t.Fatal(err)
+				}
+
+				if sc.stage == "beforeMove" {
+					origWait := waitOrchestrator
+					waitOrchestrator = func(mx Mux, id string, kind agent.Kind) (string, bool) {
+						pid, ok := origWait(mx, id, kind)
+						m.mu.Lock()
+						sc.mutate(p, stateDir)
+						m.mu.Unlock()
+						return pid, ok
+					}
+				} else {
+					calls := 0
+					movePaneRecords = func(srcDir, dstDir, stDir, old, nu string) error {
+						err := agent.MovePane(srcDir, dstDir, stDir, old, nu)
+						calls++
+						if calls == 1 {
+							m.mu.Lock()
+							sc.mutate(p, stateDir)
+							m.mu.Unlock()
+						}
+						return err
+					}
+				}
+
+				a := agent.Agent{Kind: agent.KindClaude, PaneID: oldPane, AgentPID: "101", Session: "proj", SessionKey: skey, WindowName: "main", Path: workDir}
+				_, err := HandoffOrchestrator(stateDir, dataDir, a, "codex", false)
+				var busy *OrchestratorBusyError
+				if !errors.As(err, &busy) || !strings.Contains(strings.ToLower(busy.Reason), sc.wantPart) || !strings.Contains(strings.ToLower(busy.Loss), sc.wantLoss) {
+					t.Fatalf("err = %v, want OrchestratorBusyError(%q, loss %q)", err, sc.wantPart, sc.wantLoss)
+				}
+				// New pane closed, old pane still open, role and journal back on oldPane.
+				if m.panes[oldPane] == nil || slices.Contains(m.closed, oldPane) {
+					t.Fatalf("old pane was closed: closed=%v", m.closed)
+				}
+				if len(m.closed) != 1 {
+					t.Fatalf("expected new pane to be closed, closed=%v", m.closed)
+				}
+				if role, _ := Role(dataDir, oldPane); role != "orchestrator" {
+					t.Fatalf("old pane role = %q, want orchestrator", role)
+				}
+				if role, _ := Role(dataDir, m.closed[0]); role != "none" {
+					t.Fatalf("closed new pane still has role %q", role)
+				}
+				journal, _ := os.ReadFile(filepath.Join(dataDir, "stage-events"))
+				if !strings.Contains(string(journal), " "+oldPane+" ORCHESTRATOR") {
+					t.Fatalf("stage-events not restored:\n%s", journal)
+				}
+			})
+		}
+	}
+}
+
+// Item 2: a usage-limit line only skips the turn-over check; typed text, an open
+// menu, or a non-limit question must still refuse and ask again.
+func TestOrchestratorHandoffUsageLimitWithDraftOrNonLimitPromptStillRefuses(t *testing.T) {
+	cases := []struct {
+		name     string
+		kind     agent.Kind
+		cmd      string
+		screen   string
+		hookSt   state.State
+		wantPart string
+	}{
+		{
+			name:     "claude usage limit with typed draft",
+			kind:     agent.KindClaude,
+			cmd:      "claude",
+			screen:   "● working\n  ⎿  You've hit your 5-hour limit · resets 2:50pm (UTC)\n\n" + ohClaudeScreen("my unsent draft"),
+			wantPart: "typed text",
+		},
+		{
+			name:     "codex usage limit with typed draft",
+			kind:     agent.KindCodex,
+			cmd:      "codex",
+			screen:   "■ You've hit your usage limit. Upgrade to Plus to continue using Codex.\n\n" + ohCodexScreen("draft reply"),
+			wantPart: "typed text",
+		},
+		{
+			name:     "agy usage limit with typed draft",
+			kind:     agent.KindAntigravity,
+			cmd:      "agy",
+			screen:   "error: Third-party quota reached. Please switch to Gemini models to continue.\n" + ohAgyScreen("half typed"),
+			wantPart: "typed text",
+		},
+		{
+			name:     "claude usage limit with open menu",
+			kind:     agent.KindClaude,
+			cmd:      "claude",
+			screen:   "  ⎿  You've hit your 5-hour limit · resets 2:50pm (UTC)\n" + ohClaudeScreen("") + "  ❯ /model\n    /help\n",
+			wantPart: "menu",
+		},
+		{
+			name:     "claude usage limit with non-limit permission question",
+			kind:     agent.KindClaude,
+			cmd:      "claude",
+			screen:   "  ⎿  You've hit your 5-hour limit · resets 2:50pm (UTC)\n\n Bash command\n   rm foo\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n",
+			wantPart: "question",
+		},
+		{
+			name:     "agy quota line with live Waiting hook (non-limit question)",
+			kind:     agent.KindAntigravity,
+			cmd:      "agy",
+			screen:   "RESOURCE_EXHAUSTED (code 429): quota exceeded\n\n> Option 1\n  Option 2\n",
+			hookSt:   state.Waiting,
+			wantPart: "question",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m, stateDir, dataDir, workDir, _, _ := setupOrchHandoffTest(t, "tmux")
+			m.addPane(&handoffPane{
+				id: "%1", sessionKey: "proj", session: "proj", window: "main",
+				dir: workDir, pid: "101", cmd: tc.cmd, screen: tc.screen,
+			})
+			if err := agent.WriteStages(filepath.Join(dataDir, "stages"), map[string]agent.Role{"%1": agent.Orchestrator}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.hookSt != state.Unknown {
+				if err := state.Write(stateDir, "1", tc.hookSt, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a := agent.Agent{Kind: tc.kind, PaneID: "%1", AgentPID: "101", Session: "proj", SessionKey: "proj", WindowName: "main", Path: workDir}
+			_, err := HandoffOrchestrator(stateDir, dataDir, a, "codex", false)
+			var busy *OrchestratorBusyError
+			if !errors.As(err, &busy) || !strings.Contains(strings.ToLower(busy.Reason), tc.wantPart) {
+				t.Fatalf("err = %v, want OrchestratorBusyError(%q)", err, tc.wantPart)
+			}
+			if len(m.opened) != 0 || len(m.closed) != 0 {
+				t.Fatalf("mutated panes despite %s: opened=%v closed=%v", tc.name, m.opened, m.closed)
+			}
+		})
+	}
+}
+
+// Item 6: if putting the records back fails, do NOT close the new agent; report both errors.
+func TestOrchestratorHandoffFailedRollbackKeepsNewPaneOpen(t *testing.T) {
+	t.Run("move fails and rollback fails", func(t *testing.T) {
+		m, stateDir, dataDir, workDir, _, _ := setupOrchHandoffTest(t, "tmux")
+		m.addPane(&handoffPane{id: "%1", sessionKey: "proj", session: "proj", window: "main", dir: workDir, pid: "101", cmd: "claude"})
+		_ = agent.WriteStages(filepath.Join(dataDir, "stages"), map[string]agent.Role{"%1": agent.Orchestrator})
+
+		moveErr := errors.New("disk full on move")
+		rollbackErr := errors.New("permission denied on rollback")
+		calls := 0
+		movePaneRecords = func(_, _, _, _, _ string) error {
+			calls++
+			if calls == 1 {
+				return moveErr
+			}
+			return rollbackErr
+		}
+
+		a := agent.Agent{Kind: agent.KindClaude, PaneID: "%1", AgentPID: "101", Session: "proj", SessionKey: "proj", WindowName: "main", Path: workDir}
+		_, err := HandoffOrchestrator(stateDir, dataDir, a, "codex", false)
+		if err == nil || !strings.Contains(err.Error(), moveErr.Error()) || !strings.Contains(err.Error(), rollbackErr.Error()) {
+			t.Fatalf("err = %v, want both move and rollback errors", err)
+		}
+		if len(m.closed) != 0 || m.panes["%10"] == nil {
+			t.Fatalf("new pane was closed despite rollback failure: closed=%v", m.closed)
+		}
+	})
+
+	t.Run("before-close busy check aborts and rollback fails", func(t *testing.T) {
+		m, stateDir, dataDir, workDir, _, _ := setupOrchHandoffTest(t, "tmux")
+		p := &handoffPane{id: "%1", sessionKey: "proj", session: "proj", window: "main", dir: workDir, pid: "101", cmd: "claude"}
+		m.addPane(p)
+		_ = agent.WriteStages(filepath.Join(dataDir, "stages"), map[string]agent.Role{"%1": agent.Orchestrator})
+
+		rollbackErr := errors.New("rollback IO failure")
+		calls := 0
+		movePaneRecords = func(srcDir, dstDir, stDir, old, nu string) error {
+			calls++
+			if calls == 1 {
+				err := agent.MovePane(srcDir, dstDir, stDir, old, nu)
+				m.mu.Lock()
+				p.box = "typed before close"
+				m.mu.Unlock()
+				return err
+			}
+			return rollbackErr
+		}
+
+		a := agent.Agent{Kind: agent.KindClaude, PaneID: "%1", AgentPID: "101", Session: "proj", SessionKey: "proj", WindowName: "main", Path: workDir}
+		_, err := HandoffOrchestrator(stateDir, dataDir, a, "codex", false)
+		if err == nil || !strings.Contains(err.Error(), "typed text") || !strings.Contains(err.Error(), rollbackErr.Error()) {
+			t.Fatalf("err = %v, want both busy reason and rollback error", err)
+		}
+		if len(m.closed) != 0 || m.panes["%10"] == nil {
+			t.Fatalf("new pane was closed despite rollback failure: closed=%v", m.closed)
+		}
+	})
+}
+
+// Item 7: usageLimitOf strips the Codex side panel in both scan and orchestrator check.
+func TestCodexUsageLimitIgnoresSidePanel(t *testing.T) {
+	// A side panel showing a file that contains a usage-limit message must NOT
+	// trigger OutOfUsage in scan or allow handoff in checkOrchestratorReady.
+	panelWithLimit := strings.ReplaceAll(withPanel(shadedScreen(codexHint, shadedFoot), panelIdle),
+		"a │ row of the file", "You've hit your usage limit.")
+	var plainPanelLimit strings.Builder
+	for _, l := range parseStyled(panelWithLimit) {
+		plainPanelLimit.WriteString(l.String() + "\n")
+	}
+	if got := usageLimitOf(agent.KindCodex, plainPanelLimit.String()); got != "" {
+		t.Fatalf("side panel limit leaked through usageLimitOf: %q", got)
+	}
+
+	// Verify scan ignores the side panel's limit line on a Codex worker.
+	f := newFake(t)
+	f.on("ps", "-axo", "101 1 codex\\n")
+	m, stateDir, dataDir, workDir, _, _ := setupOrchHandoffTest(t, "tmux")
+	m.addPane(&handoffPane{
+		id: "%1", sessionKey: "proj", session: "proj", window: "w1",
+		dir: workDir, pid: "101", cmd: "codex", screen: panelWithLimit,
+	})
+	if err := agent.WriteReport(agent.ReportsDir(dataDir), "1", agent.Report{Session: "proj", Window: "w1", CLI: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	projects, _, _, err := scan(m, stateDir, dataDir, true, nil)
+	if err != nil || len(projects) != 1 || len(projects[0].Agents) != 1 {
+		t.Fatalf("scan = %+v, %v", projects, err)
+	}
+	if got := projects[0].Agents[0].OutOfUsage; got != "" {
+		t.Fatalf("scan reported side-panel limit as OutOfUsage: %q", got)
+	}
+
+	// Verify checkOrchestratorReady does NOT treat a side-panel limit as onLimit
+	// when the Codex chat is actually waiting on a question.
+	panelLimitWithWaitingChat := strings.ReplaceAll(withPanel(shadedQuestion, panelIdle),
+		"a │ row of the file", "You've hit your usage limit.")
+	m.panes["%1"].screen = panelLimitWithWaitingChat
+	if err := agent.WriteStages(filepath.Join(dataDir, "stages"), map[string]agent.Role{"%1": agent.Orchestrator}); err != nil {
+		t.Fatal(err)
+	}
+	a := agent.Agent{Kind: agent.KindCodex, PaneID: "%1", AgentPID: "101", Session: "proj", SessionKey: "proj", WindowName: "w1", Path: workDir}
+	_, err = HandoffOrchestrator(stateDir, dataDir, a, "claude", false)
+	var busy *OrchestratorBusyError
+	if !errors.As(err, &busy) {
+		t.Fatalf("side panel limit bypassed waiting question: err=%v", err)
+	}
+
+	// A REAL usage-limit line on the chat side WITH a side panel open IS detected
+	// by both scan and checkOrchestratorReady.
+	chatLimitWithPanel := withPanel("■ You've hit your usage limit.\n\n"+shadedBox(codexHint, shadedFoot), panelIdle)
+	m.panes["%1"].screen = chatLimitWithPanel
+	projects, _, _, err = scan(m, stateDir, dataDir, true, nil)
+	if err != nil || len(projects) != 1 || len(projects[0].Agents) != 1 {
+		t.Fatalf("scan real limit = %+v, %v", projects, err)
+	}
+	if !strings.Contains(projects[0].Agents[0].OutOfUsage, "You've hit your usage limit.") {
+		t.Fatalf("scan missed real chat limit beside panel: OutOfUsage=%q", projects[0].Agents[0].OutOfUsage)
+	}
+	if _, err := HandoffOrchestrator(stateDir, dataDir, a, "claude", false); err != nil {
+		t.Fatalf("real chat limit beside panel was refused: %v", err)
+	}
+}
+
+// Item 3: ExecOrchestratorHandoff round-trips both success and OrchestratorBusyError
+// (including Loss) through its request/response files, and RunDetachedOrchestratorHandoff
+// invokes the helper binary with Setsid and decodes the response.
+func TestDetachedOrchestratorHandoffRoundTrip(t *testing.T) {
+	t.Run("ExecOrchestratorHandoff busy error with Loss", func(t *testing.T) {
+		m, stateDir, dataDir, workDir, _, _ := setupOrchHandoffTest(t, "tmux")
+		m.addPane(&handoffPane{id: "%1", sessionKey: "proj", session: "proj", window: "main", dir: workDir, pid: "101", cmd: "claude", box: "draft"})
+		_ = agent.WriteStages(filepath.Join(dataDir, "stages"), map[string]agent.Role{"%1": agent.Orchestrator})
+
+		reqPath := filepath.Join(dataDir, "handoff-req-1.json")
+		resPath := filepath.Join(dataDir, "handoff-res-1.json")
+		raw, _ := json.Marshal(orchHandoffRequest{
+			StateDir:  stateDir,
+			DataDir:   dataDir,
+			Agent:     agent.Agent{Kind: agent.KindClaude, PaneID: "%1", AgentPID: "101", Session: "proj", SessionKey: "proj", WindowName: "main", Path: workDir},
+			TargetCLI: "codex",
+		})
+		if err := os.WriteFile(reqPath, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := ExecOrchestratorHandoff(reqPath, resPath); err != nil {
+			t.Fatalf("ExecOrchestratorHandoff: %v", err)
+		}
+		if _, err := os.Stat(reqPath); !os.IsNotExist(err) {
+			t.Fatalf("request file was not removed: %v", err)
+		}
+		out, err := os.ReadFile(resPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var resp orchHandoffResponse
+		if err := json.Unmarshal(out, &resp); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(resp.BusyReason, "typed text") || !strings.Contains(resp.BusyLoss, "typed text") {
+			t.Fatalf("resp = %+v", resp)
+		}
+	})
+
+	t.Run("RunDetachedOrchestratorHandoff invokes helper and decodes response", func(t *testing.T) {
+		_, stateDir, dataDir, workDir, _, _ := setupOrchHandoffTest(t, "tmux")
+		helper := filepath.Join(t.TempDir(), "fake-agent-monitor")
+		script := "#!/bin/sh\n" +
+			"res=\"$5\"\n" +
+			"printf '%s' '{\"result\":{\"OldPane\":\"%1\",\"NewPane\":\"%9\",\"FromCLI\":\"claude\",\"ToCLI\":\"codex\",\"ResumeCmd\":\"cd /w && claude --resume x\"}}' > \"$res\"\n"
+		if err := os.WriteFile(helper, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		oldExe := handoffExecutable
+		handoffExecutable = func() (string, error) { return helper, nil }
+		t.Cleanup(func() { handoffExecutable = oldExe })
+
+		res, err := RunDetachedOrchestratorHandoff(stateDir, dataDir, agent.Agent{PaneID: "%1", Path: workDir}, "codex", false)
+		if err != nil {
+			t.Fatalf("RunDetachedOrchestratorHandoff: %v", err)
+		}
+		if res.NewPane != "%9" || res.ToCLI != "codex" || !strings.Contains(res.ResumeCmd, "claude --resume x") {
+			t.Fatalf("res = %+v", res)
+		}
+		if leftovers, _ := filepath.Glob(filepath.Join(dataDir, "handoff-res-*.json")); len(leftovers) != 0 {
+			t.Fatalf("result file not cleaned up: %v", leftovers)
+		}
+	})
 }

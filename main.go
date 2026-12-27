@@ -212,6 +212,21 @@ func run() {
 		return
 	}
 
+	// `handoff-orchestrator` runs an orchestrator handoff detached from the
+	// dashboard popup so closing the popup mid-switch cannot leave two
+	// orchestrators or none.
+	if cmd == "handoff-orchestrator" {
+		if len(os.Args) != 4 {
+			fmt.Fprintln(os.Stderr, "usage: agent-monitor handoff-orchestrator <req-file> <res-file>")
+			os.Exit(2)
+		}
+		if err := tmux.ExecOrchestratorHandoff(os.Args[2], os.Args[3]); err != nil {
+			fmt.Fprintln(os.Stderr, "agent-monitor:", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	// `hook` handles Claude Code, Antigravity, and Codex lifecycle hooks on stdin,
 	// writing per-pane/conversation state into STATE_DIR. It exits 0 so hook
 	// failures never block an agent turn.

@@ -276,9 +276,10 @@ agent conversations in those panes.
   `report` and every `watch` pass with something waiting or `typing` start it.
   - Typed only if, in two looks in a row: an agent CLI is in the pane's
     foreground; no tmux copy mode; the state (§3, as the dashboard resolves it)
-    is IDLE or DONE, or a WAITING older than a minute with an idle screen (no
-    hook fires when a question is dismissed with Esc; not for agy); and the
-    prompt is empty. A full scan must agree.
+    is IDLE or DONE (a panel beside a Codex chat is not read for it), or a
+    WAITING older than a minute with an idle screen (no hook fires when a
+    question is dismissed with Esc; not for agy); and the prompt is empty. A full
+    scan must agree.
   - The prompt is the text between the last two `─` borders, after `❯` (Claude),
     `›` (Codex) or `>` (agy). Codex 0.180 shades the box instead when it knows
     the terminal's background: a blank shaded row, `›` (not dim, as in messages

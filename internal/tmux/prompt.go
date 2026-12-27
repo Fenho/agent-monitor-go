@@ -246,6 +246,43 @@ func chatSide(lines []line) ([]line, bool) {
 	return left, true
 }
 
+// withoutPanel cuts the panel beside a Codex chat (see chatSide) off the plain
+// end of its screen: a file there can hold the words Codex shows while it works
+// or asks. The bar runs up from the last row; scrollback above it has none. If
+// the chat's "›" isn't left of the bar, nothing is cut.
+func withoutPanel(tail string) string {
+	rows := strings.Split(strings.TrimRight(tail, "\n "), "\n")
+	last := rows[len(rows)-1]
+	for at, r := range last {
+		if r != '│' {
+			continue
+		}
+		col, cut, prompt := lipgloss.Width(last[:at]), slices.Clone(rows), false
+		for i := len(rows) - 1; i >= 0; i-- {
+			left, ok := leftOf(rows[i], col)
+			if !ok {
+				break
+			}
+			cut[i] = left
+			prompt = prompt || strings.HasPrefix(left, "›")
+		}
+		if prompt {
+			return strings.Join(cut, "\n")
+		}
+	}
+	return tail
+}
+
+// leftOf is row up to the bar at column col, if it has one there.
+func leftOf(row string, col int) (string, bool) {
+	for at, r := range row {
+		if r == '│' && lipgloss.Width(row[:at]) == col {
+			return row[:at], true
+		}
+	}
+	return "", false
+}
+
 // usageNotice: l is what Codex prints right above its box when usage is low, at
 // the right edge: "⚠ 5h limit: 18% left · …". It takes the place of the blank row,
 // and a menu takes its place. Menus and titles are indented by 2.

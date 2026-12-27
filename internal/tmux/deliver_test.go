@@ -286,6 +286,27 @@ func TestCodexPanelBesideChat(t *testing.T) {
 	}
 }
 
+// The file beside the chat can hold the words Codex shows while it works or asks.
+func TestCodexPanelTextIsNotItsState(t *testing.T) {
+	for _, words := range []string{"esc to interrupt", "Would you like to run the following command?"} {
+		r := newCodexRig(t)
+		draw := r.m.draw
+		r.m.draw = func(box, foot string) string {
+			return strings.ReplaceAll(withPanel(draw(box, foot), panelIdle), "row of the file", words)
+		}
+		r.report("%2", "it works")
+		r.steps(5)
+		r.wantSent("[report] w2 done: it works")
+	}
+	for name, chat := range map[string]string{"working": "• Working (12s • esc to interrupt)\n\n" + shadedBox(codexHint, shadedFoot), "question": shadedQuestion} {
+		r := newCodexRig(t)
+		r.m.screen = withPanel(chat, panelIdle)
+		r.report("%2", "it works")
+		r.steps(5)
+		r.wantHeld(name + " beside the panel")
+	}
+}
+
 func TestCodexShadedDraftHoldsReport(t *testing.T) {
 	r := newCodexRig(t)
 	r.m.box = "half a draft"

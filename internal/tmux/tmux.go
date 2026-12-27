@@ -587,7 +587,7 @@ func scan(m Mux, stateDir, dataDir string, readOnly bool, reports resumeCache) (
 // paneState classifies an agent by the end of its screen.
 func paneState(kind agent.Kind, tail string) state.State {
 	if kind == agent.KindCodex {
-		return state.FromCodexPane(tail)
+		return state.FromCodexPane(withoutPanel(tail))
 	}
 	return state.FromPane(tail)
 }

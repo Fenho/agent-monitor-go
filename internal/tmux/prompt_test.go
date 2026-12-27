@@ -7,6 +7,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/Fenho/agent-monitor-go/internal/agent"
+	"github.com/Fenho/agent-monitor-go/internal/state"
 )
 
 // Screens as the CLIs draw them (Claude Code 2.1.358, Codex 0.179, agy 1.6.4,
@@ -287,6 +288,41 @@ func TestPromptEmptyCodexPanel(t *testing.T) {
 	b, _ := findBox(agent.KindCodex, parseStyled(withPanel(shadedScreen("[report] w2 done:\n  it works", shadedFoot), panelIdle)))
 	if !b.holdsOnly("[report] w2 done: it works") {
 		t.Errorf("wrapped report reads as %q", b.text())
+	}
+}
+
+// What a file beside the chat says is not what Codex is doing.
+func TestCodexStateIgnoresPanel(t *testing.T) {
+	const working = "• Working (12s • esc to interrupt)\n\n"
+	const old = "old shell line\nanother\n"
+	free := shadedScreen(codexHint, shadedFoot)
+	for _, c := range []struct {
+		name, chat, file, hint, over string
+		want                         state.State
+	}{
+		{"timer in the file", free, "esc to interrupt", panelIdle, "", state.Idle},
+		{"timer in the file, under scrollback", free, "esc to interrupt", panelIdle, old, state.Idle},
+		{"timer in the file, panel focused", free, "esc to interrupt", panelFocused, old, state.Idle},
+		{"command question in the file", free, "Would you like to run the following command?", panelIdle, "", state.Idle},
+		{"edit question in the file", free, "Would you like to make the following edits?", panelIdle, "", state.Idle},
+		{"spinner in the file", free, "✢ Baking… (12s · ↓ 1k tokens)", panelIdle, "", state.Idle},
+		{"footer hint in the panel", free, "x", panelIdle + " · esc to cancel", "", state.Idle},
+		{"chat working", working + shadedBox(codexHint, shadedFoot), "x", panelIdle, old, state.Thinking},
+		{"chat asking", shadedQuestion, "x", panelIdle, old, state.Waiting},
+		{"task list on the left, chat working on the right", "  › ○ a task\n    Ready\n\n", "• Working (12s • esc to interrupt)", "", "", state.Thinking},
+	} {
+		screen := strings.ReplaceAll(withPanel(c.chat, c.hint), "a │ row of the file", c.file)
+		var plain strings.Builder
+		for _, l := range parseStyled(screen) {
+			plain.WriteString(l.String() + "\n")
+		}
+		if got := paneState(agent.KindCodex, c.over+plain.String()); got != c.want {
+			t.Errorf("%s: state = %s, want %s", c.name, got.Name(), c.want.Name())
+		}
+	}
+	// No panel: a table in the reply hides nothing.
+	if got := paneState(agent.KindCodex, "› hi\n\n│ a │ esc to interrupt │\n\n› \n\n  Model low\n"); got != state.Thinking {
+		t.Errorf("table: state = %s", got.Name())
 	}
 }
 

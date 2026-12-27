@@ -159,7 +159,7 @@ func TestProgressGroupsOrderAndEmptyGroupsHidden(t *testing.T) {
 
 func TestProgressNeedsYouWithoutNoteReasonInPlainWords(t *testing.T) {
 	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
-	m := Model{w: 100, h: 40, progress: &progressView{}}
+	m := Model{w: 100, h: 60, progress: &progressView{}}
 	qs := []agent.Project{
 		{
 			Session:    "calm",
@@ -172,6 +172,29 @@ func TestProgressNeedsYouWithoutNoteReasonInPlainWords(t *testing.T) {
 			Agents:     []agent.Agent{{PaneID: "%2", Label: "secret-code-1", State: state.Waiting, StateSince: now.Add(-2 * time.Minute)}},
 		},
 		{
+			Session:    "blocked",
+			SessionKey: "blocked",
+			Agents: []agent.Agent{
+				{PaneID: "%2a", State: state.Idle, StateSince: now.Add(-2 * time.Minute), Report: &agent.Report{Task: "blk-1", Status: agent.StatusBlocked}},
+				{PaneID: "%2b", State: state.Waiting, StateSince: now.Add(-2 * time.Minute)},
+			},
+		},
+		{
+			Session:    "stopped-one",
+			SessionKey: "stopped-one",
+			Agents: []agent.Agent{
+				{PaneID: "%5", State: state.Idle, StateSince: now.Add(-2 * time.Minute), Report: &agent.Report{Task: "halfway-1"}},
+			},
+		},
+		{
+			Session:    "stopped-two",
+			SessionKey: "stopped-two",
+			Agents: []agent.Agent{
+				{PaneID: "%6", State: state.Idle, StateSince: now.Add(-2 * time.Minute), Report: &agent.Report{Task: "halfway-2"}},
+				{PaneID: "%7", State: state.Idle, StateSince: now.Add(-2 * time.Minute), Report: &agent.Report{Task: "halfway-3"}},
+			},
+		},
+		{
 			Session:    "ready",
 			SessionKey: "ready",
 			Agents: []agent.Agent{
@@ -180,26 +203,33 @@ func TestProgressNeedsYouWithoutNoteReasonInPlainWords(t *testing.T) {
 			},
 		},
 	}
-	// Notes don't set Waiting: "me" (ready even has a stale Next for agent).
+	// Notes don't set Waiting: "me" (ready even has a stale Next for agent and trailing period on goal).
 	notes := map[string]agent.Progress{
-		"ready": {Goal: "ship the brochure", Waiting: "agent", Next: "Keep drafting"},
+		"ready": {Goal: "ship the brochure.", Waiting: "agent", Next: "Keep drafting", Updated: now.Add(-time.Hour)},
 	}
 	m.fillProgress(qs, notes, nil, now)
 	got := ansi.Strip(m.View())
 
-	// Both asking and ready are under NEEDS YOU, before MOVING WITHOUT YOU (calm).
-	iAsking := strings.Index(got, "asking")
-	iReady := strings.Index(got, "ready")
+	// All NEEDS YOU projects appear before MOVING WITHOUT YOU (calm).
 	iMoving := strings.Index(got, "MOVING WITHOUT YOU")
-	if !(iAsking >= 0 && iReady >= 0 && iAsking < iMoving && iReady < iMoving) {
-		t.Fatalf("expected asking and ready before MOVING WITHOUT YOU:\n%s", got)
+	for _, name := range []string{"asking", "blocked", "stopped-one", "stopped-two", "ready"} {
+		if idx := strings.Index(got, name); idx < 0 || idx > iMoving {
+			t.Fatalf("expected %s before MOVING WITHOUT YOU:\n%s", name, got)
+		}
 	}
-	for _, want := range []string{"→ An agent has a question", "→ 2 finished pieces to check"} {
+	for _, want := range []string{
+		"→ An agent has a question",
+		"→ 2 agents have questions",
+		"→ An agent stopped before finishing",
+		"→ 2 agents stopped before finishing",
+		"→ 2 finished pieces to check",
+		"ship the brochure",
+	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("missing %q in:\n%s", want, got)
 		}
 	}
-	for _, bad := range []string{"secret-code-1", "feat-alpha", "feat-beta", "Keep drafting"} {
+	for _, bad := range []string{"secret-code-1", "feat-alpha", "feat-beta", "halfway-1", "blk-1", "Keep drafting", "brochure."} {
 		if strings.Contains(got, bad) {
 			t.Fatalf("unexpected %q in:\n%s", bad, got)
 		}
@@ -209,8 +239,10 @@ func TestProgressNeedsYouWithoutNoteReasonInPlainWords(t *testing.T) {
 func TestProgressOldIdleAgentSitsUnderQuietOnOneLine(t *testing.T) {
 	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.Local)
 	old := time.Date(2026, 12, 2, 10, 0, 0, 0, time.Local)
+	yesterday := time.Date(2026, 12, 26, 18, 0, 0, 0, time.Local)
+	today := time.Date(2026, 12, 27, 11, 15, 0, 0, time.Local)
 	m := Model{
-		w: 100, h: 40,
+		w: 120, h: 60,
 		progress: &progressView{},
 		stages:   map[string]agent.Role{"%1": agent.Orchestrator},
 	}
@@ -225,43 +257,129 @@ func TestProgressOldIdleAgentSitsUnderQuietOnOneLine(t *testing.T) {
 				{PaneID: "%3", State: state.Idle, StateSince: old, LastChange: old, Report: &agent.Report{Task: "stale-task"}},
 			},
 		},
+		{
+			Session:    "old-me",
+			SessionKey: "old-me",
+		},
+		{
+			Session:    "old-other",
+			SessionKey: "old-other",
+		},
+		{
+			Session:    "old-done",
+			SessionKey: "old-done",
+			Agents: []agent.Agent{
+				{PaneID: "%4", State: state.Idle, StateSince: old, LastChange: old, Report: &agent.Report{Task: "old-piece", Status: agent.StatusDone, TS: old}},
+			},
+		},
+		{
+			Session:    "quiet-today",
+			SessionKey: "quiet-today",
+			Agents:     []agent.Agent{{PaneID: "%5", State: state.Idle, StateSince: today}},
+		},
+		{
+			Session:    "quiet-yest",
+			SessionKey: "quiet-yest",
+			Agents:     []agent.Agent{{PaneID: "%6", State: state.Idle, StateSince: yesterday}},
+		},
+		{
+			Session:    "live-work",
+			SessionKey: "live-work",
+			Agents:     []agent.Agent{{PaneID: "%7", State: state.Thinking, StateSince: old}},
+		},
+		{
+			Session:    "live-ask",
+			SessionKey: "live-ask",
+			Agents:     []agent.Agent{{PaneID: "%8", State: state.Waiting, StateSince: old}},
+		},
 	}
 	notes := map[string]agent.Progress{
 		"windmill": {
-			Goal: "deciding whether to restore it",
-			Milestones: []agent.Milestone{
-				{Text: "check timber"},
-			},
+			Goal:       "deciding whether to restore it.",
+			Updated:    old,
+			Milestones: []agent.Milestone{{Text: "check timber"}},
+		},
+		"old-me": {
+			Goal:    "review the draft.",
+			Waiting: "me",
+			Next:    "Read it",
+			Updated: old,
+		},
+		"old-other": {
+			Goal:    "wait for council.",
+			Waiting: "other: council",
+			Next:    "Call them",
+			Updated: old,
+		},
+		"old-done": {
+			Goal:    "old finished work.",
+			Updated: old,
+		},
+		"quiet-today": {
+			Goal:    "board games.",
+			Updated: today,
+		},
+		"quiet-yest": {
+			Goal:    "garden shed.",
+			Updated: yesterday,
+		},
+		"live-work": {
+			Goal:    "active work.",
+			Updated: old,
+		},
+		"live-ask": {
+			Goal:    "active question.",
+			Updated: old,
 		},
 	}
 	m.fillProgress(qs, notes, nil, now)
 	got := ansi.Strip(m.View())
 
-	if strings.Contains(got, "NEEDS YOU") {
-		t.Fatalf("old idle agent should not put project in NEEDS YOU:\n%s", got)
+	iNeeds := strings.Index(got, "NEEDS YOU")
+	iMoving := strings.Index(got, "MOVING WITHOUT YOU")
+	iQuiet := strings.Index(got, "QUIET")
+	if !(0 <= iNeeds && iNeeds < iMoving && iMoving < iQuiet) {
+		t.Fatalf("unexpected group layout:\n%s", got)
 	}
-	if !strings.Contains(got, "QUIET") {
-		t.Fatalf("expected QUIET group:\n%s", got)
+	if strings.Contains(got, "WAITING ON OTHERS") {
+		t.Fatalf("old waiting-on-others should move to QUIET:\n%s", got)
 	}
-	// Sits on one line with goal and date, no steps or arrow.
-	foundLine := false
-	for _, line := range strings.Split(got, "\n") {
-		if strings.Contains(line, "windmill") {
-			if foundLine {
-				t.Fatalf("windmill should take one line:\n%s", got)
-			}
-			foundLine = true
-			if !strings.Contains(line, "deciding whether to restore it, no work since 2 Dec") {
-				t.Fatalf("unexpected quiet line %q", line)
+	// Working agent and live-asking agent are never quiet.
+	if iAsk := strings.Index(got, "live-ask"); !(iAsk > iNeeds && iAsk < iMoving) {
+		t.Fatalf("live-ask should be under NEEDS YOU:\n%s", got)
+	}
+	if iWork := strings.Index(got, "live-work"); !(iWork > iMoving && iWork < iQuiet) {
+		t.Fatalf("live-work should be under MOVING WITHOUT YOU:\n%s", got)
+	}
+	// Old idle, old me, old other, old finished, and recent quiet all sit under QUIET on one line, with final period dropped.
+	wantQuiet := map[string]string{
+		"windmill":    "deciding whether to restore it, no work since 2 Dec",
+		"old-me":      "review the draft, no work since 2 Dec",
+		"old-other":   "wait for council, no work since 2 Dec",
+		"old-done":    "old finished work, no work since 2 Dec",
+		"quiet-today": "board games, last worked on today",
+		"quiet-yest":  "garden shed, last worked on yesterday",
+	}
+	for name, wantText := range wantQuiet {
+		if idx := strings.Index(got, name); idx < iQuiet {
+			t.Fatalf("%s should be under QUIET:\n%s", name, got)
+		}
+		matches := 0
+		for _, line := range strings.Split(got, "\n") {
+			if strings.Contains(line, name) {
+				matches++
+				if !strings.Contains(line, wantText) {
+					t.Fatalf("%s line = %q, want %q", name, line, wantText)
+				}
 			}
 		}
+		if matches != 1 {
+			t.Fatalf("%s should take one line, got %d:\n%s", name, matches, got)
+		}
 	}
-	if !foundLine {
-		t.Fatalf("missing windmill line:\n%s", got)
-	}
-	for _, bad := range []string{"check timber", "stale-task", "●", "→"} {
+	for _, bad := range []string{"check timber", "stale-task", "old-piece", ".,", "Read it", "Call them"} {
 		if strings.Contains(got, bad) {
-			t.Fatalf("quiet project should not show %q:\n%s", bad, got)
+			t.Fatalf("unexpected %q in:\n%s", bad, got)
 		}
 	}
 }
@@ -399,6 +517,19 @@ func TestProgressStepsWrapBetweenStepsAnd80Columns(t *testing.T) {
 			t.Fatalf("step %q was split or missing:\n%s", step, plain)
 		}
 	}
+	// No goal, step, or arrow text is lost when wrapping at 80 columns.
+	collapsed := strings.Join(strings.Fields(strings.NewReplacer("▸", " ", "│", " ").Replace(plain)), " ")
+	for _, want := range []string{
+		"open the orchard to visitors",
+		"Listen to the draft tour and approve it",
+		"very-long-project-name-for-narrow-terminal-wrapping",
+		"a goal that is long enough to wrap cleanly at eighty columns without cutting anything",
+		"Follow up with the clerk next Tuesday morning before noon",
+	} {
+		if !strings.Contains(collapsed, want) {
+			t.Fatalf("text lost at 80 columns: missing %q in:\n%s", want, collapsed)
+		}
+	}
 }
 
 func TestProgressSessionsScrollingAndWidth(t *testing.T) {
@@ -408,7 +539,14 @@ func TestProgressSessionsScrollingAndWidth(t *testing.T) {
 		{Session: "Standing", SessionKey: "standing", Agents: []agent.Agent{{PaneID: "b", Kind: agent.KindAntigravity}}},
 		{Session: "Empty", SessionKey: "empty"},
 	}
-	m.fillProgress(qs, map[string]agent.Progress{"solo": {Goal: strings.Repeat("界", 220), Waiting: "me", Next: "Check"}}, nil, time.Now())
+	m.fillProgress(qs, map[string]agent.Progress{
+		"solo": {
+			Goal:       strings.Repeat("界", 220),
+			Waiting:    "me",
+			Next:       "Check the wrapped arrow text completely",
+			Milestones: []agent.Milestone{{Text: "first step"}, {Text: "second step"}},
+		},
+	}, nil, time.Now())
 	if !strings.Contains(ansi.Strip(m.View()), "▸ Empty") {
 		t.Fatal(ansi.Strip(m.View()))
 	}
@@ -417,13 +555,23 @@ func TestProgressSessionsScrollingAndWidth(t *testing.T) {
 	if !strings.Contains(ansi.Strip(m.View()), "▸ Solo") {
 		t.Fatal(ansi.Strip(m.View()))
 	}
+	var seen strings.Builder
 	for range 12 {
-		for _, line := range strings.Split(m.View(), "\n") {
+		v := m.View()
+		seen.WriteString(ansi.Strip(v))
+		seen.WriteByte('\n')
+		for _, line := range strings.Split(v, "\n") {
 			if ansi.StringWidth(line) > 80 {
 				t.Fatalf("line wider than 80 (%d): %q", ansi.StringWidth(line), ansi.Strip(line))
 			}
 		}
 		m.progressKey("j")
+	}
+	// Scrolling reaches the steps and arrow of the tall block.
+	for _, want := range []string{"● first step", "○ second step", "Check the wrapped arrow text completely"} {
+		if !strings.Contains(seen.String(), want) {
+			t.Fatalf("scrolling missed %q", want)
+		}
 	}
 	m.h = 50
 	plain := ansi.Strip(m.View())
@@ -431,5 +579,11 @@ func TestProgressSessionsScrollingAndWidth(t *testing.T) {
 		if strings.Count(plain, q.Session) != 1 {
 			t.Fatal(plain)
 		}
+	}
+	if got := strings.Count(plain, "界"); got != 220 {
+		t.Fatalf("goal text lost: got %d runes, want 220", got)
+	}
+	if !strings.Contains(plain, "Check the wrapped arrow text completely") {
+		t.Fatalf("arrow text lost:\n%s", plain)
 	}
 }

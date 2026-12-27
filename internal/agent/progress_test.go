@@ -128,6 +128,7 @@ func TestProgressMilestoneRenameKeepsEvidenceAndLoadsSavedNotes(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, id+".json"), []byte(saved), 0600); err != nil {
 		t.Fatal(err)
 	}
+	var origDone time.Time
 	renameAt := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
 	if err := WithProgress(root, func(b *Book) error {
 		p, ok := b.Notes[id]
@@ -137,18 +138,9 @@ func TestProgressMilestoneRenameKeepsEvidenceAndLoadsSavedNotes(t *testing.T) {
 		if p.Goal != "open the orchard to visitors" || !p.Suggested || len(p.Milestones) != 2 {
 			t.Fatalf("unexpected loaded note: %+v", p)
 		}
-		origDone := p.Milestones[0].Done
+		origDone = p.Milestones[0].Done
 		if err := p.Edit([]string{"milestone", "rename", "1", "paths", "mapped"}, renameAt); err != nil {
 			t.Fatal(err)
-		}
-		if p.Milestones[0].Text != "paths mapped" {
-			t.Fatalf("text = %q", p.Milestones[0].Text)
-		}
-		if !p.Milestones[0].Done.Equal(origDone) || p.Milestones[0].Evidence != "PR #12 merged" {
-			t.Fatalf("rename lost done/evidence: %+v", p.Milestones[0])
-		}
-		if !p.Updated.Equal(renameAt) {
-			t.Fatalf("updated = %v, want %v", p.Updated, renameAt)
 		}
 		if err := p.Edit([]string{"milestone", "rename", "1"}, renameAt); err == nil {
 			t.Fatal("expected error for missing text")
@@ -158,6 +150,25 @@ func TestProgressMilestoneRenameKeepsEvidenceAndLoadsSavedNotes(t *testing.T) {
 		}
 		_, err := b.Save(id, p)
 		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Reload from disk and verify the rename persisted with done date and evidence intact.
+	if err := WithProgress(root, func(b *Book) error {
+		p, ok := b.Notes[id]
+		if !ok {
+			t.Fatalf("reloaded note missing: %+v", b.Notes)
+		}
+		if p.Milestones[0].Text != "paths mapped" {
+			t.Fatalf("reloaded text = %q", p.Milestones[0].Text)
+		}
+		if !p.Milestones[0].Done.Equal(origDone) || p.Milestones[0].Evidence != "PR #12 merged" {
+			t.Fatalf("reloaded rename lost done/evidence: %+v", p.Milestones[0])
+		}
+		if !p.Updated.Equal(renameAt) {
+			t.Fatalf("reloaded updated = %v, want %v", p.Updated, renameAt)
+		}
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}

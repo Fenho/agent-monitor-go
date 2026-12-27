@@ -73,38 +73,39 @@ type block struct {
 	quietNote string
 }
 
-func age(now, at time.Time) string {
-	if at.IsZero() {
-		return "unknown"
-	}
-	d := max(now.Sub(at), 0)
-	if d >= 24*time.Hour {
-		return fmt.Sprintf("%dd", int(d.Hours()/24))
-	}
-	return agent.Dur(d)
-}
-
 func quietSince(now, at time.Time) string {
 	if at.IsZero() {
 		return "no recent work"
 	}
-	d := max(now.Sub(at), 0)
-	if d < 24*time.Hour {
-		return "no work for " + age(now, at)
+	day := func(t time.Time) time.Time {
+		y, mo, d := t.Date()
+		return time.Date(y, mo, d, 0, 0, 0, 0, time.UTC)
 	}
-	atL, nowL := at.Local(), now.Local()
-	if atL.Year() == nowL.Year() {
+	nowL, atL := now.Local(), at.Local()
+	days := int(day(nowL).Sub(day(atL)).Hours() / 24)
+	switch {
+	case days <= 0:
+		return "last worked on today"
+	case days == 1:
+		return "last worked on yesterday"
+	case atL.Year() == nowL.Year():
 		return "no work since " + atL.Format("2 Jan")
+	default:
+		return "no work since " + atL.Format("2 Jan 2006")
 	}
-	return "no work since " + atL.Format("2 Jan 2006")
 }
 
-func boardReason(questions, finished int) string {
+func boardReason(questions, stopped, finished int) string {
 	var parts []string
 	if questions == 1 {
 		parts = append(parts, "An agent has a question")
 	} else if questions > 1 {
 		parts = append(parts, fmt.Sprintf("%d agents have questions", questions))
+	}
+	if stopped == 1 {
+		parts = append(parts, "An agent stopped before finishing")
+	} else if stopped > 1 {
+		parts = append(parts, fmt.Sprintf("%d agents stopped before finishing", stopped))
 	}
 	if finished == 1 {
 		parts = append(parts, "1 finished piece to check")
@@ -125,11 +126,13 @@ func maxTime(ts ...time.Time) time.Time {
 }
 
 func (m Model) projectBlock(q agent.Project, p agent.Progress, rows []agent.Finish, now time.Time) block {
+	goal := strings.TrimSpace(strings.TrimSuffix(agent.Line(p.Goal), "."))
 	b := block{
 		project:   q,
 		name:      agent.Line(q.Session),
 		suggested: p.Suggested,
-		goal:      cmp.Or(agent.Line(p.Goal), "no goal yet"),
+		goal:      cmp.Or(goal, "no goal yet"),
+		activity:  p.Updated,
 	}
 	for _, r := range rows {
 		if r.At.After(b.activity) {
@@ -157,8 +160,8 @@ func (m Model) projectBlock(q agent.Project, p agent.Progress, rows []agent.Fini
 
 	var orch *agent.Agent
 	targetPriority := 0 // 3: asking/blocked, 2: finished/ready, 1: recent unreported worker
-	questions, finished := 0, 0
-	working := false
+	questions, stopped, finished := 0, 0, 0
+	working, askingNow := false, false
 
 	for _, a := range q.Agents {
 		if detached(a) || m.isShipped(a.PaneID) {
@@ -185,6 +188,7 @@ func (m Model) projectBlock(q agent.Project, p agent.Progress, rows []agent.Fini
 				working = true
 			case state.Waiting:
 				questions++
+				askingNow = true
 				if targetPriority < 3 {
 					b.target, targetPriority = &aCopy, 3
 				}
@@ -195,6 +199,7 @@ func (m Model) projectBlock(q agent.Project, p agent.Progress, rows []agent.Fini
 				working = true
 			case a.State == state.Waiting:
 				questions++
+				askingNow = true
 				if targetPriority < 3 {
 					b.target, targetPriority = &aCopy, 3
 				}
@@ -213,8 +218,8 @@ func (m Model) projectBlock(q agent.Project, p agent.Progress, rows []agent.Fini
 				if targetPriority < 2 {
 					b.target, targetPriority = &aCopy, 2
 				}
-			case a.Report != nil && a.Report.Status == "" && !aAct.IsZero() && now.Sub(aAct) < quietAfter:
-				questions++
+			case a.Report != nil && a.Report.Status == "" && (aAct.IsZero() || now.Sub(aAct) < quietAfter):
+				stopped++
 				if targetPriority < 1 {
 					b.target, targetPriority = &aCopy, 1
 				}
@@ -226,14 +231,23 @@ func (m Model) projectBlock(q agent.Project, p agent.Progress, rows []agent.Fini
 	}
 
 	waitingMe := p.Waiting == "me"
-	boardNeeds := questions > 0 || finished > 0
+	boardNeeds := questions > 0 || stopped > 0 || finished > 0
 	waitingOther := strings.HasPrefix(p.Waiting, "other:")
+	stale := !b.activity.IsZero() && now.Sub(b.activity) >= quietAfter
 
 	switch {
-	case waitingMe || boardNeeds:
+	case askingNow:
 		b.group = groupNeedsYou
 	case working:
-		b.group = groupMoving
+		if !stale && (waitingMe || boardNeeds) {
+			b.group = groupNeedsYou
+		} else {
+			b.group = groupMoving
+		}
+	case stale:
+		b.group = groupQuiet
+	case waitingMe || boardNeeds:
+		b.group = groupNeedsYou
 	case waitingOther:
 		b.group = groupWaitingOnOthers
 	default:
@@ -243,16 +257,16 @@ func (m Model) projectBlock(q agent.Project, p agent.Progress, rows []agent.Fini
 	next := agent.Line(p.Next)
 	switch b.group {
 	case groupNeedsYou:
-		if waitingMe {
+		if waitingMe && !stale {
 			if next != "" {
 				b.arrow = next
 			} else if boardNeeds {
-				b.arrow = boardReason(questions, finished)
+				b.arrow = boardReason(questions, stopped, finished)
 			} else {
 				b.arrow = "Waiting on you"
 			}
 		} else {
-			b.arrow = boardReason(questions, finished)
+			b.arrow = boardReason(questions, stopped, finished)
 		}
 	case groupQuiet:
 		b.quietNote = quietSince(now, b.activity)

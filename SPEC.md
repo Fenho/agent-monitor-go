@@ -433,24 +433,32 @@ reports, the workflow and the board are shared, behind one multiplexer seam.
 ## 4d. Project progress
 
 `p` opens the current backend's project overview (`WHERE THINGS STAND`) from
-the board snapshot. p/Esc returns. Projects are grouped in order: `NEEDS YOU`
-(note `waiting` is `me`, or a live non-standing agent has a question or
-finished work on the board), `MOVING WITHOUT YOU` (a non-standing agent is
-thinking), `WAITING ON OTHERS` (note `waiting` starts with `other:`), and
-`QUIET` (none of those; an old idle agent alone does not make a project need
-you). Empty groups are hidden. Within each group, projects sort by newest
-state change, accepted non-plan scorecard entry or completed milestone;
-unknown activity sorts last. Each non-quiet project shows its name (with `*`
-when `suggested` is on) and goal (`no goal yet` when unset), named steps
-(`✓` done, `●` first step not done, `○` later steps; wrapped between steps,
-nothing invented when there are no steps), and a `→` line (the note's `next`,
-or plain-words board counts such as `An agent has a question` / `2 finished
+the board snapshot. p/Esc returns. Projects are grouped in order: `NEEDS YOU`,
+`MOVING WITHOUT YOU`, `WAITING ON OTHERS`, and `QUIET`. A project's activity
+is the newest of its agent activity, accepted non-plan scorecard entry,
+completed milestone, and note update. A project with a live working agent
+(`THINKING`) or an agent asking a question right now (`WAITING`) is never
+quiet (`WAITING` puts it in `NEEDS YOU`; `THINKING` puts it in `MOVING
+WITHOUT YOU` unless a fresh `NEEDS YOU` signal applies). Otherwise, any
+project whose activity is at least 7 days old goes to `QUIET`—including old
+`waiting: me` or `waiting: other:` notes, old finished work, and old idle
+agents. Among active (< 7 days or undated) projects: `NEEDS YOU` is `waiting:
+me` or a live non-standing agent with a question/blocked report, finished work,
+or a worker that stopped without reporting; `WAITING ON OTHERS` is `waiting`
+starting with `other:`; everything else (including an idle agent alone) is
+`QUIET`. Empty groups are hidden. Within each group, projects sort by newest
+activity; unknown activity sorts last. Each non-quiet project shows its name
+(with `*` when `suggested` is on) and goal (dropping any trailing period;
+`no goal yet` when unset), named steps (`✓` done, `●` first step not done,
+`○` later steps; wrapped between steps, nothing invented when there are no
+steps), and a `→` line (the note's `next`, or plain-words board counts such as
+`An agent has a question`, `An agent stopped before finishing`, or `2 finished
 pieces to check` when the board needs the user and `waiting` is not `me`).
-Quiet projects take one line with their goal and how long it has been (`no
-work since <date>` / `no work for <dur>` / `no recent work`). No task codes,
-finished-task lists, counts or progress bars appear on the screen. Enter
-prioritizes an asking agent over finished work, then the orchestrator, then
-the session.
+Quiet projects take one line with their goal and how long it has been (`last
+worked on today`, `last worked on yesterday`, `no work since <date>`, or
+`no recent work`). No task codes, finished-task lists, counts or progress bars
+appear on the screen. Enter prioritizes an asking agent over finished work,
+then a recent stopped worker, then the orchestrator, then the session.
 
 `progress` uses the same caller lookup as report, and supports `milestone
 rename N <text>` while keeping the milestone's done date and evidence.

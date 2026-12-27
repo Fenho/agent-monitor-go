@@ -252,7 +252,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}
 				}
 			}
-			if m.pendingSelect != "" && m.selectPane(m.pendingSelect) {
+			if m.pendingSelect != "" {
+				m.selectPane(m.pendingSelect)
 				m.pendingSelect = ""
 			}
 			m.clamp()
@@ -274,7 +275,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.nextRefresh()
 
 	case shippedMsg:
-		m.shipNote = msg.note
+		if msg.note != "" {
+			m.shipNote = msg.note
+		}
 		if msg.err != nil {
 			m.saveErr = msg.err
 			m.dropShipped(msg.pane)
@@ -285,10 +288,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.stages = agent.LoadStages(stagesPath(m.cfg)) // a handoff may have moved one since
 		delete(m.stages, msg.pane)
-		if err := agent.SaveStages(stagesPath(m.cfg), m.stages, m.livePanes()); err != nil {
-			m.saveErr = fmt.Errorf("saving stages: %w", err)
-			m.exit = nil
-			m.exiting = false
+		if !tmux.Moving(m.cfg.DataDir) {
+			if err := agent.SaveStages(stagesPath(m.cfg), m.stages, m.livePanes()); err != nil {
+				m.saveErr = fmt.Errorf("saving stages: %w", err)
+				m.exit = nil
+				m.exiting = false
+			}
 		}
 		m.seq = max(1, m.seq) + 1
 		if _, ok := m.shipped[msg.pane]; ok {
@@ -379,14 +384,18 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		c := exec.Command(m.cfg.Shell, "-ic", m.cfg.NotesCmd)
 		return m, tea.ExecProcess(c, func(err error) tea.Msg { return notesDoneMsg{err} })
 	case "left", "h":
+		m.pendingSelect = ""
 		m.clearSticky()
 		m.hmove(-1)
 	case "right", "l":
+		m.pendingSelect = ""
 		m.clearSticky()
 		m.hmove(1)
 	case "up", "k":
+		m.pendingSelect = ""
 		m.vmove(-1)
 	case "down", "j":
+		m.pendingSelect = ""
 		m.vmove(1)
 	case "f": // ships a worker; orchestrators and standing agents stay
 		if a := m.selectedAgent(); a != nil && a.PaneID != "" && !a.Background && m.roleOf(*a) == agent.Worker {

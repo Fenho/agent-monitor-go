@@ -565,10 +565,10 @@ an `> assigned: <pane_id>` line. Enter on an IN_PROGRESS task jumps to its agent
 ## 9. Key bindings (dashboard)
 
 Built: `h/l/←/→` within a row · `j/k/↑/↓` between rows · `Enter` jump ·
-`o` orchestrator · `s` standing · `f` ship worker (confirms) · `n` notes (`NOTES_CMD`) · `r` refresh · `q` quit.
+`o` orchestrator · `H` hand off orchestrator · `s` standing · `f` ship worker (confirms) · `n` notes (`NOTES_CMD`) · `u` usage · `p` progress · `r` refresh · `q` quit.
 
 Not yet built (keys to be reassigned where they clash): `x` block · `L` link ·
-send · `H` history · `t` tracker.
+send · history · `t` tracker.
 
 ## 10. Configuration
 

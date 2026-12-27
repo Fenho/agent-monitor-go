@@ -140,8 +140,8 @@ func TestHandoffListOpensAtOnceAndFillsUsage(t *testing.T) {
 	m := New(cfg)
 	m.w, m.h, m.loaded = 100, 30, true
 	m.projects = []agent.Project{{
-		Session: "finances",
-		Agents:  []agent.Agent{{PaneID: "%1", Kind: agent.KindCodex, Session: "finances", Label: "main"}},
+		Session: "demo",
+		Agents:  []agent.Agent{{PaneID: "%1", Kind: agent.KindCodex, Session: "demo", Label: "main"}},
 	}}
 	m.stages["%1"] = agent.Orchestrator
 	m.selectPane("%1")
@@ -156,7 +156,7 @@ func TestHandoffListOpensAtOnceAndFillsUsage(t *testing.T) {
 	}
 	// List opens at once with installed CLIs, already-known usage, and reading indicator.
 	before := ansi.Strip(m.View())
-	for _, want := range []string{"HAND OFF ORCHESTRATOR", "finances", "claude", "codex", "agy", "(current)", "77%", "reading usage…"} {
+	for _, want := range []string{"HAND OFF ORCHESTRATOR", "demo", "claude", "codex", "agy", "(current)", "77%", "reading usage…"} {
 		if !strings.Contains(before, want) {
 			t.Errorf("initial picker missing %q:\n%s", want, before)
 		}
@@ -228,8 +228,8 @@ func TestHandoffConfirmCancelAndResumeCommand(t *testing.T) {
 	m := New(cfg)
 	m.w, m.h, m.loaded = 120, 30, true
 	m.projects = []agent.Project{{
-		Session: "finances",
-		Agents:  []agent.Agent{{PaneID: "%1", Kind: agent.KindCodex, Session: "finances", Label: "main"}},
+		Session: "demo",
+		Agents:  []agent.Agent{{PaneID: "%1", Kind: agent.KindCodex, Session: "demo", Label: "main"}},
 	}}
 	m.stages["%1"] = agent.Orchestrator
 	m.selectPane("%1")

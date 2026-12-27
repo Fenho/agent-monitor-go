@@ -169,47 +169,52 @@ func paneOf(key string) string {
 
 // step looks at each orchestrator that has reports waiting, once, and gives it
 // the oldest if it is free. Its errors are about records, not panes.
+// Each waiting report acquires a shared move.lock for the duration of its
+// check and delivery so move/handoff waits at most one delivery rather than
+// across every session.
 func (d deliverer) step() error {
-	unlock, ok, err := lockMoveShared(d.dataDir)
-	if err != nil || !ok {
-		return err
-	}
-	defer unlock()
 	seen := map[string]bool{}
 	for _, key := range waitingReports(d.dataDir) {
-		r := agent.ReadReport(agent.ReportsDir(d.dataDir), key)
-		if r == nil {
-			continue
+		unlock, ok, err := lockMoveShared(d.dataDir)
+		if err != nil || !ok {
+			return err
 		}
-		skey, _, err := mux.sessionOf(paneOf(key))
-		if err != nil || skey == "" { // the worker's pane closed after it reported
-			skey = r.SessionKey
-		}
-		orch, err := orchestratorOf(d.dataDir, skey, paneOf(key))
+		err = d.stepOne(key, seen)
+		unlock()
 		if err != nil {
-			if d.lost[key]++; d.lost[key] >= lostAfter {
-				if err := d.mark(key, agent.PendingWaiting, agent.PendingUnsent); err != nil {
-					return err
-				}
-			}
-			continue
-		}
-		delete(d.lost, key)
-		if orch == "" {
-			if err := d.mark(key, agent.PendingWaiting, ""); err != nil {
-				return err
-			}
-			continue
-		}
-		if seen[orch] {
-			continue
-		}
-		seen[orch] = true
-		if err := d.offer(key, orch); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (d deliverer) stepOne(key string, seen map[string]bool) error {
+	r := agent.ReadReport(agent.ReportsDir(d.dataDir), key)
+	if r == nil {
+		return nil
+	}
+	skey, _, err := mux.sessionOf(paneOf(key))
+	if err != nil || skey == "" { // the worker's pane closed after it reported
+		skey = r.SessionKey
+	}
+	orch, err := orchestratorOf(d.dataDir, skey, paneOf(key))
+	if err != nil {
+		if d.lost[key]++; d.lost[key] >= lostAfter {
+			if err := d.mark(key, agent.PendingWaiting, agent.PendingUnsent); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	delete(d.lost, key)
+	if orch == "" {
+		return d.mark(key, agent.PendingWaiting, "")
+	}
+	if seen[orch] {
+		return nil
+	}
+	seen[orch] = true
+	return d.offer(key, orch)
 }
 
 // view is one look at an orchestrator.
@@ -393,7 +398,15 @@ func (d deliverer) send(key, orch, pid, conversation string) error {
 	if v := d.look(orch, conversation); v.pid != pid || !v.idle || !v.found || v.box.menu() || !v.box.holdsOnly(text) || mux.enter(orch, pid) != nil {
 		return d.mark(key, agent.PendingTyping, agent.PendingUnsent)
 	}
-	return d.mark(key, agent.PendingTyping, "")
+	if err := d.mark(key, agent.PendingTyping, ""); err != nil {
+		return err
+	}
+	// Hold the shared move.lock briefly after Enter so the CLI's spinner or
+	// Thinking hook registers before a waiting orchestrator handoff re-checks it.
+	if keyDelay > 0 {
+		time.Sleep(keyDelay)
+	}
+	return nil
 }
 
 // reportLine is what the orchestrator reads about a record.

@@ -53,6 +53,7 @@ type OrchestratorHandoffResult struct {
 var (
 	handoffLockWait  = 5 * time.Second
 	handoffLockPoll  = 25 * time.Millisecond
+	handoffSettle    = 250 * time.Millisecond // pause between two readiness looks (hooks/spinner lag Enter)
 	lookPath         = exec.LookPath
 	waitOrchestrator = waitAgent
 )
@@ -89,18 +90,26 @@ func safeConversationID(id string) bool {
 }
 
 // InspectOrchestrator locates the orchestrator's current conversation file and
-// resume command without changing any state.
+// resume command without changing any state. It queries the live foreground
+// process when possible so preview and handoff execution agree.
 func InspectOrchestrator(a agent.Agent) OrchestratorInfo {
-	return inspectOrchestrator(a, a.AgentPID, "")
+	pid, cmd := a.AgentPID, ""
+	if a.PaneID != "" {
+		if fp, fc, err := mux.front(a.PaneID); err == nil && fp != "" {
+			pid, cmd = fp, fc
+		}
+	}
+	info, _ := inspectOrchestrator(a, pid, cmd)
+	return info
 }
 
-func inspectOrchestrator(a agent.Agent, pid, cmd string) OrchestratorInfo {
+func inspectOrchestrator(a agent.Agent, pid, cmd string) (info OrchestratorInfo, hookConvID string) {
 	kind := a.Kind
 	if k := classifyCmd(cmd); k != "" {
 		kind = k
 	}
 	pid = cmp.Or(pid, a.AgentPID)
-	info := OrchestratorInfo{
+	info = OrchestratorInfo{
 		Session:    a.Session,
 		SessionKey: keyOf(a),
 		Window:     a.WindowName,
@@ -112,15 +121,15 @@ func inspectOrchestrator(a agent.Agent, pid, cmd string) OrchestratorInfo {
 	switch kind {
 	case agent.KindClaude:
 		sid := ""
+		var cs claudeSession
 		if pid != "" {
-			var cs claudeSession
 			if data, err := os.ReadFile(filepath.Join(claudeDir(), "sessions", pid+".json")); err == nil && json.Unmarshal(data, &cs) == nil {
 				if cs.Cwd != "" {
 					info.Dir = cs.Cwd
 				}
 				sid = cs.SessionID
 			}
-			if sid == "" || cmd != "" {
+			if sid == "" || cs.ParkedJobID != "" || claudeAttach.MatchString(cmd) {
 				if cid := claudeSessionID(pid, cmd); cid != "" {
 					sid = cid
 				}
@@ -129,6 +138,7 @@ func inspectOrchestrator(a agent.Agent, pid, cmd string) OrchestratorInfo {
 		if sid == "" {
 			sid = a.SessionID
 		}
+		hookConvID = sid
 		if safeConversationID(sid) {
 			matches, _ := filepath.Glob(filepath.Join(claudeDir(), "projects", "*", sid+".jsonl"))
 			if p := newestReadableFile(matches); p != "" {
@@ -153,7 +163,7 @@ func inspectOrchestrator(a agent.Agent, pid, cmd string) OrchestratorInfo {
 		}
 		if match != "" && safeID.MatchString(match) {
 			home := envDir("CODEX_HOME", ".codex")
-			matches, _ := filepath.Glob(filepath.Join(home, "sessions", "*", "*", "*", "rollout-*"+match+"*.jsonl"))
+			matches, _ := filepath.Glob(filepath.Join(home, "sessions", "*", "*", "*", "rollout-*-"+match+"*.jsonl"))
 			if len(matches) > 0 {
 				// Rollout filenames start with an ISO timestamp, so the last sorted entry is newest.
 				for i := len(matches) - 1; i >= 0; i-- {
@@ -174,6 +184,7 @@ func inspectOrchestrator(a agent.Agent, pid, cmd string) OrchestratorInfo {
 			}
 		}
 		info.SessionID = sid
+		hookConvID = sid
 		if sid != "" && info.Dir != "" {
 			info.ResumeCmd = resumeCommand(agent.KindCodex, info.Dir, sid)
 		}
@@ -186,6 +197,7 @@ func inspectOrchestrator(a agent.Agent, pid, cmd string) OrchestratorInfo {
 			}
 		}
 		info.SessionID = sid
+		hookConvID = sid
 		if safeConversationID(sid) {
 			info.ConvFile = findAgyTranscript(antigravityDir(), sid)
 			if info.Dir != "" {
@@ -194,12 +206,13 @@ func inspectOrchestrator(a agent.Agent, pid, cmd string) OrchestratorInfo {
 		}
 
 	case agent.KindGemini:
+		hookConvID = info.SessionID
 		if info.Dir != "" {
 			info.ResumeCmd = resumeCommand(agent.KindGemini, info.Dir, info.SessionID)
 		}
 	}
 
-	return info
+	return info, hookConvID
 }
 
 func newestReadableFile(paths []string) string {
@@ -303,16 +316,15 @@ func checkOrchestratorReady(stateDir, orch, pid, cmd, conversation string) error
 		plain.WriteString(l.String() + "\n")
 	}
 	plainStr := plain.String()
-	convKey := ""
-	if kind == agent.KindAntigravity {
-		convKey = conversation
-	}
-	st, ts := state.ReadNewest(stateDir, strings.TrimPrefix(orch, "%"), convKey)
+	st, ts := state.ReadNewest(stateDir, strings.TrimPrefix(orch, "%"), conversation)
 	screen := paneState(kind, plainStr)
 	st, ts = resolveState(st, ts, screen)
 	if kind == agent.KindAntigravity && conversation != "" {
-		if agySummaries(antigravityDir())[conversation].status == "CASCADE_RUN_STATUS_WAITING_FOR_USER" {
+		switch agySummaries(antigravityDir())[conversation].status {
+		case "CASCADE_RUN_STATUS_WAITING_FOR_USER":
 			st = state.Waiting
+		case "CASCADE_RUN_STATUS_RUNNING":
+			st = state.Thinking
 		}
 	}
 	// The scan only runs usageLimitLine on workers, so check the orchestrator's
@@ -415,26 +427,35 @@ func HandoffOrchestrator(stateDir, dataDir string, a agent.Agent, targetCLI stri
 		return OrchestratorHandoffResult{}, err
 	}
 
-	info := inspectOrchestrator(a, pid, cmd)
+	info, hookConvID := inspectOrchestrator(a, pid, cmd)
 	info.Session = cmp.Or(session, info.Session)
 	info.SessionKey = cmp.Or(skey, info.SessionKey)
 	info.Window = window
 
 	if !force {
-		if err := checkOrchestratorReady(stateDir, a.PaneID, pid, cmd, info.SessionID); err != nil {
+		if err := checkOrchestratorReady(stateDir, a.PaneID, pid, cmd, hookConvID); err != nil {
 			return OrchestratorHandoffResult{}, err
+		}
+		// Require two consecutive ready looks separated briefly so a turn
+		// submitted just before Enter (by user or deliver) has time to show.
+		if handoffSettle > 0 {
+			time.Sleep(handoffSettle)
+			pid2, cmd2, err := mux.front(a.PaneID)
+			if err != nil {
+				return OrchestratorHandoffResult{}, err
+			}
+			if pid2 != pid {
+				return OrchestratorHandoffResult{}, &OrchestratorBusyError{Reason: "the orchestrator process changed while checking readiness"}
+			}
+			if err := checkOrchestratorReady(stateDir, a.PaneID, pid2, cmd2, hookConvID); err != nil {
+				return OrchestratorHandoffResult{}, err
+			}
 		}
 	}
 
 	dir := info.Dir
 	if dir == "" {
-		if dir, err = os.Getwd(); err != nil {
-			return OrchestratorHandoffResult{}, err
-		}
-		info.Dir = dir
-		if info.ResumeCmd == "" && info.SessionID != "" {
-			info.ResumeCmd = resumeCommand(cmp.Or(classifyCmd(cmd), a.Kind), dir, info.SessionID)
-		}
+		return OrchestratorHandoffResult{}, errors.New("cannot determine orchestrator working directory")
 	}
 
 	promptFile := filepath.Join(dataDir, "prompts", fmt.Sprintf("%s-orch-handoff-%s-%d.md",
@@ -480,6 +501,12 @@ func HandoffOrchestrator(stateDir, dataDir string, a agent.Agent, targetCLI stri
 		return OrchestratorHandoffResult{}, fmt.Errorf("%s did not start in %s window %q", targetCLI, mux.Name(), window)
 	}
 
+	newKey := strings.TrimPrefix(newPane, "%")
+	hadNewState := false
+	if stateDir != "" {
+		_, err := os.Stat(filepath.Join(stateDir, newKey))
+		hadNewState = err == nil
+	}
 	if err := agent.MovePane(dataDir, dataDir, stateDir, a.PaneID, newPane); err != nil {
 		_ = agent.MovePane(dataDir, dataDir, stateDir, newPane, a.PaneID)
 		if cerr := mux.close(newPane); cerr != nil {
@@ -487,6 +514,12 @@ func HandoffOrchestrator(stateDir, dataDir string, a agent.Agent, targetCLI stri
 		}
 		return OrchestratorHandoffResult{}, fmt.Errorf("moving records to %s (closed again): %w", newPane, err)
 	}
+	// Do not let the old agent's transient hook state or Codex thread binding
+	// stick to the brand-new CLI process.
+	if stateDir != "" && !hadNewState {
+		_ = os.Remove(filepath.Join(stateDir, newKey))
+	}
+	_ = agent.SetKV(filepath.Join(dataDir, "codex-sessions"), newPane, "")
 
 	res := OrchestratorHandoffResult{
 		OldPane:           a.PaneID,

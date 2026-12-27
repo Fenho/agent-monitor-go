@@ -302,6 +302,7 @@ func setupOrchHandoffTest(t *testing.T, backend string) (*orchFakeMux, string, s
 	oldDeliver := startDeliver
 	oldLockWait := handoffLockWait
 	oldLockPoll := handoffLockPoll
+	oldSettle := handoffSettle
 	oldKeyDelay := keyDelay
 	oldSubmit := submitDelay
 
@@ -316,6 +317,7 @@ func setupOrchHandoffTest(t *testing.T, backend string) (*orchFakeMux, string, s
 	startDeliver = func(b string) { delivered = append(delivered, b) }
 	handoffLockWait = 300 * time.Millisecond
 	handoffLockPoll = 5 * time.Millisecond
+	handoffSettle = 0
 	keyDelay = 0
 	submitDelay = 0
 
@@ -326,6 +328,7 @@ func setupOrchHandoffTest(t *testing.T, backend string) (*orchFakeMux, string, s
 		startDeliver = oldDeliver
 		handoffLockWait = oldLockWait
 		handoffLockPoll = oldLockPoll
+		handoffSettle = oldSettle
 		keyDelay = oldKeyDelay
 		submitDelay = oldSubmit
 	})
@@ -450,8 +453,12 @@ func TestOrchestratorHandoffMovesRoleRecordsAndWaitingReport(t *testing.T) {
 			if !strings.Contains(string(journal), " "+res.NewPane+" ORCHESTRATOR") || strings.Contains(string(journal), " "+oldPane+" ") {
 				t.Fatalf("stage-events not moved:\n%s", journal)
 			}
-			if kv := agent.ReadKV(filepath.Join(dataDir, "codex-sessions")); kv[res.NewPane] == "" || kv[oldPane] != "" {
-				t.Fatalf("codex-sessions not moved: %v", kv)
+			// Stale old-agent hook state and Codex thread binding are cleared, not stuck onto the new CLI.
+			if _, err := os.Stat(filepath.Join(stateDir, strings.TrimPrefix(res.NewPane, "%"))); !os.IsNotExist(err) {
+				t.Fatalf("old agent state file carried over to new pane: %v", err)
+			}
+			if kv := agent.ReadKV(filepath.Join(dataDir, "codex-sessions")); kv[res.NewPane] != "" || kv[oldPane] != "" {
+				t.Fatalf("stale codex-sessions entry remained: %v", kv)
 			}
 
 			// Waiting report now reaches the NEW orchestrator.
@@ -954,16 +961,17 @@ func TestOrchestratorHandoffTmuxCommands(t *testing.T) {
 	t.Setenv("HOME", home)
 	dataDir, stateDir, workDir := t.TempDir(), t.TempDir(), t.TempDir()
 
-	oldMux, oldWait, oldWatch, oldDeliver := mux, waitOrchestrator, startWatch, startDeliver
+	oldMux, oldWait, oldWatch, oldDeliver, oldSettle := mux, waitOrchestrator, startWatch, startDeliver, handoffSettle
 	Use(tmuxMux{})
 	waitOrchestrator = func(_ Mux, id string, kind agent.Kind) (string, bool) {
 		return "501", id == "%9" && kind == agent.KindCodex
 	}
 	startWatch = func() {}
 	startDeliver = func(string) {}
+	handoffSettle = 0
 	t.Cleanup(func() {
 		Use(oldMux)
-		waitOrchestrator, startWatch, startDeliver = oldWait, oldWatch, oldDeliver
+		waitOrchestrator, startWatch, startDeliver, handoffSettle = oldWait, oldWatch, oldDeliver, oldSettle
 	})
 
 	if err := agent.WriteStages(filepath.Join(dataDir, "stages"), map[string]agent.Role{"%1": agent.Orchestrator}); err != nil {
@@ -1025,12 +1033,13 @@ func TestOrchestratorHandoffRexCommands(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
 
-	oldWait, oldDeliver := waitOrchestrator, startDeliver
+	oldWait, oldDeliver, oldSettle := waitOrchestrator, startDeliver, handoffSettle
 	waitOrchestrator = func(_ Mux, id string, kind agent.Kind) (string, bool) {
 		return "75206", id == "block:new" && kind == agent.KindCodex
 	}
 	startDeliver = func(string) {}
-	t.Cleanup(func() { waitOrchestrator, startDeliver = oldWait, oldDeliver })
+	handoffSettle = 0
+	t.Cleanup(func() { waitOrchestrator, startDeliver, handoffSettle = oldWait, oldDeliver, oldSettle })
 
 	scrFile := filepath.Join(t.TempDir(), "screen.txt")
 	if err := os.WriteFile(scrFile, []byte(ohClaudeScreen("")), 0o644); err != nil {
@@ -1093,5 +1102,66 @@ func TestInstalledCLIs(t *testing.T) {
 	t.Cleanup(func() { lookPath = old })
 	if got := InstalledCLIs(); !slices.Equal(got, []string{"claude", "agy"}) {
 		t.Fatalf("InstalledCLIs = %v, want [claude agy]", got)
+	}
+}
+
+func TestOrchestratorHandoffClaudeSessionHookAndInspectMatchesLive(t *testing.T) {
+	m, stateDir, dataDir, workDir, _, _ := setupOrchHandoffTest(t, "tmux")
+	m.addPane(&handoffPane{id: "%1", sessionKey: "proj", session: "proj", window: "main", dir: workDir, pid: "101", cmd: "claude"})
+	if err := agent.WriteStages(filepath.Join(dataDir, "stages"), map[string]agent.Role{"%1": agent.Orchestrator}); err != nil {
+		t.Fatal(err)
+	}
+	// Claude session file exists, projects/ transcript does NOT exist yet,
+	// and a Thinking hook was filed under the session id (not the pane id).
+	sessDir := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "sessions")
+	_ = os.MkdirAll(sessDir, 0o755)
+	_ = os.WriteFile(filepath.Join(sessDir, "101.json"), []byte(`{"sessionId":"cl-live-1","cwd":"`+workDir+`"}`), 0o644)
+	if err := state.Write(stateDir, "cl-live-1", state.Thinking, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Agent struct has stale/empty AgentPID: InspectOrchestrator queries mux.front and matches live dir.
+	a := agent.Agent{Kind: agent.KindClaude, PaneID: "%1", Session: "proj", SessionKey: "proj", WindowName: "main"}
+	info := InspectOrchestrator(a)
+	if info.Dir != workDir || info.ConvFile != "" {
+		t.Fatalf("InspectOrchestrator = %+v, want Dir=%q ConvFile=\"\"", info, workDir)
+	}
+	// Handoff must see the Thinking hook filed under cl-live-1 and refuse!
+	_, err := HandoffOrchestrator(stateDir, dataDir, a, "codex", false)
+	var busy *OrchestratorBusyError
+	if !errors.As(err, &busy) || !strings.Contains(busy.Reason, "working") {
+		t.Fatalf("err = %v, want OrchestratorBusyError(working)", err)
+	}
+}
+
+func TestOrchestratorHandoffSettleCatchesLateTurnStart(t *testing.T) {
+	m, stateDir, dataDir, workDir, _, _ := setupOrchHandoffTest(t, "tmux")
+	handoffSettle = 40 * time.Millisecond
+	m.addPane(&handoffPane{id: "%1", sessionKey: "proj", session: "proj", window: "main", dir: workDir, pid: "101", cmd: "claude"})
+	if err := agent.WriteStages(filepath.Join(dataDir, "stages"), map[string]agent.Role{"%1": agent.Orchestrator}); err != nil {
+		t.Fatal(err)
+	}
+	// Turn starts 15ms after first look (during the settle pause).
+	go func() {
+		time.Sleep(15 * time.Millisecond)
+		_ = state.Write(stateDir, "1", state.Thinking, time.Now())
+	}()
+	a := agent.Agent{Kind: agent.KindClaude, PaneID: "%1", AgentPID: "101", Session: "proj", SessionKey: "proj", WindowName: "main", Path: workDir}
+	_, err := HandoffOrchestrator(stateDir, dataDir, a, "codex", false)
+	var busy *OrchestratorBusyError
+	if !errors.As(err, &busy) || !strings.Contains(busy.Reason, "working") {
+		t.Fatalf("err = %v, want OrchestratorBusyError(working)", err)
+	}
+}
+
+func TestOrchestratorHandoffRequiresDir(t *testing.T) {
+	m, stateDir, dataDir, _, _, _ := setupOrchHandoffTest(t, "tmux")
+	m.addPane(&handoffPane{id: "%1", sessionKey: "proj", session: "proj", window: "main", pid: "101", cmd: "claude"})
+	if err := agent.WriteStages(filepath.Join(dataDir, "stages"), map[string]agent.Role{"%1": agent.Orchestrator}); err != nil {
+		t.Fatal(err)
+	}
+	a := agent.Agent{Kind: agent.KindClaude, PaneID: "%1", AgentPID: "101", Session: "proj", SessionKey: "proj", WindowName: "main"}
+	if _, err := HandoffOrchestrator(stateDir, dataDir, a, "codex", false); err == nil || !strings.Contains(err.Error(), "working directory") {
+		t.Fatalf("err = %v, want working directory error", err)
 	}
 }

@@ -92,6 +92,10 @@ func (m Model) runOrchestratorHandoff(a agent.Agent, targetCLI string, force boo
 }
 
 func (m Model) startHandoff(a agent.Agent) (tea.Model, tea.Cmd) {
+	if m.shippingInFlight() {
+		m.saveErr = errors.New("finishing ship; press H again in a moment")
+		return m, nil
+	}
 	clis := m.installedCLIs()
 	if len(clis) == 0 {
 		m.saveErr = errors.New("no supported CLI (claude, codex, agy) found on PATH")
@@ -162,6 +166,7 @@ func (m Model) handoffKey(k string) (tea.Model, tea.Cmd) {
 		case "esc", "H":
 			m.handoff = nil
 		case "q":
+			m.handoff = nil
 			return m.quitOrWait(tea.Quit)
 		case "r":
 			return m, m.startUsage()
@@ -189,6 +194,7 @@ func (m Model) handoffKey(k string) (tea.Model, tea.Cmd) {
 		case "n", "esc":
 			m.handoff = nil
 		case "q":
+			m.handoff = nil
 			return m.quitOrWait(tea.Quit)
 		}
 		return m, nil
@@ -201,6 +207,7 @@ func (m Model) handoffKey(k string) (tea.Model, tea.Cmd) {
 		case "n", "esc":
 			m.handoff = nil
 		case "q":
+			m.handoff = nil
 			return m.quitOrWait(tea.Quit)
 		}
 		return m, nil
@@ -271,16 +278,22 @@ func (m Model) handoffScreen() string {
 				for _, l := range wrapPlain("Old conversation: "+v.info.ConvFile, max(20, w-2)) {
 					out = append(out, "  "+dimStyle.Render(l))
 				}
-				out = append(out, "  "+waitingStyle.Render(fmt.Sprintf("%s's provider will read the old conversation.", targetCLI)))
+				for _, l := range wrapPlain(fmt.Sprintf("%s's provider will read the old conversation.", targetCLI), max(20, w-2)) {
+					out = append(out, "  "+waitingStyle.Render(l))
+				}
 			} else {
-				out = append(out, "  "+waitingStyle.Render("No old conversation file found; the new agent will orient from plans and worker records."))
+				for _, l := range wrapPlain("No old conversation file found; the new agent will orient from plans and worker records.", max(20, w-2)) {
+					out = append(out, "  "+waitingStyle.Render(l))
+				}
 			}
 			out = append(out, "", footerStyle.Render("  y confirm   b back   n/Esc cancel   q quit"))
 		}
 
 	case handoffForceConfirm:
 		out = append(out, fmt.Sprintf("  Switch:  %s → %s", fromCLI, targetCLI), "")
-		out = append(out, "  "+errStyle.Render("Cannot hand off cleanly: "+agent.Line(v.busyWhy)+"."))
+		for _, l := range wrapPlain("Cannot hand off cleanly: "+agent.Line(v.busyWhy)+".", max(20, w-2)) {
+			out = append(out, "  "+errStyle.Render(l))
+		}
 		out = append(out, "  Hand off anyway? The old orchestrator pane will be replaced.", "")
 		out = append(out, footerStyle.Render("  y confirm anyway   n/Esc cancel   q quit"))
 

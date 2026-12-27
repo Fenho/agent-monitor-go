@@ -193,6 +193,17 @@ func shadeOf(l line) string {
 	return l[0].bg
 }
 
+// usageNotice: l is what Codex prints right above its box when usage is low, at
+// the right edge: "⚠ 5h limit: 18% left · …". It takes the place of the blank row,
+// and a menu takes its place. Menus and titles are indented by 2.
+// ponytail: in a pane too narrow to indent it by 10, reports wait.
+func usageNotice(l line) bool {
+	s := l.String()
+	text := strings.TrimLeft(s, " ")
+	return strings.HasPrefix(text, "⚠") && len(s)-len(text) >= 10 &&
+		!slices.ContainsFunc(l, func(c cell) bool { return c.bg != "" })
+}
+
 // findShaded finds a box drawn as a shaded block: a blank row, the prompt, a
 // blank row, then the footer. Codex shades the messages sent before and its
 // menus too. Those messages have a dim prompt character and no footer; a menu
@@ -212,7 +223,7 @@ func findShaded(lines []line, char rune) (inputBox, bool) {
 	}
 	top := first - 1
 	if top < 0 || !opens(lines[first], char) || lines[first][0].dim || shadeOf(lines[first]) != shade ||
-		shadeOf(lines[top]) != shade || !blank(top) || (top > 0 && !blank(top-1)) {
+		shadeOf(lines[top]) != shade || !blank(top) || (top > 0 && !blank(top-1) && !usageNotice(lines[top-1])) {
 		return inputBox{}, false
 	}
 	// tmux doesn't tell a shaded blank row from the unshaded one after a

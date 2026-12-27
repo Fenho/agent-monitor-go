@@ -40,6 +40,9 @@ const (
 	shadedSlashMenu = "\x1b[1m\x1b[38;2;0;0;46m\x1b[48;2;99;168;248m› /status   \x1b[0m\x1b[38;2;0;0;46m\x1b[48;2;99;168;248mshow usage\x1b[1m\n\x1b[0m  /exit      \x1b[2mexit\x1b[0m\n"
 )
 
+// lowUsage is what Codex prints right above its box when usage is low.
+var lowUsage = strings.Repeat(" ", 30) + "\x1b[33m⚠ 5h limit: 18% left · resets at 9:58 PM · /status\x1b[39m\n"
+
 func shadedBox(box, foot string) string {
 	return shade + "\n\x1b[1m›\x1b[0m" + shade + " " + box + "\n\n\x1b[39m\x1b[49m" + foot
 }
@@ -143,6 +146,17 @@ func TestPromptEmptyCodexShaded(t *testing.T) {
 		{"history search", shadedScreen(codexHint, "  Model low · ~/work\n  \x1b[2mreverse-i-search: \x1b[0m\n"), true, false},
 		{"slash menu", "• All done.\n\n" + shadedSlashMenu + shadedBox("/", shadedFoot), false, false},
 		{"help over an empty box", "  Keyboard shortcuts\n\n  /keymap customize\n" + shadedBox(codexHint, "  Model low · ~/work\n  ? / esc close\n"), false, false},
+		{"usage notice", "• All done.\n\n" + lowUsage + shadedBox(codexHint, shadedFoot), true, true},
+		{"usage notice at the top of the screen", lowUsage + shadedBox(codexHint, shadedFoot), true, true},
+		{"usage notice, Rex", strings.Replace(rexShaded(rexHint, shadedFoot), "done.\r\n\r\n", "done.\r\n\r\n\x1b[30C\x1b[0m\x1b[38;5;3m⚠ 5h limit: 18% left\x1b[0m\r\n", 1), true, true},
+		{"usage notice, typed text", "• All done.\n\n" + lowUsage + shadedBox("half a draft", shadedFoot), true, false},
+		{"usage notice under a hint", "  Local  \x1b[1m⌃x b\x1b[0;2m cycle\x1b[0m\n" + lowUsage + shadedBox(codexHint, shadedFoot), true, true},
+		{"usage notice under a reply", "• All done.\n" + lowUsage + shadedBox(codexHint, shadedFoot), true, true},
+		{"usage notice under a menu", "• All done.\n\n" + shadedSlashMenu + lowUsage + shadedBox(codexHint, shadedFoot), true, false},
+		{"usage notice over a menu", "• All done.\n\n" + lowUsage + shadedSlashMenu + shadedBox(codexHint, shadedFoot), false, false},
+		{"a warning at the left", "• All done.\n\n  ⚠ Something to read\n" + shadedBox(codexHint, shadedFoot), false, false},
+		{"other text at the right", "• All done.\n\n" + strings.Replace(lowUsage, "⚠ ", "", 1) + shadedBox(codexHint, shadedFoot), false, false},
+		{"a shaded warning", "• All done.\n\n\x1b[48;5;236m" + strings.TrimSuffix(lowUsage, "\n") + "\x1b[49m\n" + shadedBox(codexHint, shadedFoot), false, false},
 		{"shell mode", strings.Replace(shadedScreen("", shadedFoot), "›", "!", 1), false, false},
 		{"picker", shadedPicker, false, false},
 		{"question", shadedQuestion, false, false},

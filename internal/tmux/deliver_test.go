@@ -234,6 +234,27 @@ func TestCodexShadedBoxGetsReport(t *testing.T) {
 	}
 }
 
+func TestCodexUsageNoticeOverBox(t *testing.T) {
+	r := newCodexRig(t)
+	draw := r.m.draw
+	r.m.draw = func(box, foot string) string {
+		return strings.Replace(draw(box, foot), "done.\n\n", "done.\n\n  Local  ⌃x b cycle\n"+lowUsage, 1)
+	}
+	r.m.box = "half a draft"
+	r.report("%2", "it works")
+	r.steps(5)
+	r.wantHeld("draft under the usage notice")
+	if r.m.box != "half a draft" {
+		t.Errorf("draft = %q", r.m.box)
+	}
+	r.m.box = "" // sent
+	r.steps(5)
+	r.wantSent("[report] w2 done: it works")
+	if r.pending("2") != "" {
+		t.Errorf("pending = %q", r.pending("2"))
+	}
+}
+
 func TestCodexShadedDraftHoldsReport(t *testing.T) {
 	r := newCodexRig(t)
 	r.m.box = "half a draft"

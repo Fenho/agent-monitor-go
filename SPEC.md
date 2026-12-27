@@ -282,7 +282,8 @@ agent conversations in those panes.
   - The prompt is the text between the last two `─` borders, after `❯` (Claude),
     `›` (Codex) or `>` (agy). Codex 0.180 shades the box instead when it knows
     the terminal's background: a blank shaded row, `›` (not dim, as in messages
-    already sent), a blank shaded row, then only footer rows. Shaded and
+    already sent), a blank shaded row, then only footer rows. The row
+    above it is blank or the low-usage notice (`⚠`, far to the right). Shaded and
     without its placeholder, it holds. Dim text is
     a placeholder; agy's has the colour its status line ends with. Anything else
     holds: text, chips, shell mode, a menu, agy's attached files above the box or

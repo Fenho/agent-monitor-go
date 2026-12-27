@@ -60,6 +60,9 @@ func stateColor(s state.State, since time.Time) lipgloss.Color {
 }
 
 func (m Model) view() string {
+	if m.progress != nil {
+		return m.progressScreen()
+	}
 	if m.err != nil {
 		if m.exit != nil {
 			return fmt.Sprintf("\n  tmux scan failed: %v\n\n  finishing ship…\n", m.err)

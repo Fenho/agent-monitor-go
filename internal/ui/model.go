@@ -35,6 +35,7 @@ type Config struct {
 
 // Model is the dashboard state.
 type Model struct {
+	progress       *progressView
 	cfg            Config
 	projects       []agent.Project
 	free           []agent.Project // sessions with no agent
@@ -45,9 +46,9 @@ type Model struct {
 	col            int  // selected agent within the row (left-to-right), or free session
 	frame          int  // spinner animation frame
 	w, h           int
-	err            error  // scan failure
-	saveErr        error  // last failure writing stages/journal/scorecard, shown in the footer
-	shipNote       string // what the last ship did with the worker's worktree, shown in the footer
+	err            error                // scan failure
+	saveErr        error                // last failure writing stages/journal/scorecard, shown in the footer
+	shipNote       string               // what the last ship did with the worker's worktree, shown in the footer
 	digits         string               // grid address typed so far, e.g. "1" or "12"
 	shipping       string               // pane id awaiting a verdict to ship
 	shipped        map[string]shipState // panes hidden after y/r until a post-ship refresh omits them
@@ -218,6 +219,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 			m.clamp()
+			if m.progress != nil {
+				m.loadProgress()
+			}
 		}
 		return m, nil
 
@@ -288,6 +292,9 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.exiting {
 		return m, nil
 	}
+	if m.progress != nil {
+		return m.progressKey(k)
+	}
 	m.shipNote = ""
 	if m.shipping != "" { // y accepts, r rejects, any other key cancels
 		pane := m.shipping
@@ -308,6 +315,10 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	m.digits = ""
 	switch k {
+	case "p":
+		m.progress = &progressView{selected: tmux.Origin()}
+		m.loadProgress()
+		return m, nil
 	case "q", "esc":
 		return m.quitOrWait(tea.Quit)
 	case "r":

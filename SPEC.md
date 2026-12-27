@@ -457,7 +457,10 @@ model invocation counts. Live worker states remain authoritative.
 
 `u` opens it, u/Esc returns. It runs `skills/dispatch/usage --json`, the one
 collector (same rows as its table: provider, window, left %, reset and data
-time as epoch seconds, note), off the event loop with a 90s timeout. It reads
+time as epoch seconds, note). Claude's numbers come from the session file with
+the latest unexpired 5-hour reset (the newest of those; else the newest file),
+since an idle session keeps saving old limits. A failed `agy usage` is a
+"can't read" row. The screen runs it off the event loop with a 90s timeout. It reads
 on open, on `r` and every minute while open, one read at a time, and never
 while closed. The last numbers stay during a read and after a failed one.
 Groups: Claude, Codex, Gemini, Claude+GPT (via Gemini), 5 hours before week.

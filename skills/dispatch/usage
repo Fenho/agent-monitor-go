@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """usage: how much of each subscription is left, so orchestrators pick a CLI with room.
 
-Claude Code: what its status line last received (newest session or aggregate).
+Claude Code: what its status line last received, from the session on the latest
+5-hour window (else the newest session file, or the aggregate).
 Codex: the rate limits in its newest session file. agy: `agy usage`.
 Each line says how old its data is; a window whose reset time has passed is fresh again.
 --json prints the same rows for the dashboard: left (percent) and reset and at
@@ -28,7 +29,22 @@ def add(row, left=None, reset=None, at=None, note=""):
 cache = os.path.expanduser("~/.cache/agent-usage")
 sessions = glob.glob(os.path.join(glob.escape(cache), "claude-sessions", "*.json"))
 aggregate = os.path.join(cache, "claude-statusline.json")
-for p in [max(sessions, key=os.path.getmtime, default=aggregate), aggregate]:
+
+# An idle session keeps redrawing its status line: a fresh file with old limits.
+# The latest 5-hour window marks the current ones.
+def current(path):
+    try:
+        reset = json.load(open(path))["rate_limits"]["five_hour"]["resets_at"]
+        if reset > now:
+            return reset, os.path.getmtime(path)
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return 0, 0
+
+best = max(sessions, key=current, default=None)
+if not best or not current(best)[0]:
+    best = max(sessions, key=os.path.getmtime, default=aggregate)
+for p in [best, aggregate]:
     try:
         rl = json.load(open(p)).get("rate_limits") or {}
         for key, name in (("five_hour", "5h"), ("seven_day", "week")):
@@ -96,6 +112,8 @@ try:
             except ValueError:
                 ts = None
             add(row, pct, ts, now, "disabled" if left == "disabled" else "" if pct is not None else left)
+    if p.returncode and not p.stdout.strip():
+        add(("agy", "?", "?", "agy usage failed", ""), note="agy usage failed")
 except (OSError, ValueError, subprocess.TimeoutExpired):  # ValueError: not text
     add(("agy", "?", "?", "agy usage failed", ""), note="agy usage failed")
 

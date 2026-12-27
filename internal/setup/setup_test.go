@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestInstall(t *testing.T) {
@@ -203,9 +204,38 @@ func TestUsageJSON(t *testing.T) {
 		t.Error(got)
 	}
 
+	// an agy that fails without a word is said, in both forms
+	put("agy", "#!/bin/sh\nexit 1\n", 0700)
+	if got := rows(); got[len(got)-1] != "agy ? (agy usage failed)" || !strings.Contains(run(), "agy usage failed") {
+		t.Error(got, run())
+	}
+
+	// an idle session's redraw is newer than the active session's file, but its limits are old
+	session := func(name, limits string, age time.Duration) {
+		path := ".cache/agent-usage/claude-sessions/" + name + ".json"
+		put(path, `{"rate_limits":{`+limits+`}}`, 0600)
+		at := time.Now().Add(-age)
+		if e := os.Chtimes(filepath.Join(home, path), at, at); e != nil {
+			t.Fatal(e)
+		}
+	}
+	session("active", `"five_hour":{"used_percentage":40,"resets_at":4102444800},"seven_day":{"used_percentage":99,"resets_at":4102444800}`, time.Hour)
+	session("older-window", `"five_hour":{"used_percentage":10,"resets_at":4102440000},"seven_day":{"used_percentage":20,"resets_at":4102444800}`, time.Minute)
+	session("idle", `"seven_day":{"used_percentage":37,"resets_at":4102444800}`, 0)
+	if got := rows(); got[0] != "claude 5h 60 @4102444800 dated" || got[1] != "claude week 1 @4102444800 dated" {
+		t.Error(got)
+	}
+	// with no window still running, the newest file as before
+	for _, name := range []string{"active", "older-window"} {
+		session(name, `"five_hour":{"used_percentage":40,"resets_at":1}`, time.Hour)
+	}
+	if got := rows(); got[0] != "claude week 63 @4102444800 dated" {
+		t.Error(got)
+	}
+
 	// a Codex file it cannot make sense of leaves the other providers
 	put("sessions/2000/01/01/rollout-a.jsonl", `{"rate_limits":{"primary":{"used_percent":66}}}`+"\n", 0600)
-	if got := rows(); len(got) != 3 || got[1] != "codex ? (no data: unreadable Codex session)" {
+	if got := rows(); len(got) < 3 || got[1] != "codex ? (no data: unreadable Codex session)" {
 		t.Error(got)
 	}
 }

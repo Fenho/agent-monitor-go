@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/lipgloss"
+
 	"github.com/Fenho/agent-monitor-go/internal/agent"
 )
 
@@ -55,6 +57,48 @@ func rexShaded(box, foot string) string {
 	const bg = "\x1b[0m\x1b[48;2;57;57;71m"
 	pad := bg + "\x1b[80X\x1b[80C\x1b[0m\r\n"
 	return "• All done.\r\n\r\n" + pad + "\x1b[0m\x1b[1m\x1b[48;2;57;57;71m›" + bg + " " + box + bg + "\x1b[40X\x1b[40C\x1b[0m\r\n" + pad + strings.ReplaceAll(foot, "\n", "\r\n")
+}
+
+// The end of the last row of Codex's side panel. It offers the keys to go there
+// only while the chat has the focus.
+const (
+	panelIdle    = "\x1b[1m⌃x s\x1b[0m focus sidebar"
+	panelFocused = "\x1b[1mesc\x1b[0m close · \x1b[1m↑/↓\x1b[0m read"
+)
+
+// withPanel draws a screen of Codex's as it is beside a file: 60 columns of
+// chat, a dim bar down every row, the file.
+func withPanel(screen, hint string) string {
+	var b strings.Builder
+	lines := parseStyled(strings.TrimRight(screen, "\r\n"))
+	for i, l := range lines {
+		put := func(c cell) {
+			b.WriteString("\x1b[0m")
+			if c.dim {
+				b.WriteString("\x1b[2m")
+			}
+			for _, colour := range []string{c.fg, c.bg} {
+				if colour != "" {
+					b.WriteString("\x1b[" + colour + "m")
+				}
+			}
+			b.WriteRune(c.r)
+		}
+		width := 0
+		for _, c := range l {
+			put(c)
+			width += lipgloss.Width(string(c.r))
+		}
+		for ; width < 60; width++ {
+			put(cell{r: ' ', bg: shadeOf(l)})
+		}
+		right := "\x1b[38;5;2m+a │ row of the file\x1b[39m"
+		if i == len(lines)-1 {
+			right = hint
+		}
+		b.WriteString("\x1b[0m\x1b[2m│\x1b[0m " + right + "\n")
+	}
+	return b.String()
 }
 
 func agyScreen(box, foot string) string {
@@ -188,6 +232,61 @@ func TestPromptEmptyCodexShaded(t *testing.T) {
 		if promptEmpty(k, strings.Replace(shadedScreen("", shadedFoot), "›", string(promptChar[k]), 1)) {
 			t.Errorf("%s: a shaded block was taken for its box", k)
 		}
+	}
+}
+
+// Codex can show a file beside the chat.
+func TestPromptEmptyCodexPanel(t *testing.T) {
+	free := shadedScreen(codexHint, shadedFoot)
+	longFoot := "  Model low · ~/a/long/folder\n  and/more · Context 100% left\n" + strings.SplitAfter(shadedFoot, "\n")[1]
+	table := "• All done.\n\n  \x1b[2m│\x1b[0m a \x1b[2m│\x1b[0m\n  \x1b[2m│\x1b[0m b \x1b[2m│\x1b[0m\n\n"
+	covered := strings.Split(withPanel(free, panelIdle), "\n")
+	covered[0] = "• All done.        ─ ⌃x · Conversation ───────────────────────────────"
+	for _, c := range []struct {
+		name, screen string
+		found, empty bool
+	}{
+		{"empty", withPanel(free, panelIdle), true, true},
+		{"footer on three rows", withPanel(shadedScreen(codexHint, longFoot), panelIdle), true, true},
+		{"hint cut short", withPanel(free, panelIdle+" …"), true, true},
+		{"wide characters in the reply", withPanel("• All ✅ done 日本.\n\n"+shadedBox(codexHint, shadedFoot), panelIdle), true, true},
+		{"table in the reply", withPanel(table+shadedBox(codexHint, shadedFoot), panelIdle), true, true},
+		{"usage notice", withPanel(strings.Repeat(" ", 24)+"⚠ 5h limit: only 5% left\n"+shadedBox(codexHint, shadedFoot), panelIdle), true, true},
+		{"borders", withPanel(strings.ReplaceAll(codexScreen("\x1b[2mAsk Codex to do anything\x1b[0m", codexFoot), rule, rule[:3*58]), panelIdle), true, true},
+		{"typed text", withPanel(shadedScreen("half a draft", shadedFoot), panelIdle), true, false},
+		{"a bar in the typed text", withPanel(shadedScreen("a \x1b[2m│\x1b[0m"+shade+" b", shadedFoot), panelIdle), true, false},
+		{"slash menu", withPanel("• All done.\n\n"+shadedSlashMenu+shadedBox("/", shadedFoot), "back · hide pane"), false, false},
+		{"slash menu, hint still there", withPanel("• All done.\n\n"+shadedSlashMenu+shadedBox("/", shadedFoot), panelIdle), false, false},
+		{"help", withPanel("  Keyboard shortcuts\n\n  /keymap customize\n"+shadedBox(codexHint, "  Model low · ~/work\n  ? / esc close\n"), panelIdle), false, false},
+		{"picker", withPanel(shadedPicker, panelIdle), false, false},
+		{"history search", withPanel(shadedScreen(codexHint, "  Model low · ~/work\n  reverse-i-search: \n"), panelIdle), true, false},
+		{"panel focused", withPanel(shadedScreen("", "  Model low · ~/work\n   \n"), panelFocused), false, false},
+		{"panel focused, placeholder left", withPanel(free, panelFocused), false, false},
+		{"panel focused, borders", withPanel(strings.ReplaceAll(codexScreen("\x1b[2mAsk Codex to do anything\x1b[0m", codexFoot), rule, rule[:3*58]), panelFocused), false, false},
+		{"no hint", withPanel(free, ""), false, false},
+		{"the hint's words only in the chat", withPanel(shadedScreen(codexHint, "  focus sidebar\n"), ""), false, false},
+		{"two bars", strings.ReplaceAll(withPanel(free, "+a │ "+panelIdle), "+a │", "+a \x1b[0;2m│\x1b[0m"), false, false},
+		{"key menu over the panel", strings.Join(covered, "\n"), false, false},
+		{"no panel, a table in the reply", table + shadedBox(codexHint, shadedFoot), true, true},
+		{"no panel, a bar in the typed text", shadedScreen("a │ b", shadedFoot), true, false},
+	} {
+		b, found := findBox(agent.KindCodex, parseStyled(c.screen))
+		if found != c.found {
+			t.Errorf("%s: found = %v, want %v", c.name, found, c.found)
+		}
+		if got := found && b.empty(agent.KindCodex); got != c.empty {
+			t.Errorf("%s: empty = %v, want %v", c.name, got, c.empty)
+		}
+	}
+	for want, foot := range map[inputMode]string{modeInsert: shadedFoot, modeNormal: strings.Replace(shadedFoot, "INSERT", "NORMAL", 1)} {
+		b, _ := findBox(agent.KindCodex, parseStyled(withPanel(shadedScreen(codexHint, foot), panelIdle)))
+		if got := b.mode(agent.KindCodex, true); got != want {
+			t.Errorf("mode = %v, want %v", got, want)
+		}
+	}
+	b, _ := findBox(agent.KindCodex, parseStyled(withPanel(shadedScreen("[report] w2 done:\n  it works", shadedFoot), panelIdle)))
+	if !b.holdsOnly("[report] w2 done: it works") {
+		t.Errorf("wrapped report reads as %q", b.text())
 	}
 }
 

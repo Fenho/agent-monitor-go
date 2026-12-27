@@ -283,7 +283,10 @@ agent conversations in those panes.
     `›` (Codex) or `>` (agy). Codex 0.180 shades the box instead when it knows
     the terminal's background: a blank shaded row, `›` (not dim, as in messages
     already sent), a blank shaded row, then only footer rows. The row
-    above it is blank or the low-usage notice (`⚠`, far to the right). Shaded and
+    above it is blank or the low-usage notice (`⚠`, far to the right). With a panel
+    beside the chat (a dim `│` down every row) only the left part is read, and
+    only while the panel's last row says `focus sidebar`: the chat has the focus.
+    Shaded and
     without its placeholder, it holds. Dim text is
     a placeholder; agy's has the colour its status line ends with. Anything else
     holds: text, chips, shell mode, a menu, agy's attached files above the box or

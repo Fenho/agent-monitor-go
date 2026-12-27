@@ -9,6 +9,8 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/charmbracelet/lipgloss"
+
 	"github.com/Fenho/agent-monitor-go/internal/agent"
 )
 
@@ -28,12 +30,14 @@ type cell struct {
 
 type line []cell
 
-func (l line) String() string {
+func (l line) String() string { return strings.TrimRight(l.raw(), " \u00a0") }
+
+func (l line) raw() string {
 	var b strings.Builder
 	for _, c := range l {
 		b.WriteRune(c.r)
 	}
-	return strings.TrimRight(b.String(), " \u00a0")
+	return b.String()
 }
 
 // parseStyled turns a styled capture into lines of cells. tmux lets a style run
@@ -154,6 +158,11 @@ func findBox(kind agent.Kind, lines []line) (inputBox, bool) {
 	if !ok {
 		return inputBox{}, false
 	}
+	if kind == agent.KindCodex {
+		if lines, ok = chatSide(lines); !ok {
+			return inputBox{}, false
+		}
+	}
 	bottom := len(lines) - 1
 	for bottom >= 0 && !border(lines[bottom]) {
 		bottom--
@@ -191,6 +200,50 @@ func shadeOf(l line) string {
 		return ""
 	}
 	return l[0].bg
+}
+
+// chatSide is the chat's part of a Codex screen, which is all of it unless a file
+// or another panel is open beside it, behind a dim "│" down every row. It is
+// false when typing would not surely go to the chat: only while the chat has the
+// focus does the panel's last row offer the keys to "focus sidebar".
+func chatSide(lines []line) ([]line, bool) {
+	end := len(lines)
+	for end > 0 && lines[end-1].String() == "" {
+		end--
+	}
+	var bars map[int]bool // the columns with a bar in every row so far
+	cuts := make([]map[int]int, end)
+	for i, l := range lines[:end] {
+		cuts[i] = map[int]int{} // column -> index in l
+		for j, c := range l {
+			if c.r == '│' && c.dim && c.bg == "" {
+				if col := lipgloss.Width(l[:j].raw()); i == 0 || bars[col] {
+					cuts[i][col] = j
+				}
+			}
+		}
+		bars = map[int]bool{}
+		for col := range cuts[i] {
+			bars[col] = true
+		}
+	}
+	if len(bars) == 0 {
+		return lines, true
+	}
+	if len(bars) > 1 {
+		return nil, false // the chat may be in the middle
+	}
+	left := make([]line, end)
+	for col := range bars {
+		for i, l := range lines[:end] {
+			left[i] = l[:cuts[i][col]]
+		}
+		last := lines[end-1]
+		if !strings.Contains(last[cuts[end-1][col]:].String(), "focus sidebar") {
+			return nil, false
+		}
+	}
+	return left, true
 }
 
 // usageNotice: l is what Codex prints right above its box when usage is low, at

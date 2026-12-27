@@ -255,6 +255,37 @@ func TestCodexUsageNoticeOverBox(t *testing.T) {
 	}
 }
 
+func TestCodexPanelBesideChat(t *testing.T) {
+	r := newCodexRig(t)
+	draw, hint := r.m.draw, panelIdle
+	r.m.draw = func(box, foot string) string { return withPanel(draw(box, foot), hint) }
+	r.m.box = "half a draft"
+	r.report("%2", "it works")
+	r.steps(5)
+	r.wantHeld("draft beside the panel")
+	if r.m.box != "half a draft" {
+		t.Errorf("draft = %q", r.m.box)
+	}
+	r.m.box, hint = "", panelFocused
+	r.steps(5)
+	r.wantHeld("panel focused")
+	hint = panelIdle
+	r.steps(5)
+	r.wantSent("[report] w2 done: it works")
+	if r.pending("2") != "" {
+		t.Errorf("pending = %q", r.pending("2"))
+	}
+	// The user goes to the panel between typing and Enter.
+	r.m.sent = nil
+	r.report("%2", "again")
+	r.m.onType = func() { hint = panelFocused }
+	r.steps(5)
+	r.wantSent()
+	if r.pending("2") != agent.PendingUnsent {
+		t.Errorf("focus moved: pending = %q, want unsent", r.pending("2"))
+	}
+}
+
 func TestCodexShadedDraftHoldsReport(t *testing.T) {
 	r := newCodexRig(t)
 	r.m.box = "half a draft"

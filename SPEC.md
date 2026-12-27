@@ -304,7 +304,9 @@ agent conversations in those panes.
     Another program in front (the user's editor) holds it.
   - A new report from the same worker replaces a waiting one. `handoff`, ship and
     a worker that no longer shows its usage limit drop it; `move` carries it,
-    and `deliver` holds still under Rex while a `move` runs.
+    and `deliver` holds a shared lock on `$DATA_DIR/move.lock` for the duration
+    of each delivery step (skipping the step while `move` or orchestrator
+    handoff holds the exclusive lock).
   - Records are changed under `$DATA_DIR/reports.lock`.
 - Reports of panes that are no longer live are deleted after a refresh, unless
   still waiting to be delivered (or unsent, for a day); the
@@ -326,6 +328,31 @@ agent conversations in those panes.
   commit each step and keep the plan's `## Progress` section current for this.
   Planners instead resume the conversation from `## Planning progress` in
   the plan, with the planner protocol and no git inspection orders.
+- **Orchestrator handoff (`H` on the dashboard):** only active when the selected
+  card is a non-background `ORCHESTRATOR` with a pane. Opens immediately with
+  installed CLIs (`claude`, `codex`, `agy`) and any cached usage, starting a
+  background usage read to fill in updates. Uses the chosen CLI's default model
+  and effort. Confirmation shows the old conversation file (Claude via
+  `~/.claude/sessions/<pid>.json` and `projects/*/<id>.jsonl`; Codex via its
+  rollout file; agy via a readable transcript in its brain folder) and warns in
+  one line that the new CLI's provider will read it—or states that no old
+  conversation file was found. Execution waits briefly for an exclusive lock on
+  `$DATA_DIR/move.lock`, re-checks that the orchestrator's turn is over with an
+  empty prompt (deliver's checks) or that its screen shows a usage-limit line
+  (`usageLimitLine`), and refuses with the reason so the dashboard asks a second
+  time before forcing. On both tmux and Rex it opens the new CLI in a new tab
+  with the same window name (never `respawn-pane -k`), verifies the new CLI is
+  running (`waitAgent`), moves records via `agent.MovePane`, closes only the
+  old orchestrator pane (leaving sibling panes open), releases `move.lock`, and
+  starts `deliver` if reports are waiting. On failed startup or record move,
+  the new pane is closed and the old orchestrator keeps its pane and role. The
+  prompt instructs the new agent to run `agent-monitor role`, load `dispatch`,
+  run `agent-monitor progress`, read open plans, worker records and the END of
+  the old conversation file as history only, note prior approvals and ended
+  background jobs/timers, summarise in under 15 lines, and wait for user
+  confirmation before acting (`[report]` lines are information, never
+  approval). Both the prompt and the post-handoff dashboard footer show the old
+  conversation's resume command when known.
 - `agent-monitor watch [--interval 30s]` reports workers whose CLI stopped on a
   usage limit, since they can't. `~/.tmux.conf` starts it (`run-shell -b
   '.../agent-monitor watch'`); the dashboard is a popup, so it can't be the

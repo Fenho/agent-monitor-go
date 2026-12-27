@@ -60,6 +60,9 @@ func stateColor(s state.State, since time.Time) lipgloss.Color {
 }
 
 func (m Model) view() string {
+	if m.handoff != nil {
+		return m.handoffScreen()
+	}
 	if m.progress != nil {
 		return m.progressScreen()
 	}
@@ -269,7 +272,7 @@ func (m Model) footer() string {
 	if m.exit != nil {
 		return "  " + waitingStyle.Render("finishing ship…")
 	}
-	f := footerStyle.Render("  h/l ↔  j/k ↕  u usage  00-99 go to card  o orchestrator  s standing  f ship worker  n notes  Enter jump  r refresh  q quit")
+	f := footerStyle.Render("  h/l ↔  j/k ↕  u usage  00-99 go to card  o orchestrator  H handoff  s standing  f ship worker  n notes  Enter jump  r refresh  q quit")
 	if m.digits != "" {
 		f += "  " + laneLabel.Render("go "+m.digits+"_")
 	}

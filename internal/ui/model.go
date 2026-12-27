@@ -34,12 +34,18 @@ type Config struct {
 	Shell           string
 	// ReadUsage returns what skills/dispatch/usage --json prints; nil runs it.
 	ReadUsage func(context.Context) ([]byte, error)
+	// Optional overrides for orchestrator handoff; nil uses internal/tmux.
+	InstalledCLIs       func() []string
+	InspectOrchestrator func(agent.Agent) tmux.OrchestratorInfo
+	HandoffOrchestrator func(stateDir, dataDir string, a agent.Agent, cli string, force bool) (tmux.OrchestratorHandoffResult, error)
 }
 
 // Model is the dashboard state.
 type Model struct {
 	withoutTerminal []agent.Project
 	progress        *progressView
+	handoff         *handoffView
+	pendingSelect   string // pane to select after the next refresh (e.g. post-handoff)
 	usage           usageState
 	cfg             Config
 	projects        []agent.Project
@@ -116,7 +122,7 @@ func (m Model) refresh() tea.Cmd {
 	seq := max(1, m.seq)
 	return func() tea.Msg {
 		p, free, extra, live, err := tmux.ScanBoard(dir, data)
-		if err == nil && len(live) > 0 {
+		if err == nil && len(live) > 0 && !tmux.Moving(data) {
 			agent.PruneReports(agent.ReportsDir(data), live)
 			if tmux.Backend() == "rex" { // roles of closed blocks; tmux prunes on the next role change
 				path := filepath.Join(data, "stages")
@@ -196,14 +202,26 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case refreshTickMsg:
 		var read tea.Cmd
 		// ponytail: rides the board's tick, so "every minute" is only as fine as REFRESH_INTERVAL
-		if m.usage.open && time.Since(m.usage.tried) >= usageEvery {
+		usageVisible := m.usage.open || (m.handoff != nil && m.handoff.step == handoffPick)
+		if usageVisible && time.Since(m.usage.tried) >= usageEvery {
 			read = m.startUsage()
 		}
-		return m, tea.Batch(m.nextRefresh(), refreshTick(m.cfg.RefreshInterval), read)
+		var scan tea.Cmd
+		if m.handoff == nil || m.handoff.step != handoffRunning {
+			scan = m.nextRefresh()
+		}
+		return m, tea.Batch(scan, refreshTick(m.cfg.RefreshInterval), read)
 
 	case usageMsg:
 		m.gotUsage(msg)
 		return m, nil
+
+	case handoffInspectedMsg:
+		m.gotHandoffInspected(msg)
+		return m, nil
+
+	case handoffDoneMsg:
+		return m.gotHandoffDone(msg)
 
 	case refreshedMsg:
 		if msg.seq > 0 {
@@ -233,6 +251,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						break
 					}
 				}
+			}
+			if m.pendingSelect != "" && m.selectPane(m.pendingSelect) {
+				m.pendingSelect = ""
 			}
 			m.clamp()
 			if m.progress != nil {
@@ -308,6 +329,9 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.exiting {
 		return m, nil
 	}
+	if m.handoff != nil {
+		return m.handoffKey(k)
+	}
 	if m.progress != nil {
 		return m.progressKey(k)
 	}
@@ -367,6 +391,10 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "f": // ships a worker; orchestrators and standing agents stay
 		if a := m.selectedAgent(); a != nil && a.PaneID != "" && !a.Background && m.roleOf(*a) == agent.Worker {
 			m.shipping = a.PaneID
+		}
+	case "H":
+		if a := m.selectedAgent(); a != nil && a.PaneID != "" && !a.Background && m.roleOf(*a) == agent.Orchestrator {
+			return m.startHandoff(*a)
 		}
 	case "o":
 		if a := m.selectedAgent(); a != nil && a.PaneID != "" {

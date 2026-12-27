@@ -241,6 +241,7 @@ dry run: nothing changed. Run again with --yes to move.
 | `70`–`79` / `80`–`89` / `90`–`99` | Jump to a `BACKGROUND` job (`7x`, attaches it in a new window), a `STANDING` agent (`8x`) or a `FREE` session (`9x`) |
 | `Enter` | Jump to the selected agent pane (or free session) |
 | `o` | Toggle the selected agent as its project's `ORCHESTRATOR` (one per project) |
+| `H` | Hand off the selected `ORCHESTRATOR` to another CLI (picks installed CLIs with usage left, confirms, opens a new tab, moves role and waiting reports) |
 | `f` | Ship the selected worker: `y` accepted, `r` rejected, other key cancels (no-op on orchestrator / standing) |
 | `s` | Toggle `STANDING` (moves always-on agents to the `STANDING` row) |
 | `n` | Run `NOTES_CMD` in your interactive shell, resuming the dashboard on exit |
@@ -352,6 +353,8 @@ A CLI stopped on a usage limit can't report, so `agent-monitor watch` does it: e
 ```tmux
 run-shell -b '/path/to/agent-monitor watch'
 ```
+
+**Handing off an orchestrator.** When an orchestrator runs low on usage or hits a usage limit, select its card on the dashboard and press `H`. A picker opens immediately with the installed CLIs (`claude`, `codex`, `agy`) and any usage already known, filling in fresh numbers as they arrive. Pick a CLI (using its default model and effort) and confirm: the confirmation notes that the new CLI's provider will read the old conversation (or says if no old conversation file was found). On both tmux and Rex, `agent-monitor` opens the new CLI in a new tab with the same window name, confirms it is running, moves the orchestrator's role and records to it, and closes only the old orchestrator pane (other panes in the old tab stay open). If the orchestrator is busy, waiting on a question, or has typed text in its prompt (and isn't stopped on a usage limit), nothing changes and the dashboard explains why and asks a second time before forcing. If the new CLI fails to start, it is closed and the old orchestrator keeps its pane and role. The new agent is prompted to check its role, progress, plans, worker records, and the end of the old conversation file (as history only), summarise in under 15 lines, and wait for your confirmation before acting (`[report]` lines are information, never approval). Afterwards the dashboard footer and the new prompt both show the old conversation's resume command.
 
 The report is saved for the dashboard and typed into the orchestrator pane as `[report] <window> <status>: <message>`, as its own message.
 

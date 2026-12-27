@@ -108,9 +108,30 @@ func undelivered(dataDir string) bool {
 	return false
 }
 
-// moving: `move` is bringing a session here. The orchestrator comes last, so
-// until then its workers' reports only seem to have nowhere to go.
-func moving(dataDir string) bool {
+// lockMoveShared acquires a shared non-blocking lock on move.lock so a step
+// finishes (including typing and pressing Enter) before a move or orchestrator
+// handoff can proceed. ok is false when a move or handoff holds the exclusive lock.
+func lockMoveShared(dataDir string) (unlock func(), ok bool, err error) {
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		return nil, false, err
+	}
+	f, err := os.OpenFile(filepath.Join(dataDir, "move.lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); errors.Is(err, syscall.EWOULDBLOCK) {
+		f.Close()
+		return nil, false, nil
+	} else if err != nil {
+		f.Close()
+		return nil, false, err
+	}
+	return func() { f.Close() }, true, nil
+}
+
+// Moving reports whether a move or orchestrator handoff currently holds the
+// exclusive move.lock for dataDir.
+func Moving(dataDir string) bool {
 	f, err := os.Open(filepath.Join(dataDir, "move.lock"))
 	if err != nil {
 		return false
@@ -149,9 +170,11 @@ func paneOf(key string) string {
 // step looks at each orchestrator that has reports waiting, once, and gives it
 // the oldest if it is free. Its errors are about records, not panes.
 func (d deliverer) step() error {
-	if moving(d.dataDir) {
-		return nil
+	unlock, ok, err := lockMoveShared(d.dataDir)
+	if err != nil || !ok {
+		return err
 	}
+	defer unlock()
 	seen := map[string]bool{}
 	for _, key := range waitingReports(d.dataDir) {
 		r := agent.ReadReport(agent.ReportsDir(d.dataDir), key)

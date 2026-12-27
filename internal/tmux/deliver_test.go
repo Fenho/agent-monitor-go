@@ -24,7 +24,8 @@ type fakeMux struct {
 	box      string // what the orchestrator's prompt holds
 	screen   string // shown instead of the prompt when set
 	foot     string
-	cmd      string // the program in front of %1
+	draw     func(box, foot string) string // the prompt as its CLI draws it; Claude's when nil
+	cmd      string                        // the program in front of %1
 	pid      string
 	orch     string // "" once closed
 	copyMode bool
@@ -64,6 +65,9 @@ func (m *fakeMux) captureStyled(string) string {
 	defer m.mu.Unlock()
 	if m.screen != "" {
 		return m.screen
+	}
+	if m.draw != nil {
+		return m.draw(m.box, m.foot)
 	}
 	foot := m.foot
 	if m.normal {
@@ -203,6 +207,74 @@ func TestDraftHoldsReportUntilSent(t *testing.T) {
 	r.wantSent("[report] w2 done: it works")
 	if r.pending("2") != "" {
 		t.Errorf("pending = %q", r.pending("2"))
+	}
+}
+
+// newCodexRig's orchestrator is Codex 0.180, with its shaded box.
+func newCodexRig(t *testing.T) *deliverRig {
+	r := newDeliverRig(t)
+	r.f.on("ps", "-axo", "101 1 codex\\n102 1 claude\\n103 1 codex\\n")
+	r.m.cmd, r.m.foot = "codex", shadedFoot
+	r.m.draw = func(box, foot string) string {
+		if box == "" {
+			box = codexHint
+		}
+		return shadedScreen(box, foot)
+	}
+	return r
+}
+
+func TestCodexShadedBoxGetsReport(t *testing.T) {
+	r := newCodexRig(t)
+	r.report("%2", "it works")
+	r.steps(5)
+	r.wantSent("[report] w2 done: it works")
+	if r.pending("2") != "" {
+		t.Errorf("pending = %q", r.pending("2"))
+	}
+}
+
+func TestCodexShadedDraftHoldsReport(t *testing.T) {
+	r := newCodexRig(t)
+	r.m.box = "half a draft"
+	r.report("%2", "it works")
+	r.steps(5)
+	r.wantHeld("draft in the shaded box")
+	if r.m.box != "half a draft" {
+		t.Errorf("draft = %q", r.m.box)
+	}
+	r.m.box = "" // sent
+	r.steps(5)
+	r.wantSent("[report] w2 done: it works")
+}
+
+func TestCodexShadedMenuOrQuestionNotTyped(t *testing.T) {
+	const text = "[report] w2 done: it works"
+	menu := "• All done.\n\n" + shadedSlashMenu
+	for name, screen := range map[string]string{
+		"question":       shadedQuestion,
+		"picker":         shadedPicker,
+		"slash menu":     menu + shadedBox("/", shadedFoot),
+		"help":           menu + shadedBox(codexHint, shadedFoot),
+		"history search": shadedScreen(codexHint, "  Model low · ~/work\n  reverse-i-search: \n"),
+	} {
+		r := newCodexRig(t)
+		r.m.screen = screen
+		r.hook(state.Done, 5*time.Minute)
+		r.report("%2", "it works")
+		r.steps(5)
+		r.wantHeld(name)
+	}
+	// They open between typing and Enter.
+	for name, screen := range map[string]string{"question": shadedQuestion, "menu": menu + shadedBox(text, shadedFoot)} {
+		r := newCodexRig(t)
+		r.report("%2", "it works")
+		r.m.onType = func() { r.m.screen = screen }
+		r.steps(5)
+		r.wantSent()
+		if r.pending("2") != agent.PendingUnsent {
+			t.Errorf("%s in the gap: pending = %q, want unsent", name, r.pending("2"))
+		}
 	}
 }
 

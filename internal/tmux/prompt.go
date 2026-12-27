@@ -14,7 +14,7 @@ import (
 
 // Reading a CLI's prompt off its screen, to know whether the user has
 // something there. Everything here fails towards "not empty".
-// ponytail: string matching on CLI UI (Claude Code 2.1, Codex 0.179, agy 1.6);
+// ponytail: string matching on CLI UI (Claude Code 2.1, Codex 0.180, agy 1.6);
 // a new layout holds reports, and the orchestrator's card says so.
 
 // cell is one character on screen, with the styling that tells placeholder
@@ -23,6 +23,7 @@ type cell struct {
 	r   rune
 	dim bool
 	fg  string // SGR colour parameters, "" for the default
+	bg  string
 }
 
 type line []cell
@@ -36,7 +37,9 @@ func (l line) String() string {
 }
 
 // parseStyled turns a styled capture into lines of cells. tmux lets a style run
-// on into the next line; Rex writes runs of spaces as "cursor forward".
+// on into the next line, and gives a blank row under a background no spaces: it
+// gets one here, to carry the colour. Rex writes runs of spaces as "cursor
+// forward".
 func parseStyled(s string) []line {
 	lines := []line{nil}
 	var cur cell
@@ -44,6 +47,9 @@ func parseStyled(s string) []line {
 	for i := 0; i < len(rs); i++ {
 		switch r := rs[i]; {
 		case r == '\n':
+			if last := len(lines) - 1; len(lines[last]) == 0 && cur.bg != "" {
+				lines[last] = line{{r: ' ', bg: cur.bg}}
+			}
 			lines = append(lines, nil)
 		case r == 0x1b && i+1 < len(rs) && rs[i+1] == '[':
 			j := i + 2
@@ -60,7 +66,7 @@ func parseStyled(s string) []line {
 			case 'C':
 				n, _ := strconv.Atoi(params)
 				for range min(max(n, 1), 1000) {
-					lines[len(lines)-1] = append(lines[len(lines)-1], cell{r: ' '})
+					lines[len(lines)-1] = append(lines[len(lines)-1], cell{r: ' ', bg: cur.bg})
 				}
 			}
 			i = j
@@ -91,8 +97,10 @@ func (c *cell) sgr(params string) {
 		switch n, _ := strconv.Atoi(ps[i]); {
 		case strings.HasPrefix(ps[i], "38:"):
 			c.fg = ps[i]
+		case strings.HasPrefix(ps[i], "48:"):
+			c.bg = ps[i]
 		case n == 0 && !strings.Contains(ps[i], ":"):
-			c.dim, c.fg = false, ""
+			c.dim, c.fg, c.bg = false, "", ""
 		case n == 2:
 			c.dim = true
 		case n == 22:
@@ -101,13 +109,21 @@ func (c *cell) sgr(params string) {
 			c.fg = ""
 		case (n >= 30 && n <= 37) || (n >= 90 && n <= 97):
 			c.fg = ps[i]
+		case n == 49:
+			c.bg = ""
+		case (n >= 40 && n <= 47) || (n >= 100 && n <= 107):
+			c.bg = ps[i]
 		case n == 38 || n == 48 || n == 58:
 			skip := 0
 			if i+1 < len(ps) {
 				skip = map[string]int{"5": 2, "2": 4}[ps[i+1]]
 			}
-			if n == 38 {
-				c.fg = strings.Join(ps[i:min(len(ps), i+1+skip)], ";")
+			colour := strings.Join(ps[i:min(len(ps), i+1+skip)], ";")
+			switch n {
+			case 38:
+				c.fg = colour
+			case 48:
+				c.bg = colour
 			}
 			i += skip
 		}
@@ -121,6 +137,7 @@ var promptChar = map[agent.Kind]rune{agent.KindClaude: '❯', agent.KindCodex: '
 type inputBox struct {
 	content      []line // without the prompt character
 	above, below []line
+	shaded       bool // Codex 0.180's, which always shows a placeholder when empty
 }
 
 // border is a rule across the screen. Claude writes a session's name in it.
@@ -130,7 +147,8 @@ func border(l line) bool {
 }
 
 // findBox finds the input box: between the last two borders on screen, from a
-// line that opens with the CLI's prompt character.
+// line that opens with the CLI's prompt character. Codex 0.180 shades the box
+// instead when it knows the terminal's background.
 func findBox(kind agent.Kind, lines []line) (inputBox, bool) {
 	char, ok := promptChar[kind]
 	if !ok {
@@ -144,15 +162,76 @@ func findBox(kind agent.Kind, lines []line) (inputBox, bool) {
 	for top >= 0 && !border(lines[top]) {
 		top--
 	}
-	if top < 0 || bottom-top < 2 {
+	// Borders with something shaded under them are of an older session.
+	shaded := func(l line) bool { return shadeOf(l) != "" }
+	old := kind == agent.KindCodex && slices.ContainsFunc(lines[bottom+1:], shaded)
+	if !old && top >= 0 && bottom-top >= 2 && opens(lines[top+1], char) {
+		return boxAt(lines, top, bottom), true
+	}
+	if kind == agent.KindCodex {
+		return findShaded(lines, char)
+	}
+	return inputBox{}, false
+}
+
+// opens: l starts with the prompt character.
+func opens(l line, char rune) bool {
+	return len(l) > 0 && l[0].r == char && (len(l) == 1 || unicode.IsSpace(l[1].r))
+}
+
+// boxAt is the box between rows top and bottom.
+func boxAt(lines []line, top, bottom int) inputBox {
+	content := append([]line{lines[top+1][1:]}, lines[top+2:bottom]...)
+	return inputBox{content: content, above: lines[:top], below: lines[bottom+1:]}
+}
+
+// shadeOf is the background all of l has, "" if none or several.
+func shadeOf(l line) string {
+	if len(l) == 0 || slices.ContainsFunc(l, func(c cell) bool { return c.bg != l[0].bg }) {
+		return ""
+	}
+	return l[0].bg
+}
+
+// findShaded finds a box drawn as a shaded block: a blank row, the prompt, a
+// blank row, then the footer. Codex shades the messages sent before and its
+// menus too. Those messages have a dim prompt character and no footer; a menu
+// opens with a title, or sits on the box with no line between them.
+func findShaded(lines []line, char rune) (inputBox, bool) {
+	blank := func(i int) bool { return lines[i].String() == "" }
+	bottom := len(lines) - 1
+	for bottom >= 0 && shadeOf(lines[bottom]) == "" {
+		bottom--
+	}
+	if bottom < 2 || !blank(bottom) {
 		return inputBox{}, false
 	}
-	first := lines[top+1]
-	if len(first) == 0 || first[0].r != char || (len(first) > 1 && !unicode.IsSpace(first[1].r)) {
+	shade, first := shadeOf(lines[bottom]), bottom-1
+	for first > 0 && shadeOf(lines[first]) == shade && lines[first][0].r != char {
+		first--
+	}
+	top := first - 1
+	if top < 0 || !opens(lines[first], char) || lines[first][0].dim || shadeOf(lines[first]) != shade ||
+		shadeOf(lines[top]) != shade || !blank(top) || (top > 0 && !blank(top-1)) {
 		return inputBox{}, false
 	}
-	content := append([]line{first[1:]}, lines[top+2:bottom]...)
-	return inputBox{content: content, above: lines[:top], below: lines[bottom+1:]}, true
+	// tmux doesn't tell a shaded blank row from the unshaded one after a
+	// message, so two of them may be the end of a message.
+	if first < bottom-1 && blank(bottom-1) {
+		return inputBox{}, false
+	}
+	end := bottom + 1
+	for end < len(lines) && strings.HasPrefix(lines[end].String(), "  ") {
+		end++
+	}
+	for i := end; i < len(lines); i++ {
+		if !blank(i) {
+			return inputBox{}, false
+		}
+	}
+	b := boxAt(lines, top, bottom)
+	b.shaded = true
+	return b, true
 }
 
 // menu: a list with a cursor is open next to the box, and Enter would pick from
@@ -163,7 +242,8 @@ func (b inputBox) menu() bool {
 		t := strings.TrimSpace(l.String())
 		return strings.HasPrefix(t, "❯ ") || strings.HasPrefix(t, "› ") || strings.HasPrefix(t, "> ")
 	}
-	if slices.ContainsFunc(b.below, cursor) {
+	search := func(l line) bool { return strings.Contains(l.String(), "reverse-i-search:") } // Codex's ctrl+r
+	if slices.ContainsFunc(b.below, cursor) || slices.ContainsFunc(b.below, search) {
 		return true
 	}
 	for i := len(b.above) - 1; i >= 0 && b.above[i].String() != ""; i-- {
@@ -228,7 +308,8 @@ func (b inputBox) empty(kind agent.Kind) bool {
 			muted = s[len([]rune(s.String()))-1].fg
 		}
 	}
-	if b.menu() {
+	// No placeholder: spaces, or a draft whose text is scrolled out of sight.
+	if b.menu() || (b.shaded && b.text() == "") {
 		return false
 	}
 	for _, l := range b.content {

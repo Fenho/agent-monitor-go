@@ -27,6 +27,33 @@ func codexScreen(box, foot string) string {
 	return "• All done.\n\n\x1b[38;5;244m" + rule + "\n\x1b[1m\x1b[39m›\x1b[0m " + box + "\n\x1b[38;5;244m" + rule + "\n" + foot
 }
 
+// Codex 0.180 shades its box instead of drawing lines. tmux leaves out the
+// spaces at the end of a row, so a blank shaded row is an empty line under a
+// background that runs on.
+const (
+	shade           = "\x1b[38;2;221;221;221m\x1b[48;2;57;57;71m"
+	shadedFoot      = "  \x1b[38;2;246;226;183mModel low\x1b[39m · \x1b[38;2;171;223;167m~/work\x1b[39m\n  \x1b[1m←\x1b[0m for agents · \x1b[1m?\x1b[0m for shortcuts          \x1b[38;5;2mINSERT\x1b[39m\n"
+	codexHint       = "\x1b[2mAsk Codex to do anything\x1b[0m" + shade
+	shadedMessage   = shade + "\n\x1b[1;2m›\x1b[0m" + shade + " an earlier message\n\n\x1b[39m\x1b[49m\n"
+	shadedPicker    = "• All done.\n\n\x1b[48;2;57;57;71m\n  \x1b[1mSelect Model\x1b[0m\x1b[48;2;57;57;71m\n\n\x1b[1m\x1b[38;2;0;0;46m\x1b[48;2;99;168;248m› 1. Model\x1b[0m\x1b[48;2;57;57;71m\n  2. Other\n\n\x1b[49m  \x1b[1menter\x1b[0;2m select · \x1b[0;1mesc\x1b[0;2m back\x1b[0m\n"
+	shadedQuestion  = shadedMessage + "  \x1b[1mWould you like to run the following command?\x1b[0m\n\n  $ touch x\n\n\x1b[1;7m› 1. Yes, proceed (y)\n\x1b[0m  2. No\n\n  \x1b[2mPress enter to confirm\x1b[0m\n"
+	shadedSlashMenu = "\x1b[1m\x1b[38;2;0;0;46m\x1b[48;2;99;168;248m› /status   \x1b[0m\x1b[38;2;0;0;46m\x1b[48;2;99;168;248mshow usage\x1b[1m\n\x1b[0m  /exit      \x1b[2mexit\x1b[0m\n"
+)
+
+func shadedBox(box, foot string) string {
+	return shade + "\n\x1b[1m›\x1b[0m" + shade + " " + box + "\n\n\x1b[39m\x1b[49m" + foot
+}
+
+func shadedScreen(box, foot string) string { return "• All done.\n\n" + shadedBox(box, foot) }
+
+// rexShaded is the same screen as Rex writes it: each row styled on its own, a
+// row's empty end erased (X) and skipped (C).
+func rexShaded(box, foot string) string {
+	const bg = "\x1b[0m\x1b[48;2;57;57;71m"
+	pad := bg + "\x1b[80X\x1b[80C\x1b[0m\r\n"
+	return "• All done.\r\n\r\n" + pad + "\x1b[0m\x1b[1m\x1b[48;2;57;57;71m›" + bg + " " + box + bg + "\x1b[40X\x1b[40C\x1b[0m\r\n" + pad + strings.ReplaceAll(foot, "\n", "\r\n")
+}
+
 func agyScreen(box, foot string) string {
 	return "  All done.\n\n\x1b[38;5;239m" + rule + "\n\x1b[38;5;111m>\x1b[39m " + box + "\n\x1b[38;5;239m" + rule + "\n" + foot
 }
@@ -85,6 +112,71 @@ func TestPromptEmptyCodex(t *testing.T) {
 	})
 }
 
+func TestPromptEmptyCodexShaded(t *testing.T) {
+	const rexHint = "\x1b[0m\x1b[2m\x1b[48;2;57;57;71mAsk Codex to do anything"
+	wrapped := strings.TrimSpace(strings.Repeat("word ", 11)) + "\n  " + strings.TrimSpace(strings.Repeat("word ", 5))
+	normal := strings.Replace(shadedFoot, "INSERT", "NORMAL", 1)
+	noMode := "  Model low · ~/work\n"
+	for _, c := range []struct {
+		name, screen string
+		found, empty bool
+	}{
+		{"placeholder", shadedScreen(codexHint, shadedFoot), true, true},
+		{"no placeholder: a draft scrolled out of sight", shadedScreen("", shadedFoot), true, false},
+		{"whitespace only", shadedScreen("   ", shadedFoot), true, false},
+		{"normal mode", shadedScreen(codexHint, normal), true, true},
+		{"mode missing", shadedScreen(codexHint, noMode), true, true},
+		{"at the top of the screen", shadedBox(codexHint, shadedFoot), true, true},
+		{"256 colours", strings.ReplaceAll(shadedScreen(codexHint, shadedFoot), "48;2;57;57;71", "48;5;236"), true, true},
+		{"colon colours", strings.ReplaceAll(shadedScreen(codexHint, shadedFoot), "48;2;57;57;71", "48:2::57:57:71"), true, true},
+		{"basic colours", strings.ReplaceAll(shadedScreen(codexHint, shadedFoot), "48;2;57;57;71", "100"), true, true},
+		{"right under an earlier message", shadedMessage + shadedBox(codexHint, shadedFoot), true, true},
+		{"rules in the conversation", rule + "\n" + rule + "\n\n" + shadedBox(codexHint, shadedFoot), true, true},
+		{"an old bordered box above", rule + "\n› \n" + rule + "\n\n" + shadedBox(codexHint, shadedFoot), true, true},
+		{"an old bordered box above a draft", rule + "\n› \n" + rule + "\n\n" + shadedBox("\n  second", shadedFoot), true, false},
+		{"an old bordered box above a menu", rule + "\n› \n" + rule + "\n\n" + shadedPicker, false, false},
+		{"one line", shadedScreen("half a draft", shadedFoot), true, false},
+		{"several lines", shadedScreen("first\n\n    third", shadedFoot), true, false},
+		{"first line blank", shadedScreen("\n  second", shadedFoot), true, false},
+		{"wrapped", shadedScreen(wrapped, shadedFoot), true, false},
+		{"pasted text", shadedScreen("\x1b[38;5;6m[Pasted Content 1390 chars]\x1b[39m", shadedFoot), true, false},
+		{"history search", shadedScreen(codexHint, "  Model low · ~/work\n  \x1b[2mreverse-i-search: \x1b[0m\n"), true, false},
+		{"slash menu", "• All done.\n\n" + shadedSlashMenu + shadedBox("/", shadedFoot), false, false},
+		{"help over an empty box", "  Keyboard shortcuts\n\n  /keymap customize\n" + shadedBox(codexHint, "  Model low · ~/work\n  ? / esc close\n"), false, false},
+		{"shell mode", strings.Replace(shadedScreen("", shadedFoot), "›", "!", 1), false, false},
+		{"picker", shadedPicker, false, false},
+		{"question", shadedQuestion, false, false},
+		{"earlier message, no box", shadedMessage + "• All done.\n", false, false},
+		{"earlier message, not dim", strings.Replace(shadedMessage, "1;2m", "1m", 1) + "• All done.\n", false, false},
+		{"earlier message, not dim, indented reply", strings.Replace(shadedMessage, "1;2m", "1m", 1) + "  All done.\n", false, false},
+		{"earlier message at the bottom", shadedMessage, false, false},
+		{"text under the footer", shadedScreen(codexHint, shadedFoot) + "\n  more\n", false, false},
+		{"no footer rows, a reply", shadedScreen(codexHint, "• All done.\n"), false, false},
+		{"not shaded", "• All done.\n\n\n› \n\n" + shadedFoot, false, false},
+		{"Rex, placeholder", rexShaded(rexHint, shadedFoot), true, true},
+		{"Rex, one line", rexShaded("half a draft", shadedFoot), true, false},
+		{"Rex, whitespace only", rexShaded("   ", shadedFoot), true, false},
+		{"Rex, earlier message, no box", strings.Replace(rexShaded("old", "\n• All done.\n"), "[1m", "[1m\x1b[2m", 1), false, false},
+	} {
+		b, found := findBox(agent.KindCodex, parseStyled(c.screen))
+		if found != c.found {
+			t.Errorf("%s: found = %v, want %v", c.name, found, c.found)
+		}
+		if got := found && b.empty(agent.KindCodex); got != c.empty {
+			t.Errorf("%s: empty = %v, want %v", c.name, got, c.empty)
+		}
+	}
+	b, _ := findBox(agent.KindCodex, parseStyled(shadedScreen(wrapped, shadedFoot)))
+	if !b.holdsOnly(strings.TrimSpace(strings.Repeat("word ", 16))) {
+		t.Errorf("wrapped text reads as %q", b.text())
+	}
+	for _, k := range []agent.Kind{agent.KindClaude, agent.KindAntigravity} {
+		if promptEmpty(k, strings.Replace(shadedScreen("", shadedFoot), "›", string(promptChar[k]), 1)) {
+			t.Errorf("%s: a shaded block was taken for its box", k)
+		}
+	}
+}
+
 func TestPromptEmptyAgy(t *testing.T) {
 	checkScreens(t, agent.KindAntigravity, []screenCase{
 		{"empty", agyScreen("", agyFoot), true},
@@ -129,6 +221,10 @@ func TestInputMode(t *testing.T) {
 		{"codex insert", agent.KindCodex, codexScreen("", "  ? for shortcuts    INSERT\n"), true, modeInsert},
 		{"codex normal, set with /vim", agent.KindCodex, codexScreen("", "  ? for shortcuts    NORMAL · 1 warning\n"), false, modeNormal},
 		{"codex, mode cut off", agent.KindCodex, codexScreen("", codexFoot), true, modeUnsure},
+		{"codex shaded, insert", agent.KindCodex, shadedScreen(codexHint, shadedFoot), true, modeInsert},
+		{"codex shaded, normal", agent.KindCodex, shadedScreen(codexHint, strings.Replace(shadedFoot, "INSERT", "NORMAL", 1)), true, modeNormal},
+		{"codex shaded, mode missing", agent.KindCodex, shadedScreen(codexHint, "  Model low · ~/work\n"), true, modeUnsure},
+		{"codex shaded, no vim keys", agent.KindCodex, shadedScreen(codexHint, "  Model low · ~/work\n"), false, modeInsert},
 		{"agy insert", agent.KindAntigravity, agyScreen("", agyFoot), true, modeInsert},
 		{"agy normal", agent.KindAntigravity, agyScreen("", "\x1b[38;5;103m? for shortcuts    \x1b[38;5;215mauto\x1b[38;5;103m · Model\n"), true, modeNormal},
 	} {

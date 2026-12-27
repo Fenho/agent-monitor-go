@@ -280,9 +280,13 @@ agent conversations in those panes.
     hook fires when a question is dismissed with Esc; not for agy); and the
     prompt is empty. A full scan must agree.
   - The prompt is the text between the last two `─` borders, after `❯` (Claude),
-    `›` (Codex) or `>` (agy). Dim text is a placeholder; agy's has the colour its
-    status line ends with. Anything else holds: text, chips, shell mode, a menu,
-    agy's attached files above the box or menu below it, no box, another CLI.
+    `›` (Codex) or `>` (agy). Codex 0.180 shades the box instead when it knows
+    the terminal's background: a blank shaded row, `›` (not dim, as in messages
+    already sent), a blank shaded row, then only footer rows. Shaded and
+    without its placeholder, it holds. Dim text is
+    a placeholder; agy's has the colour its status line ends with. Anything else
+    holds: text, chips, shell mode, a menu, agy's attached files above the box or
+    menu below it, no box, another CLI.
   - Vim keys: in normal mode (Codex shows it; Claude and agy show no `-- INSERT
     --` though their settings say vim) `i` is pressed first. Unclear: held.
   - `pending=typing`, type, 1.5 s, look again: same process, turn still over, and

@@ -145,7 +145,7 @@ func run() {
 
 	// `dispatch` (orchestrator), `report` (worker) and `role` (either) are the
 	// CLI half of the orchestrator workflow; see internal/tmux/dispatch.go.
-	if len(os.Args) > 1 && (os.Args[1] == "dispatch" || os.Args[1] == "report" || os.Args[1] == "role" || os.Args[1] == "handoff" || os.Args[1] == "close-planner") {
+	if len(os.Args) > 1 && (os.Args[1] == "progress" || os.Args[1] == "dispatch" || os.Args[1] == "report" || os.Args[1] == "role" || os.Args[1] == "handoff" || os.Args[1] == "close-planner") {
 		out, err := runWorkflow(dataDir, cfg.StateDir, cfg.ScorecardPath, os.Args[1], os.Args[2:])
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "agent-monitor:", err)
@@ -275,6 +275,9 @@ func runWorkflow(dataDirOf func() string, stateDir, scorecard, cmd string, args 
 	pane, err := tmux.CallerPane()
 	if err != nil {
 		return "", err
+	}
+	if cmd == "progress" {
+		return tmux.Progress(scorecard, stateDir, pane, args)
 	}
 	dataDir := dataDirOf()
 	if cmd == "close-planner" {

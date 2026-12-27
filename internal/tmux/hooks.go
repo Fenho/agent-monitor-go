@@ -118,6 +118,11 @@ func handleHookWith(stateDir, argState string, stdin io.Reader, paneID string, i
 	}
 
 	at := now()
+	// Only prompt starts count. A tool or Stop hook in the asking turn must
+	// leave waiting me intact, even if the dashboard is closed.
+	if stateDir != "" && isPaneID(paneID) && (p.HookEventNameSnake == "UserPromptSubmit" || p.HookEventNameCamel == "PreInvocation") {
+		_ = state.Write(stateDir, "turn-"+strings.TrimPrefix(paneID, "%"), state.Idle, at)
+	}
 	for _, k := range keys {
 		if err := state.Write(stateDir, k, st, at); err != nil && firstErr == nil {
 			firstErr = err

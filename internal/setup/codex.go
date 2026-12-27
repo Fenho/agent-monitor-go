@@ -101,7 +101,7 @@ func appendBlock(old, block string) string {
 func commands(bin, ask string) [][]string {
 	list := [][]string{{ask}}
 	for _, exe := range []string{"agent-monitor", bin} {
-		for _, sub := range []string{"role", "usage", "project", "report", "dispatch", "handoff"} {
+		for _, sub := range []string{"role", "usage", "project", "progress", "report", "dispatch", "handoff"} {
 			list = append(list, []string{exe, sub})
 		}
 	}

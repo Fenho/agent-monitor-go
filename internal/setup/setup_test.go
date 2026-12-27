@@ -34,6 +34,10 @@ func TestInstall(t *testing.T) {
 	if run(true, true) != 0 || run(false, false) != 0 || run(true, false) == 0 || run(true, false) != 0 {
 		t.Fatal("unexpected changes")
 	}
+	rules, err := os.ReadFile(filepath.Join(home, ".codex/rules/agent-monitor.rules"))
+	if err != nil || !strings.Contains(string(rules), `"progress"`) {
+		t.Fatal(string(rules), err)
+	}
 	for _, p := range []string{".codex/hooks.json", ".gemini/config/hooks.json", ".claude/settings.json", ".config/agent-monitor/models.md", ".codex/rules/agent-monitor.rules"} {
 		if _, err := os.Stat(filepath.Join(home, p)); err != nil {
 			t.Fatal(err)

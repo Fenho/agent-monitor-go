@@ -265,9 +265,7 @@ var codexSearch = []Mux{tmuxMux{}}
 func SearchCodex(ms ...Mux) { codexSearch = ms }
 
 // ThreadPane finds the pane of Codex thread id, by its title (see CallerPane),
-// and makes that pane's backend the one in use. Under Rex the pane must also
-// run Codex: a Codex that quit leaves its title behind.
-// ponytail: tmux matches the title alone, as before; add the process check there if a stale title bites.
+// and selects its backend. Both backends can retain a stale title.
 func ThreadPane(id string) string {
 	for _, m := range codexSearch {
 		var listing string
@@ -276,7 +274,15 @@ func ThreadPane(id string) string {
 			if err != nil {
 				continue
 			}
-			listing = out
+			for _, line := range strings.Split(out, "\n") {
+				if pane := paneForThread(line, id); pane != "" {
+					if _, cmd, err := m.front(pane); err == nil && classifyCmd(cmd) == agent.KindCodex {
+						Use(m)
+						return pane
+					}
+				}
+			}
+			continue
 		} else {
 			panes, err := m.listPanes()
 			if err != nil {

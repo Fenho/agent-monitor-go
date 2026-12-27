@@ -354,6 +354,6 @@ func startDetached(backend, cmdName string) {
 	cmd := exec.Command(exe, "--backend", backend, cmdName) // stdio: /dev/null
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if cmd.Start() == nil {
-		_ = cmd.Process.Release()
+		go func() { _ = cmd.Wait() }() // Release would leave a dead process for as long as this one runs
 	}
 }

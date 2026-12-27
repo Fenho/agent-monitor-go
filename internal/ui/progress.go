@@ -144,7 +144,7 @@ func (m *Model) loadProgress() {
 		return len(q.Agents) > 0 && !slices.ContainsFunc(q.Agents, func(a agent.Agent) bool { return !detached(a) })
 	})
 	path := scorecardPath(m.cfg)
-	notes, _ := tmux.ProgressNotes(filepath.Dir(path), m.cfg.StateDir, qs, nil)
+	notes, _ := tmux.ProgressNotes(filepath.Dir(path), qs, nil, time.Time{})
 	rows := agent.AcceptedWork(path)
 	m.fillProgress(qs, notes, rows, time.Now())
 }

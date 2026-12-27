@@ -271,7 +271,7 @@ func runWorkflow(dataDirOf func() string, stateDir, scorecard, cmd string, args 
 		return "", err
 	}
 	if cmd == "progress" {
-		return tmux.Progress(scorecard, stateDir, pane, args)
+		return tmux.Progress(scorecard, pane, args)
 	}
 	dataDir := dataDirOf()
 	if cmd == "close-planner" {

@@ -204,7 +204,7 @@ func TestHandleHookClaudeAndAntigravity(t *testing.T) {
 	visible := func(string) bool { return true }
 
 	// Claude Stop in background pane -> Done
-	resp, err := handleHookWith(dir, "", strings.NewReader(`{"hook_event_name":"Stop","session_id":"s1"}`), "%48", hidden, now)
+	resp, err := handleHookWith(dir, "", "", strings.NewReader(`{"hook_event_name":"Stop","session_id":"s1"}`), "%48", hidden, now)
 	if err != nil || resp != "{}" {
 		t.Fatalf("claude Stop = (%q, %v)", resp, err)
 	}
@@ -213,35 +213,35 @@ func TestHandleHookClaudeAndAntigravity(t *testing.T) {
 	}
 
 	// Claude Notification idle_prompt should NOT overwrite Done with Waiting
-	_, _ = handleHookWith(dir, "", strings.NewReader(`{"hook_event_name":"Notification","notification_type":"idle_prompt"}`), "%48", hidden, now)
+	_, _ = handleHookWith(dir, "", "", strings.NewReader(`{"hook_event_name":"Notification","notification_type":"idle_prompt"}`), "%48", hidden, now)
 	if st, _ := state.Read(dir, "48"); st != state.Done {
 		t.Fatalf("idle_prompt overwrote Done: %v", st)
 	}
 
 	// Claude Notification permission_prompt -> Waiting
-	_, _ = handleHookWith(dir, "", strings.NewReader(`{"hook_event_name":"Notification","notification_type":"permission_prompt"}`), "%48", hidden, now)
+	_, _ = handleHookWith(dir, "", "", strings.NewReader(`{"hook_event_name":"Notification","notification_type":"permission_prompt"}`), "%48", hidden, now)
 	if st, _ := state.Read(dir, "48"); st != state.Waiting {
 		t.Fatalf("permission_prompt = %v, want Waiting", st)
 	}
 
 	// Claude PreToolUse AskUserQuestion -> Waiting; PostToolUse -> Thinking
-	_, _ = handleHookWith(dir, "", strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion"}`), "%48", hidden, now)
+	_, _ = handleHookWith(dir, "", "", strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion"}`), "%48", hidden, now)
 	if st, _ := state.Read(dir, "48"); st != state.Waiting {
 		t.Fatalf("claude AskUserQuestion = %v, want Waiting", st)
 	}
-	_, _ = handleHookWith(dir, "", strings.NewReader(`{"hook_event_name":"PostToolUse","tool_name":"AskUserQuestion"}`), "%48", hidden, now)
+	_, _ = handleHookWith(dir, "", "", strings.NewReader(`{"hook_event_name":"PostToolUse","tool_name":"AskUserQuestion"}`), "%48", hidden, now)
 	if st, _ := state.Read(dir, "48"); st != state.Thinking {
 		t.Fatalf("claude PostToolUse = %v, want Thinking", st)
 	}
 
 	// Claude Stop while pane is visible -> Idle (already seen)
-	_, _ = handleHookWith(dir, "", strings.NewReader(`{"hook_event_name":"Stop"}`), "%48", visible, now)
+	_, _ = handleHookWith(dir, "", "", strings.NewReader(`{"hook_event_name":"Stop"}`), "%48", visible, now)
 	if st, _ := state.Read(dir, "48"); st != state.Idle {
 		t.Fatalf("claude Stop visible = %v, want Idle", st)
 	}
 
 	// Antigravity PreInvocation -> Thinking (written under both pane and conversationId)
-	_, _ = handleHookWith(dir, "", strings.NewReader(`{"hookEventName":"PreInvocation","conversationId":"agy-uuid"}`), "%68", hidden, now)
+	_, _ = handleHookWith(dir, "", "", strings.NewReader(`{"hookEventName":"PreInvocation","conversationId":"agy-uuid"}`), "%68", hidden, now)
 	if st, _ := state.Read(dir, "68"); st != state.Thinking {
 		t.Fatalf("agy PreInvocation pane = %v, want Thinking", st)
 	}
@@ -250,7 +250,7 @@ func TestHandleHookClaudeAndAntigravity(t *testing.T) {
 	}
 
 	// Antigravity PreToolUse ask_question -> Waiting and returns {"decision":"allow"}
-	resp, err = handleHookWith(dir, "", strings.NewReader(`{"hookEventName":"PreToolUse","conversationId":"agy-uuid","toolCall":{"name":"ask_question"}}`), "%68", hidden, now)
+	resp, err = handleHookWith(dir, "", "", strings.NewReader(`{"hookEventName":"PreToolUse","conversationId":"agy-uuid","toolCall":{"name":"ask_question"}}`), "%68", hidden, now)
 	if err != nil || resp != `{"decision":"allow"}` {
 		t.Fatalf("agy PreToolUse = (%q, %v), want allow", resp, err)
 	}
@@ -259,13 +259,13 @@ func TestHandleHookClaudeAndAntigravity(t *testing.T) {
 	}
 
 	// Antigravity Stop without TMUX_PANE -> Done under conversationId
-	_, _ = handleHookWith(dir, "", strings.NewReader(`{"hookEventName":"Stop","conversationId":"agy-uuid","terminationReason":"NO_TOOL_CALL"}`), "", hidden, now)
+	_, _ = handleHookWith(dir, "", "", strings.NewReader(`{"hookEventName":"Stop","conversationId":"agy-uuid","terminationReason":"NO_TOOL_CALL"}`), "", hidden, now)
 	if st, _ := state.Read(dir, "agy-uuid"); st != state.Done {
 		t.Fatalf("agy Stop = %v, want Done", st)
 	}
 
 	// Antigravity Stop on USER_CANCELED -> Idle
-	_, _ = handleHookWith(dir, "", strings.NewReader(`{"hookEventName":"Stop","conversationId":"agy-uuid","terminationReason":"USER_CANCELED"}`), "", hidden, now)
+	_, _ = handleHookWith(dir, "", "", strings.NewReader(`{"hookEventName":"Stop","conversationId":"agy-uuid","terminationReason":"USER_CANCELED"}`), "", hidden, now)
 	if st, _ := state.Read(dir, "agy-uuid"); st != state.Idle {
 		t.Fatalf("agy Stop USER_CANCELED = %v, want Idle", st)
 	}
@@ -363,7 +363,7 @@ func TestCodexHookTransitions(t *testing.T) {
 		{`{"hook_event_name":"Stop"}`, state.Done},
 		{`{"hook_event_name":"Interrupt"}`, state.Idle},
 	} {
-		resp, err := handleHookWith(dir, "codex", strings.NewReader(tc.payload), "%42", func(string) bool { return false }, time.Now)
+		resp, err := handleHookWith(dir, "", "codex", strings.NewReader(tc.payload), "%42", func(string) bool { return false }, time.Now)
 		if resp != "" || err != nil {
 			t.Fatalf("hook %s returned %q, %v", tc.payload, resp, err)
 		}

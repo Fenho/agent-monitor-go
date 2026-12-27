@@ -43,7 +43,7 @@ func PaneVisible(paneID string) bool { return mux.visible(paneID) }
 func HandleHook(stateDir, dataDir, argState string, stdin io.Reader, paneID string) (string, error) {
 	key := strings.TrimPrefix(paneID, "%")
 	prev, since := state.Read(stateDir, key)
-	resp, err := handleHookWith(stateDir, argState, stdin, paneID, PaneVisible, time.Now)
+	resp, err := handleHookWith(stateDir, dataDir, argState, stdin, paneID, PaneVisible, time.Now)
 	if cur, at := state.Read(stateDir, key); prev != state.Thinking && prev != state.Unknown && cur == state.Thinking {
 		addWait(dataDir, key, since, at)
 	}
@@ -74,7 +74,7 @@ func addWait(dataDir, key string, from, to time.Time) {
 	})
 }
 
-func handleHookWith(stateDir, argState string, stdin io.Reader, paneID string, isVisible func(string) bool, now func() time.Time) (string, error) {
+func handleHookWith(stateDir, dataDir, argState string, stdin io.Reader, paneID string, isVisible func(string) bool, now func() time.Time) (string, error) {
 	var p hookPayload
 	if stdin != nil {
 		if data, err := io.ReadAll(io.LimitReader(stdin, 1<<20)); err == nil && len(strings.TrimSpace(string(data))) > 0 {
@@ -123,7 +123,7 @@ func handleHookWith(stateDir, argState string, stdin io.Reader, paneID string, i
 	// Only prompt starts count. A tool or Stop hook in the asking turn must
 	// leave waiting me intact, even if the dashboard is closed.
 	if stateDir != "" && isPaneID(paneID) && p.startsTurn(stateDir, paneID) {
-		_ = state.Write(stateDir, "turn-"+strings.TrimPrefix(paneID, "%"), state.Idle, at)
+		answerProgress(dataDir, paneID, at)
 	}
 	for _, k := range keys {
 		if err := state.Write(stateDir, k, st, at); err != nil && firstErr == nil {

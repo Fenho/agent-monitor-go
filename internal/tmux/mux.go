@@ -266,43 +266,67 @@ func SearchCodex(ms ...Mux) { codexSearch = ms }
 
 // ThreadPane finds the pane of Codex thread id, by its title (see CallerPane),
 // and selects its backend. Both backends can retain a stale title.
-func ThreadPane(id string) string {
+func ThreadPane(id string) string { return findCodexPane(id, "") }
+
+// CodexHookPane permits a hook to use a verified environment pane while
+// the title is not set. CallerPane never uses this fallback for commands.
+func CodexHookPane(thread, fallback string) string {
+	return findCodexPane(thread, fallback)
+}
+
+const threadFormat = "#{pane_id}\t#{pane_dead}\t#{@agent-monitor-codex-session}\t#{pane_title}"
+
+func findCodexPane(thread, fallback string) string {
+	var local string
 	for _, m := range codexSearch {
-		var listing string
+		var panes []pane
 		if m.Name() == "tmux" {
-			out, err := tmuxOut("list-panes", "-a", "-F", "#{pane_id}\t#{pane_title}")
+			out, err := tmuxOut("list-panes", "-a", "-F", threadFormat)
 			if err != nil {
 				continue
 			}
 			for _, line := range strings.Split(out, "\n") {
-				if pane := paneForThread(line, id); pane != "" {
-					if _, cmd, err := m.front(pane); err == nil && classifyCmd(cmd) == agent.KindCodex {
-						Use(m)
-						return pane
+				f := strings.SplitN(line, "\t", 4)
+				// tmuxOut trims trailing tabs from a final empty title and binding.
+				if len(f) >= 2 && f[1] == "0" {
+					for len(f) < 4 {
+						f = append(f, "")
 					}
+					panes = append(panes, pane{id: f[0], codexSession: f[2], title: f[3]})
 				}
 			}
-			continue
 		} else {
-			panes, err := m.listPanes()
+			var err error
+			panes, err = m.listPanes()
 			if err != nil {
 				continue
 			}
-			procs := snapshotProcs()
-			var b strings.Builder
-			for _, p := range panes {
-				if _, k := procs.paneAgent(m, p.pid); k == agent.KindCodex {
-					b.WriteString(p.id + "\t" + p.title + "\n")
-				}
-			}
-			listing = b.String()
 		}
-		if p := paneForThread(listing, id); p != "" {
-			Use(m)
-			return p
+		for _, p := range panes {
+			match := thread != "" && paneForThread(p.id+"\t"+p.title, thread) == p.id
+			if !match && (fallback == "" || p.id != fallback || m.Name() != Backend()) {
+				continue
+			}
+			pid, cmd, err := m.front(p.id)
+			if err != nil || classifyCmd(cmd) != agent.KindCodex {
+				continue
+			}
+			// Ignore bindings left by a previous process in the same pane.
+			bound, id, ok := strings.Cut(p.codexSession, " ")
+			if thread != "" && ok && bound == pid && id != thread {
+				continue
+			}
+			if match {
+				Use(m)
+				return p.id
+			}
+			prefix := codexThreadPrefix(p.title)
+			if thread == "" || !codexTitleID.MatchString(prefix) {
+				local = p.id
+			}
 		}
 	}
-	return ""
+	return local
 }
 
 // startWatch starts `agent-monitor watch` for Rex, detached; its lock keeps
@@ -330,40 +354,4 @@ func startDetached(backend, cmdName string) {
 	if cmd.Start() == nil {
 		_ = cmd.Process.Release()
 	}
-}
-
-// CodexHookPane prefers a live thread match across both backends. Before
-// the title is set, a local hook may still have a valid pane. Keep this
-// fallback out of CallerPane, where guessing could edit another project.
-func CodexHookPane(thread, fallback string) string {
-	if thread != "" {
-		if id := ThreadPane(thread); id != "" {
-			return id
-		}
-	}
-	if !isPaneID(fallback) {
-		return ""
-	}
-	pid, cmd, err := mux.front(fallback)
-	if err != nil || classifyCmd(cmd) != agent.KindCodex {
-		return ""
-	}
-	if thread != "" {
-		// A shared daemon can inherit another live Codex's environment.
-		if mux.Name() == "tmux" {
-			title, _ := tmuxOut("display-message", "-p", "-t", fallback, "#{pane_title}")
-			prefix := codexThreadPrefix(title)
-			if codexTitleID.MatchString(prefix) && !strings.HasPrefix(thread, prefix) {
-				return ""
-			}
-		}
-		bindings, _ := mux.opts("codex-session")
-		for _, kv := range bindings {
-			bound, id, ok := strings.Cut(kv[1], " ")
-			if kv[0] == fallback && ok && bound == pid && id != thread {
-				return ""
-			}
-		}
-	}
-	return fallback
 }

@@ -37,7 +37,7 @@ func Origin() string {
 }
 
 // ProgressNotes reads one board snapshot or edits the caller's single project.
-func ProgressNotes(root, stateDir string, projects []agent.Project, args []string) (map[string]agent.Progress, error) {
+func ProgressNotes(root string, projects []agent.Project, args []string, turn time.Time) (map[string]agent.Progress, error) {
 	result := map[string]agent.Progress{}
 	err := agent.WithProgress(root, func(b *agent.Book) error {
 		var live, targets map[string]string
@@ -63,18 +63,10 @@ func ProgressNotes(root, stateDir string, projects []agent.Project, args []strin
 			p := b.Notes[id]
 			dirty := id != "" && p.Name != q.Session
 			p.Name, p.RexID = q.Session, rex
-			if p.Waiting == "me" {
-				for _, a := range q.Agents {
-					if a.Background {
-						continue
-					}
-					if info, err := os.Stat(turnPath(stateDir, a.PaneID)); err == nil && info.ModTime().After(p.Asked) {
-						p.Waiting = ""
-						p.Asked = time.Time{}
-						dirty = true
-						break
-					}
-				}
+			if p.Waiting == "me" && turn.After(p.Asked) {
+				p.Waiting = ""
+				p.Asked = time.Time{}
+				dirty = true
 			}
 			if len(args) > 0 {
 				if err := p.Edit(args, time.Now()); err != nil {
@@ -102,11 +94,27 @@ func ProgressNotes(root, stateDir string, projects []agent.Project, args []strin
 	return result, err
 }
 
-func turnPath(dir, pane string) string {
-	return filepath.Join(dir, "turn-"+strings.TrimPrefix(pane, "%"))
+// Clear the wait in the answering session while the pane still belongs
+// to it. The pane may close or move before the next dashboard refresh.
+func answerProgress(dataDir, pane string, at time.Time) {
+	if dataDir == "" {
+		return
+	}
+	root := dataDir
+	if Backend() == "rex" {
+		root = filepath.Dir(dataDir)
+	}
+	if _, err := os.Stat(filepath.Join(root, "progress")); err != nil {
+		return
+	}
+	key, name, err := mux.sessionOf(pane)
+	if err != nil || key == "" {
+		return
+	}
+	_, _ = ProgressNotes(root, []agent.Project{{SessionKey: key, Session: name}}, nil, at)
 }
 
-func Progress(scorecard, stateDir, pane string, args []string) (string, error) {
+func Progress(scorecard, pane string, args []string) (string, error) {
 	if pane == "" {
 		return "", errNoPane("progress")
 	}
@@ -117,15 +125,8 @@ func Progress(scorecard, stateDir, pane string, args []string) (string, error) {
 	if key == "" {
 		return "", fmt.Errorf("no session for pane")
 	}
-	ids, err := mux.sessionPanes(key)
-	if err != nil {
-		return "", err
-	}
 	q := agent.Project{SessionKey: key, Session: name}
-	for _, id := range ids {
-		q.Agents = append(q.Agents, agent.Agent{PaneID: id})
-	}
-	notes, err := ProgressNotes(filepath.Dir(scorecard), stateDir, []agent.Project{q}, args)
+	notes, err := ProgressNotes(filepath.Dir(scorecard), []agent.Project{q}, args, time.Time{})
 	if err != nil {
 		return "", err
 	}

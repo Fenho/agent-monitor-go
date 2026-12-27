@@ -23,7 +23,7 @@ func TestProgressCallerAndAnswer(t *testing.T) {
 				t.Fatal(err)
 			}
 			call := func(args ...string) string {
-				out, err := Progress(root+"/scorecard.md", root, pane, args)
+				out, err := Progress(root+"/scorecard.md", pane, args)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -31,9 +31,9 @@ func TestProgressCallerAndAnswer(t *testing.T) {
 			}
 			call("goal", "Publish")
 			call("waiting", "me")
-			time.Sleep(10 * time.Millisecond)
+
 			hook := func(body string) {
-				_, err := handleHookWith(root, "", strings.NewReader(body), "%1", func(string) bool { return false }, time.Now)
+				_, err := handleHookWith(root, root+"/rex", "", strings.NewReader(body), "%1", func(string) bool { return false }, time.Now)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -64,7 +64,7 @@ func TestProgressCodexSkipsStaleTitle(t *testing.T) {
 	thread := "01a20000-2222-7333-8444-555555555555"
 	t.Setenv("CODEX_THREAD_ID", thread)
 	t.Setenv("TMUX_PANE", "%1")
-	f.on("tmux", "list-panes -a", "%1\\t"+thread+"\\n%2\\t"+thread,
+	f.on("tmux", "list-panes -a", "%1\\t0\\t\\t"+thread+"\\n%2\\t0\\t\\t"+thread,
 		"display-message -p -t %1", "/dev/stale",
 		"display-message -p -t %2 #{pane_tty}", "/dev/live",
 		"display-message -p -t %2 #{session_name}", "sample",
@@ -75,7 +75,7 @@ func TestProgressCodexSkipsStaleTitle(t *testing.T) {
 		t.Fatal(id, err)
 	}
 	root := t.TempDir()
-	out, err := Progress(root+"/scorecard.md", root, id, []string{"goal", "check"})
+	out, err := Progress(root+"/scorecard.md", id, []string{"goal", "check"})
 	if err != nil || !strings.Contains(out, "sample  Goal: check") {
 		t.Fatal(out, err)
 	}
@@ -87,12 +87,12 @@ func TestAgySecondInvocationKeepsWait(t *testing.T) {
 	Use(&fakeMux{name: "rex"})
 	dir := t.TempDir()
 	hook := func(body string) {
-		if _, err := handleHookWith(dir, "", strings.NewReader(body), "%1", func(string) bool { return false }, time.Now); err != nil {
+		if _, err := handleHookWith(dir, dir+"/rex", "", strings.NewReader(body), "%1", func(string) bool { return false }, time.Now); err != nil {
 			t.Fatal(err)
 		}
 	}
 	call := func(args ...string) string {
-		out, err := Progress(dir+"/scorecard.md", dir, "%1", args)
+		out, err := Progress(dir+"/scorecard.md", "%1", args)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -100,7 +100,7 @@ func TestAgySecondInvocationKeepsWait(t *testing.T) {
 	}
 	hook(`{"hookEventName":"PreInvocation","invocationNum":0}`)
 	call("waiting", "me")
-	time.Sleep(10 * time.Millisecond)
+
 	hook(`{"hookEventName":"PostToolUse"}`)
 	hook(`{"hookEventName":"PreInvocation","invocationNum":1}`)
 	hook(`{"hookEventName":"PreInvocation"}`)
@@ -123,15 +123,46 @@ func TestCodexHookFallback(t *testing.T) {
 	SearchCodex(mux)
 	thread := "01a20000-2222-7333-8444-555555555555"
 	other := "01a20000-1111-7333-8444-555555555555"
-	f.on("tmux", "list-panes -a -F #{pane_id} ", "%3 33 "+other,
-		"list-panes -a", "%1\\t"+thread+"\\n%2\\tstarting",
-		"display-message -p -t %1", "/dev/stale",
-		"display-message -p -t %4 #{pane_title}", other,
-		"display-message", "/dev/live")
+	f.on("tmux", "list-panes -a", "%1\\t0\\t\\t"+thread+"\\n%2\\t0\\t\\tstarting\\n%3\\t0\\t33 "+other+"\\tstarting\\n%4\\t0\\t\\t"+other+"\\n%5\\t0\\t\\t",
+		"display-message -p -t %1", "/dev/stale", "display-message", "/dev/live")
 	f.on("ps", "-o pid=,pgid=,tpgid=,command= -t stale", "10 10 10 sh", "-o", "33 33 33 codex")
-	for _, tc := range []struct{ id, env, want string }{{thread, "%1", ""}, {thread, "%2", "%2"}, {"", "%2", "%2"}, {thread, "%3", ""}, {thread, "%4", ""}} {
+	for _, tc := range []struct{ id, env, want string }{{thread, "%1", ""}, {thread, "%2", "%2"}, {"", "%2", "%2"}, {thread, "%3", ""}, {thread, "%4", ""}, {thread, "%5", "%5"}} {
 		if got := CodexHookPane(tc.id, tc.env); got != tc.want {
 			t.Errorf("%+v got %q", tc, got)
 		}
+	}
+}
+
+func TestCodexDeadAndConflictingTitles(t *testing.T) {
+	f := newFake(t)
+	old, search := mux, codexSearch
+	defer func() { mux = old; codexSearch = search }()
+	Use(NewTmux())
+	SearchCodex(mux)
+	thread := "01a20000-2222-7333-8444-555555555555"
+	f.on("tmux", "list-panes -a", "%1\\t1\\t\\t"+thread+"\\n%2\\t0\\t33 other\\t"+thread+"\\n%3\\t0\\t45 old\\t"+thread, "display-message", "/dev/live")
+	f.on("ps", "-o", "33 33 33 codex")
+	if got := ThreadPane(thread); got != "%3" {
+		t.Fatal(got)
+	}
+	if got := CodexHookPane("", "%1"); got != "" {
+		t.Fatal(got)
+	}
+}
+
+func TestAnswerSurvivesPaneClosure(t *testing.T) {
+	old := mux
+	defer func() { mux = old }()
+	Use(&fakeMux{name: "rex"})
+	root := t.TempDir()
+	if _, err := Progress(root+"/scorecard.md", "block:answer", []string{"waiting", "me"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := HandleHook(root, root+"/rex", "", strings.NewReader(`{"hook_event_name":"UserPromptSubmit"}`), "block:answer"); err != nil {
+		t.Fatal(err)
+	}
+	notes, err := ProgressNotes(root, []agent.Project{{Session: "proj", SessionKey: "proj"}}, nil, time.Time{})
+	if err != nil || notes["proj"].Updated.IsZero() || notes["proj"].Waiting != "" {
+		t.Fatal(notes, err)
 	}
 }

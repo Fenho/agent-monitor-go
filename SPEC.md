@@ -449,8 +449,9 @@ of up to 240 printable characters. Missing or malformed notes leave live facts
 visible. Rex uses the session ID. tmux carries the ID in
 `@agent-monitor-project` and reclaims a unique unheld name after restart.
 A successful move transfers ownership to Rex. Closing keeps the notes.
-Prompt hooks record a per-pane turn marker so a later turn clears a manual
-wait even when the board was closed. Live worker states remain authoritative.
+Prompt hooks clear a manual wait in the answering session at turn start,
+even if the pane closes before the dashboard opens. For agy only the first
+model invocation counts. Live worker states remain authoritative.
 
 ## 5. Time tracking
 

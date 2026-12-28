@@ -12,7 +12,13 @@ in the proof. Run two read-only seats concurrently from the worktree. Use
 from the skills checkout with separate absolute paths in a private temp
 directory outside the repo. Fill in this brief for each seat.
 
-- Correctness checks bugs, plan drift and tests that miss their claims.
+- Correctness checks bugs, plan drift and tests that miss their claims. It
+  checks each item under `## Decided without you` in the plan (or PROGRESS.md)
+  against [decisions.md](decisions.md), and the diff for departures from the
+  plan missing from that list. It also asks: "Does the change make one fact,
+  rule or setting live in several places? Keep one definition, or have a test
+  that fails when a copy is missed. Leave harmless repetition alone."
+  Paste the full text of decisions.md under its brief.
 - Safety checks secrets, private names, paths or IDs committed to public
   repos, leftover processes, servers or temp copies and changes outside
   the worktree.
@@ -23,11 +29,19 @@ directory outside the repo. Fill in this brief for each seat.
 > Flag any cleanup you cannot verify from the evidence.
 > In under 300 words give `Verdict: pass | fix` (fix for blockers), then
 > at most five findings formatted `[blocker|should] what, evidence file:line`.
+> First, and outside that limit, list every choice in the diff or under
+> `## Decided without you` that was the user's to make, as
+> `[decision] what, evidence file:line`, never as a blocker. A technical
+> departure missing from the list is a `[should]`, not a question.
 
-Read only the two answers, never the diff. Send only blockers to the worker
-using the blocked report instructions. Wait for the next done (counts as
+Read only the two answers, never the diff. Check each `[decision]` against
+decisions.md and take the user's to the user, one plain question each with
+your recommendation, before any fix round. What they reject joins the
+blockers. Never ask them about technical items. Send only blockers to the
+worker using the blocked report instructions. Wait for the next done (counts as
 a round). Review again only if a fix went beyond its blocker, at most once.
-Take decisions and remaining blockers to the user. Never send a second round.
+Report blockers still open after it to the user as they are, with your
+recommendation. Never send a second round.
 
 After proof add `Review:` in at most five lines with both actual models,
 verdicts, what the fix round changed and open shoulds. Flag missing answers.

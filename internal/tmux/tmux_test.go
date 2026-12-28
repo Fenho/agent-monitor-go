@@ -12,6 +12,7 @@ import (
 
 	"github.com/Fenho/agent-monitor-go/internal/agent"
 	"github.com/Fenho/agent-monitor-go/internal/state"
+	"github.com/Fenho/agent-monitor-go/skills"
 )
 
 func TestIsClaudeCmd(t *testing.T) {
@@ -409,6 +410,14 @@ func TestTakeoverPrompt(t *testing.T) {
 	if strings.Count(second, "You are taking over") != 1 || !strings.HasSuffix(second, takeoverMark+"/full-auto DOC-6 docs/plans/x.md") {
 		t.Fatalf("second takeover stacked or lost the task:\n%s", second)
 	}
+	if !strings.Contains(first, "`## Decided without you`") {
+		t.Errorf("takeover doesn't name the departures to keep:\n%s", first)
+	}
+	// A prompt saved before the shared rule was added is still cut.
+	old := "the task\n\n---\nYou are the worker for task DOC-6, launched by this project's orchestrator into tmux window DOC-6. Work here until the task is done; don't wait for the orchestrator.\n- Ask the user directly in this window for decisions that are theirs. Nobody else answers for them.\n"
+	if got := takeoverPrompt(old, "codex", ""); !strings.HasSuffix(got, takeoverMark+"the task") {
+		t.Errorf("old protocol not cut:\n%s", got)
+	}
 	if got := handedOff("claude", "codex"); got != "claude→codex" {
 		t.Errorf("handedOff = %q", got)
 	}
@@ -547,6 +556,53 @@ func TestWorkerCommandEffort(t *testing.T) {
 	}
 }
 
+// The rule on who decides lives in skills/dispatch/decisions.md only: both
+// prompts carry that file once, and no old definition is left in the skills.
+func TestWhoDecidesHasOneHome(t *testing.T) {
+	read := func(path string) string {
+		b, err := os.ReadFile(filepath.Join("../..", path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	flat := func(s string) string { return strings.Join(strings.Fields(s), " ") }
+	rule := read("skills/dispatch/decisions.md")
+	if !strings.Contains(rule, "## Decided without you") {
+		t.Fatal("the rule doesn't say where to record a departure")
+	}
+	texts := map[string]string{}
+	for _, typ := range []string{"", "plan"} {
+		p := workerProtocol("/am", "plan-foo", typ)
+		if strings.Count(p, rule) != 1 || strings.Count(p, "# Who decides") != 1 {
+			t.Errorf("type %q: want the rule exactly once:\n%s", typ, p)
+		}
+		texts["prompt "+typ] = flat(p)
+	}
+	for _, f := range []string{"skills/dispatch/SKILL.md", "skills/dispatch/review.md", "skills/council/SKILL.md"} {
+		texts[f] = flat(read(f))
+		if !strings.Contains(texts[f], "decisions.md") {
+			t.Errorf("%s doesn't point to decisions.md", f)
+		}
+	}
+	for name, text := range texts {
+		for _, old := range []string{"hard to undo. Look up", "is hard to undo", "changes what they see", "changes what the user sees",
+			"scope, decisions or proof", "needs a new yes", "let them object", "for decisions that are theirs",
+			"Take decisions and remaining blockers", "require the user's yes on the change"} {
+			if strings.Contains(text, old) {
+				t.Errorf("%s still has %q", name, old)
+			}
+		}
+	}
+	// This question is written in two skills, so a changed copy must fail.
+	const oneHome = "Does the change make one fact, rule or setting live in several places? Keep one definition, or have a test that fails when a copy is missed. Leave harmless repetition alone."
+	for _, f := range []string{"skills/dispatch/review.md", "skills/council/SKILL.md"} {
+		if strings.Count(texts[f], oneHome) != 1 {
+			t.Errorf("%s: want the one-home question once", f)
+		}
+	}
+}
+
 func TestPlannerProtocolAndTakeover(t *testing.T) {
 	const cut = "---\nYou are the worker for task plan-foo"
 	for _, typ := range []string{"plan", "", "bug"} {
@@ -562,8 +618,8 @@ func TestPlannerProtocolAndTakeover(t *testing.T) {
 			for _, want := range []string{"explicit yes", "Never build", "Whenever you start background work", "before you write the brief", "## Planning progress",
 				"Explain before you ask", "what happens today", "Ask only whether that is what they mean", "## What we're building",
 				"one question at a time, the one that changes the most", "what the user would notice with each option", "your recommendation",
-				"Ask only what changes what the user sees", "Defaults I picked", "go back to the example, explain again",
-				"go through the same filter", "explain only the change",
+				"Ask only about choices that are the user's under \"Who decides\"", "Defaults I picked", "go back to the example, explain again",
+				"goes through \"Who decides\" too", "without a separate stop", "explain only the change",
 				"Ask nothing else before that", "no file or function names", "concrete example", "wait for the answer",
 				"ask anew with your recommendation", "take silence as a yes", "never pass one on as written",
 				"If the plan already has that section", "confirm it the same way"} {
@@ -575,8 +631,9 @@ func TestPlannerProtocolAndTakeover(t *testing.T) {
 				t.Fatal(p, got)
 			}
 		} else {
-			// Pin the original builder protocol and takeover byte for byte.
-			if fmt.Sprintf("%x", sha256.Sum256([]byte(p+got))) != "e9f9374903466422198d12f3e7678b36c540499f07999f1922fc69570647cb1a" {
+			// Pin the builder orders and takeover byte for byte. The shared rule
+			// is left out: TestWhoDecidesHasOneHome compares it with its file.
+			if fmt.Sprintf("%x", sha256.Sum256([]byte(strings.TrimSuffix(p, skills.Decisions)+got))) != "019d8788c1155521e539f18db439a7f0ad4a4b3fc45ad86e57b0a1cc676aabf5" {
 				t.Fatalf("builder text changed for %q", typ)
 			}
 		}

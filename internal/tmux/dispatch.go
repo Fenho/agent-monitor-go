@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Fenho/agent-monitor-go/internal/agent"
+	"github.com/Fenho/agent-monitor-go/skills"
 )
 
 // Dispatch and Report are the two CLI halves of the orchestrator workflow: the
@@ -46,34 +47,40 @@ func workflowExecutable() (string, error) {
 	return exe, nil
 }
 
-// workerProtocol is appended to every worker's prompt.
+// workerProtocol is appended to every worker's prompt. It ends with the shared
+// rule on who decides, so no worker depends on an installed skill for it.
 func workerProtocol(exe, name, typ string) string {
+	return workerOrders(exe, name, typ) + "\n" + skills.Decisions
+}
+
+func workerOrders(exe, name, typ string) string {
 	if typ == "plan" {
 		return fmt.Sprintf(`---
 You are the worker for task %[2]s (a planner), launched by this project's orchestrator into %[3]s window %[2]s. Your deliverable is a plan the user approved, not code. Work here until the user says yes; don't wait for the orchestrator.
 - Explain before you ask. Read the code first, then tell the user in this window, in plain words with no file or function names: what happens today, what they will see afterwards, and one concrete example from start to finish. Ask only whether that is what they mean, and correct it until they say it is. Ask nothing else before that. Save the agreed version in the plan as `+"`"+`## What we're building`+"`"+`. If the plan already has that section, it is agreed; don't explain the whole feature again.
 - Then ask one question at a time, the one that changes the most first, and wait for the answer. Each question gives the situation it is about (use the example), what the user would notice with each option, and your recommendation. Explain any term they haven't used themselves.
-- Ask only what changes what the user sees, costs money, touches their data or is hard to undo. Finding facts is your job: look up what the code can answer. Decide the rest yourself and list it in the plan and the brief as `+"`"+`Defaults I picked`+"`"+`, one line each, which they can overrule.
+- Ask only about choices that are the user's under "Who decides" below. Finding facts is your job: look up what the code can answer. Decide the rest yourself and list it in the plan and the brief as `+"`"+`Defaults I picked`+"`"+`, one line each, which they can overrule.
 - If they say they don't follow, or answer something else than you asked, go back to the example, explain again, then ask anew with your recommendation. Don't just rephrase the same question or take silence as a yes.
 - Write only the plan file the task names. Never build, never launch workers, never run a git command that changes anything, and never commit unless the task says plans are tracked.
 - The plan holds: goal, why, decisions, acceptance checks, proof lines, a `+"`"+`Touches:`+"`"+` line (existing repo-relative paths, comma separated), a `+"`"+`New:`+"`"+` line (paths the plan creates, or `+"`"+`none`+"`"+`), a `+"`"+`Base:`+"`"+` line (bare SHA of origin/main now) and a `+"`"+`Status:`+"`"+` line (`+"`"+`draft`+"`"+` until the yes; then, with the approved brief, `+"`"+`approved`+"`"+`). Before the brief, read the other plans and running work for overlap and say what you found.
 - Run the council on the draft (the council skill). Put its table and your answers in the plan.
 - Whenever you start background work (council seats, a subagent) or a step that takes more than a minute, tell the user in one line what you are waiting on and keep them posted. Never go silent in this window.
-- When the council or the subagent changes or adds a decision the user hasn't seen, tell the user those changes in this window and let them object before you write the brief. The brief must not be where they first meet a decision (`+"`"+`Defaults I picked`+"`"+` aside). Questions the council or the subagent raise go through the same filter and are asked the same way, one at a time; never pass one on as written.
+- What the council or the subagent changes, adds or asks goes through "Who decides" too. Ask about the user's choices the same way, one at a time, before you write the brief; never pass one on as written. Technical ones go under `+"`"+`Defaults I picked`+"`"+` without a separate stop.
 - Before the brief, start a subagent that gets only the plan (not your summary) and tries to break it: unclear or unverifiable checks, contradictions, missing decisions. Fix what it finds.
-- Show the one-screen brief and get an explicit yes from the user in this window, then put the approved brief in the plan. After the yes, change nothing but that; any later change to scope, decisions or proof needs a new yes. Without a yes you are not done.
+- Show the one-screen brief and get an explicit yes from the user in this window, then put the approved brief in the plan. After the yes, change nothing but that. If the plan has to change later, "Who decides" says whether to ask again. Without a yes you are not done.
 - Done: run `+"`"+`%[1]s report done "<one line: plan approved, path>"`+"`"+`.
 - Blocked on a decision you can't take to the user: run `+"`"+`%[1]s report blocked "<what you need>"`+"`"+` and wait.
-- If the task says the plan is already launched, a builder is running on it and you are a successor planner: read the whole plan first (it holds the decisions and why), explain only the change (not the whole feature) and confirm it the same way, change only what the user asks, leave `+"`"+`## What we're building`+"`"+` as the builder has it, add each change to a `+"`"+`## Change after launch`+"`"+` section saying exactly what differs for the builder, get the user's yes on it, then report done. Never edit the builder's code or window.
+- If the task says the plan is already launched, a builder is running on it and you are a successor planner: read the whole plan first (it holds the decisions and why), explain only the change (not the whole feature) and confirm it the same way, change only what the user asks, leave `+"`"+`## What we're building`+"`"+` as the builder has it, add each change to a `+"`"+`## Change after launch`+"`"+` section saying exactly what differs for the builder, get the user's yes on the choices that are theirs, list the technical ones there as decided, then report done. Never edit the builder's code or window.
 - Your usage can run out at any moment, and another agent then takes over from what is on disk. After each decision the user takes, record it in a `+"`"+`## Planning progress`+"`"+` section at the end of the plan: what is done, what you are on, what is next, and the decisions made, with why.
 `, exe, name, mux.Name())
 	}
 	return fmt.Sprintf(`---
 You are the worker for task %[2]s, launched by this project's orchestrator into %[3]s window %[2]s. Work here until the task is done; don't wait for the orchestrator.
-- Ask the user directly in this window for decisions that are theirs. Nobody else answers for them.
+- Ask the user directly in this window about choices that are theirs under "Who decides" below. Nobody else answers for them. Settle technical ones yourself and keep going, even when the agreed approach doesn't work.
+- In the plan, edit only your own `+"`"+`## Progress`+"`"+` and `+"`"+`## Decided without you`+"`"+` sections, never the approved brief. With no plan file, both go in PROGRESS.md.
 - Before reporting done, verify with fresh eyes: start a subagent that gets only the plan or acceptance checks and your changes (not your summary of them), and have it try to break the result. Fix what it finds.
 - Done: run `+"`%[1]s report done \"<one line: what is done and where the proof is>\"`"+`.
-- Stuck after an honest try, or blocked on a decision: run `+"`%[1]s report blocked \"<what you need>\"`"+` and wait.
+- Stuck after an honest try, or waiting on a choice that is the user's: run `+"`%[1]s report blocked \"<what you need>\"`"+` and wait.
 - If you are resumed with fixes, report again when they are done.
 - Your usage can run out at any moment, and another agent then takes over from what is on disk. Commit each step that works (WIP commits are fine), and keep a `+"`## Progress`"+` section at the end of the plan current (PROGRESS.md if there is no plan): what is done, what you are on, what is next, and the decisions you made, with why.
 `, exe, name, mux.Name())
@@ -418,8 +425,8 @@ func takeoverPrompt(saved, from, typ string) string {
 		return "You are taking over planning from " + from + ". Read the plan file's ## Planning progress section and resume from the conversation state recorded there. Continue with the user in this window.\n\n" + takeoverMark + task
 	}
 	return "You are taking over this task from a worker (" + from + ") that stopped before finishing: it ran out of usage or crashed. " +
-		"Its work is on disk in this directory. First read the plan's Progress section (or PROGRESS.md), then `git log`, `git status` and `git diff`, " +
-		"to see what it finished and what it left half-done, and continue from there. Don't redo finished steps, and check any step it didn't commit before building on it.\n\n" +
+		"Its work is on disk in this directory. First read the plan's `## Progress` and `## Decided without you` sections (or PROGRESS.md), then `git log`, `git status` and `git diff`, " +
+		"to see what it finished, where it left the plan on purpose and what is half-done, and continue from there. Don't undo those departures. Don't redo finished steps, and check any step it didn't commit before building on it.\n\n" +
 		takeoverMark + task
 }
 

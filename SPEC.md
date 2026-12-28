@@ -187,9 +187,14 @@ agent conversations in those panes.
   with `$CODEX_THREAD_ID`, shortened to 29 characters plus "..."). It marks
   the caller as its session's orchestrator, fails if the session already has a
   window called `<name>`, writes `$DATA_DIR/prompts/<session>-<name>-<unix>.md`
-  (the prompt plus the worker protocol: work in the window, ask the user for
-  their decisions, verify with a fresh subagent, then `report done|blocked`),
-  and opens a new window `<name>` in that session (`--dir`, default the
+  (the prompt plus the worker protocol: work in the window, ask the user only
+  for choices that are theirs, verify with a fresh subagent, then
+  `report done|blocked`). Builder and planner prompts both end with
+  `skills/dispatch/decisions.md`, embedded in the binary and the only
+  definition of which choices are the user's; the skills point to that file.
+  Technical departures from the plan need no approval: the builder records them
+  under `## Decided without you` in the plan (or PROGRESS.md) for the reviewer
+  and the user. It then opens a new window `<name>` in that session (`--dir`, default the
   caller's cwd) running `claude --permission-mode auto -n <name> [--model <m>]
   "<prompt>"` (`--cli claude`) or `command agy --mode auto [--model <m>]
   -i "<prompt>"` (`--cli agy`, the default; `-i` takes the next token, so the prompt stays
@@ -322,7 +327,7 @@ agent conversations in those panes.
   caller's session (same pane id, so the card and record stay) on the new CLI,
   from the pane's cwd, with a new prompt file: the newest saved prompt's task
   (cut before the worker protocol and after any earlier takeover preamble)
-  under orders to continue from the Progress section, `git log`, `git status`
+  under orders to continue from the Progress and `## Decided without you` sections, `git log`, `git status`
   and `git diff`, plus the worker protocol. The record's status and message are
   cleared, `planner` is kept unchanged, and `cli`/`model`/`effort` become `old→new` (an omitted `--effort` reads `default` in a change, and stays empty if never changed). The worker protocol has workers
   commit each step and keep the plan's `## Progress` section current for this.

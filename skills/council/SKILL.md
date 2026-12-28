@@ -23,6 +23,10 @@ auth, money, migrations and hard-to-undo changes use all five.
 - Architect checks correctness, boundaries, data shape and future changes.
 - Skeptic asks what can be simplified while still meeting the goal.
 - Critic examines concurrency, bad input, security, partial failures and rollback.
+- Architect, or Skeptic when there is no Architect, also asks: "Does the
+  change make one fact, rule or setting live in several places? Keep one
+  definition, or have a test that fails when a copy is missed. Leave harmless
+  repetition alone."
 - Proof checks how each acceptance claim can be verified and shown.
 - Project seat checks project-specific risks. If missing, inspect the README,
   instructions and relevant code, recommend one name and angle and ask once.
@@ -70,8 +74,8 @@ drop unsupported findings. Mark failed or off-format seats absent with reasons,
 record the actual choices that answered and disclose single-provider reviews.
 Apply uncontroversial changes. Append a Council review table to the plan
 with seat, model, sign-off and change, plus rejected findings and why.
-Never pass on a seat's question as written. Ask the user only what changes
-what they see, costs money, touches their data or is hard to undo, one at a
+Never pass on a seat's question as written. Ask the user only about choices
+that are theirs under [decisions.md](../dispatch/decisions.md), one at a
 time, with the situation, what they would notice with each option and your
 recommendation. Decide the rest yourself and list it under `Defaults I picked`.
 Offer Later items as separate tasks. If a blocker reshaped the plan,

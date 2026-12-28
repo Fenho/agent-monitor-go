@@ -54,9 +54,10 @@ When you plan yourself, explain before you ask:
   wait for the answer. Give
   its situation from the example, what they would notice with each option and
   your recommendation. Explain terms they haven't used.
-- Ask only what changes what they see, costs money, touches their data or is
-  hard to undo. Look up facts. Decide the rest and list it in the plan and
-  brief as `Defaults I picked`. Council questions pass the same filter.
+- [decisions.md](decisions.md) is the only definition of which choices are
+  the user's. Read it now and ask only about those. Look up facts. Decide the
+  rest and list it in the plan and brief as `Defaults I picked`. Council
+  questions pass the same filter.
 - If they don't follow or answer something else, go back to the example and
   explain again, then ask anew with your recommendation. Don't just
   rephrase, and silence is not a yes.
@@ -122,8 +123,8 @@ plan before forwarding anything.
   `git --literal-pathspecs ls-tree origin/main -- <path>`.
   Stop on errors, malformed paths, changes or collisions. Send stale plans to
   the open planner for refresh. Ask again only for unresolved Decisions for
-  you, overlap that cannot be serialized or changed scope, decisions or proof.
-  A base-only refresh needs no new yes.
+  you, overlap that cannot be serialized or a change that is the user's under
+  [decisions.md](decisions.md). A base-only or technical refresh needs no new yes.
 - Follow Choose a worker and Launch. Use a sibling worktree
   `git worktree add -b <task> ../<repo>-worktrees/<task> origin/main`.
   Give the builder the absolute main-checkout plan path as contract, its
@@ -139,10 +140,12 @@ Approval counts as accepted. On failure tell the user, leave any remaining
 pane open and never retry (the scorecard row may already exist). Use `r`
 at the ship prompt for abandoned or unapproved planners.
 
-For a later plan change dispatch a new `plan-<task>` on the same absolute
-plan path. Say the plan is already launched and require the user's yes on
-the change recorded in `## Change after launch`. Builder design questions
-stay in the builder window.
+After launch, technical changes stay with the builder, which records them
+under `## Decided without you`. Dispatch a new `plan-<task>` on the same
+absolute plan path only for a change the user asks for, or one that is theirs
+and too big for one question. Say the plan is already launched and that the
+change goes in `## Change after launch`. Builder design questions stay in the
+builder window.
 
 ## Choose a worker
 
@@ -166,7 +169,8 @@ run the council helper from the checkout with choices ordered by capacity.
 Use separate worktrees or serialize overlapping tasks. Write a prompt in a
 private temporary file outside the checkout. Name the approved plan as the
 contract and paste its proof checks in order. Never paraphrase the plan into
-the prompt. Require the worker to give a
+the prompt, and never tell the worker to get technical changes approved:
+dispatch adds the rule on who decides. Require the worker to give a
 location for each result. Use a short unique window name and a one-word type
 such as backend, ui, bug, refactor, research, game, infra or other. Run one plain command
 from the project, without redirects, pipes or shell wrappers.
@@ -191,12 +195,18 @@ you launched, CLI, model and why, including any quota trade-off.
 - On other done reports, review the worker's unmerged work per [review.md](review.md)
   before presenting proof. Skip if council skipped a small obvious plan,
   unless changes touch secrets, other processes or files outside the repo.
+  If you skip it, check the plan's `## Decided without you` (or PROGRESS.md)
+  against [decisions.md](decisions.md) yourself.
   Once settled, read the proof and present the original checks with
-  locations and gaps, then the Review summary. Only the user judges whether an unanswered
+  locations and gaps, then the Review summary, then what was decided without
+  the user in at most five plain lines, or none. Only the user judges whether an unanswered
   check is acceptable and decides whether to ship. Keep your context
   small by relying on plans, records and proof instead of worker transcripts.
-- Relay blocked reports. Only answer decisions already recorded in the plan.
-  The user answers new questions in the worker window. To forward their fixes
+- On a blocked report or a builder's question, apply
+  [decisions.md](decisions.md) first. If the choice is technical, tell the
+  builder it is theirs to decide and record under `## Decided without you`.
+  If the plan already answers it, say so. Relay only the user's choices, which
+  they answer in the worker window. To send the builder a message or fixes
   use `tmux send-keys -t '=<session>:<name>' -l '<text>'`, wait 0.3 seconds,
   then send Enter separately. Under Rex use the recorded IDs with
   `printf %s '<text>' | rex send -s <session> -b <block>`, then wait 0.3

@@ -321,7 +321,12 @@ a time, with its context and a recommendation. Approve the brief
 in the planner window to authorize the orchestrator to launch builder `login`
 in a sibling worktree. After launch the orchestrator runs
 `agent-monitor close-planner login` to record acceptance and close the planner.
-For later changes, open a new planner on the same plan file.
+If the agreed technical approach doesn't work, the builder changes it, lists it
+under `## Decided without you` in the plan and keeps going; a reviewer checks
+that list and you see it with the finished work. You are asked only about
+choices that are yours, defined in
+[skills/dispatch/decisions.md](skills/dispatch/decisions.md).
+For changes you want later, open a new planner on the same plan file.
 
 Talk to one agent per project (press `o` on it, or just run `dispatch` from it). It hands each planned task to a worker in its own tmux window of the same session:
 

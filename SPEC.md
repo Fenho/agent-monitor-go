@@ -343,11 +343,14 @@ agent conversations in those panes.
   briefly for an exclusive lock on `$DATA_DIR/move.lock`, checks that the
   orchestrator's turn is over with an empty prompt (deliver's checks; a
   usage-limit line via `usageLimitOf`—stripping any Codex side panel—skips only
-  the turn-over check so typed text or non-limit prompts still refuse), and
-  re-checks right before moving records and again right before closing the old
-  pane so a draft typed or turn started during startup aborts cleanly. On
-  refusal the dashboard explains why and what would be lost (typed text or
-  running turn) and asks a second time before forcing. On both tmux and Rex it
+  the turn-over check and requires either a readable empty input box or a known
+  inline limit menu, so typed text, unreadable boxes such as a focused Codex
+  side panel or a draft ending in a blank line, and non-limit prompts still
+  refuse), and re-checks right before moving records and again right before
+  closing the old pane so a draft typed or turn started during startup aborts
+  cleanly. On refusal the dashboard explains why, always warns that anything
+  typed or running in that tab will be lost (because forcing skips later
+  checks), and asks a second time before forcing. On both tmux and Rex it
   opens the new CLI in a new tab with the same window name (never
   `respawn-pane -k`), verifies the new CLI is running (`waitAgent`), moves
   records via `agent.MovePane`, closes only the old orchestrator pane (leaving

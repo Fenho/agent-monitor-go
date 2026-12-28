@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -111,6 +112,20 @@ func inspectOrchestrator(a agent.Agent, pid, cmd string) (info OrchestratorInfo,
 	kind := a.Kind
 	if k := classifyCmd(cmd); k != "" {
 		kind = k
+	} else {
+		// Another program (e.g. an editor opened from the prompt) may be in front
+		// of the agent CLI; walk up its ancestors to find the agent's PID.
+		agentPID, agentCmd := "", ""
+		if pid != "" {
+			procs := snapshotProcs()
+			for _, anc := range procs.ancestors(pid) {
+				if ak := classifyCmd(procs.cmd[anc]); ak != "" {
+					agentPID, agentCmd, kind = anc, procs.cmd[anc], ak
+					break
+				}
+			}
+		}
+		pid, cmd = cmp.Or(agentPID, a.AgentPID), agentCmd
 	}
 	pid = cmp.Or(pid, a.AgentPID)
 	info = OrchestratorInfo{
@@ -327,28 +342,82 @@ func hasNonLimitPrompt(kind agent.Kind, tail string) bool {
 	return false
 }
 
+// usageLimitMenuOption matches an option in a CLI's own inline usage-limit menu
+// (e.g. Claude's "Upgrade / Extra usage / Stop and wait", agy's "Switch model /
+// Upgrade"). Plain unreadable prompts (like a focused Codex side panel or a
+// draft ending in a blank line) do not match this.
+var usageLimitMenuOption = regexp.MustCompile(`(?i)\b(upgrade|extra usage|switch( model)?|stop and wait|not now|dismiss|billing|plan|credit|continue|retry|gemini)\b`)
+
+// isUsageLimitMenu reports whether tail shows a known CLI usage-limit menu
+// directly below the usage-limit line (at least a cursor option matching a
+// limit action plus another menu option). Codex always keeps its input box on
+// its usage-limit screen, so an unreadable Codex box never matches here.
+func isUsageLimitMenu(kind agent.Kind, tail string) bool {
+	if kind == agent.KindCodex {
+		return false
+	}
+	raw := strings.Split(tail, "\n")
+	// Locate the last usage-limit line among the last 15 non-empty lines.
+	limitIdx := -1
+	for i, n := len(raw)-1, 0; i >= 0 && n < 15; i-- {
+		l := strings.Join(strings.Fields(raw[i]), " ")
+		if l == "" {
+			continue
+		}
+		if usageLimit.MatchString(l) && !strings.Contains(l, "fast limit") {
+			limitIdx = i
+			break
+		}
+		n++
+	}
+	if limitIdx < 0 {
+		return false
+	}
+	sawCursor := false
+	optionsAfter := 0
+	for _, line := range raw[limitIdx+1:] {
+		t := strings.TrimSpace(line)
+		if t == "" || (strings.HasPrefix(t, "─") && strings.Count(t, "─") >= 10) {
+			continue
+		}
+		if !sawCursor {
+			if strings.HasPrefix(t, "❯ ") || strings.HasPrefix(t, "> ") {
+				if usageLimitMenuOption.MatchString(t) {
+					sawCursor = true
+				}
+			}
+			continue
+		}
+		optionsAfter++
+	}
+	return sawCursor && optionsAfter >= 1
+}
+
+const forcedHandoffLoss = "anything typed or running in that tab will be lost"
+
 // checkOrchestratorReady verifies that the orchestrator's turn is over and its
 // prompt is empty (deliver's checks). A usage-limit line on screen skips only
-// the turn-over check: typed text, or an open menu or question that is not the
-// limit screen itself, still refuses so the dashboard asks again.
+// the turn-over check: typed text, an unreadable box (e.g. focused Codex side
+// panel or draft ending in a blank line), or a non-limit menu/question still
+// refuses so the dashboard asks the second question.
 func checkOrchestratorReady(stateDir, orch, pid, cmd, conversation string) error {
 	kind := classifyCmd(cmd)
 	if kind == "" {
 		if pid == "" || isShell(cmd) {
 			return &OrchestratorBusyError{
 				Reason: "no agent is running in the orchestrator pane",
-				Loss:   "the shell in that pane will be closed",
+				Loss:   forcedHandoffLoss,
 			}
 		}
 		return &OrchestratorBusyError{
 			Reason: "another program is running in front of the orchestrator",
-			Loss:   "the foreground program and any unsaved work in that pane will be lost",
+			Loss:   forcedHandoffLoss,
 		}
 	}
 	if mux.busy(orch) {
 		return &OrchestratorBusyError{
 			Reason: "the orchestrator pane is in copy mode",
-			Loss:   "your copy-mode selection will be lost",
+			Loss:   forcedHandoffLoss,
 		}
 	}
 	lines := parseStyled(mux.captureStyled(orch))
@@ -370,24 +439,25 @@ func checkOrchestratorReady(stateDir, orch, pid, cmd, conversation string) error
 	}
 	// The scan only checks usageLimitOf on workers, so check the orchestrator's
 	// screen directly here (without any Codex side panel). A usage-limit line
-	// skips only the turn-over check, never typed text or non-limit prompts.
+	// skips only the turn-over check, never typed text, unreadable boxes, or
+	// non-limit prompts.
 	onLimit := st != state.Thinking && usageLimitOf(kind, plainStr) != ""
 	if !onLimit && !turnOver(kind, st, ts, screen) {
 		switch st {
 		case state.Thinking:
 			return &OrchestratorBusyError{
 				Reason: "the orchestrator is still working",
-				Loss:   "the running turn will be lost",
+				Loss:   forcedHandoffLoss,
 			}
 		case state.Waiting:
 			return &OrchestratorBusyError{
 				Reason: "the orchestrator is waiting on a question",
-				Loss:   "the running turn and unanswered question will be lost",
+				Loss:   forcedHandoffLoss,
 			}
 		default:
 			return &OrchestratorBusyError{
 				Reason: "the orchestrator is busy",
-				Loss:   "the running turn will be lost",
+				Loss:   forcedHandoffLoss,
 			}
 		}
 	}
@@ -396,33 +466,35 @@ func checkOrchestratorReady(stateDir, orch, pid, cmd, conversation string) error
 		if box.menu() {
 			return &OrchestratorBusyError{
 				Reason: "a menu is open in the orchestrator",
-				Loss:   "the open menu and any typed text will be lost",
+				Loss:   forcedHandoffLoss,
 			}
 		}
 		if !box.empty(kind) {
 			return &OrchestratorBusyError{
 				Reason: "the orchestrator's prompt has typed text",
-				Loss:   "the typed text will be lost",
+				Loss:   forcedHandoffLoss,
 			}
 		}
 		return nil
 	}
-	if !onLimit {
-		return &OrchestratorBusyError{
-			Reason: "cannot read the orchestrator's input box",
-			Loss:   "any typed text or running turn will be lost",
+	// No readable input box: only a known inline usage-limit menu itself may
+	// skip the second confirmation. Anything else (focused Codex side panel,
+	// draft ending in a blank line, non-limit question/hook) asks again.
+	if onLimit {
+		if hookSt == state.Waiting || hasNonLimitPrompt(kind, plainStr) {
+			return &OrchestratorBusyError{
+				Reason: "the orchestrator is waiting on a question",
+				Loss:   forcedHandoffLoss,
+			}
+		}
+		if isUsageLimitMenu(kind, plainStr) {
+			return nil
 		}
 	}
-	// No input box on screen while a usage-limit line is visible: allow the
-	// limit screen itself, but still refuse a live question hook or a non-limit
-	// question/menu/picker.
-	if hookSt == state.Waiting || hasNonLimitPrompt(kind, plainStr) {
-		return &OrchestratorBusyError{
-			Reason: "the orchestrator is waiting on a question",
-			Loss:   "the running turn and unanswered question will be lost",
-		}
+	return &OrchestratorBusyError{
+		Reason: "cannot read the orchestrator's input box",
+		Loss:   forcedHandoffLoss,
 	}
-	return nil
 }
 
 // orchestratorTakeoverPrompt builds the prompt given to the new orchestrator.
@@ -510,7 +582,7 @@ func HandoffOrchestrator(stateDir, dataDir string, a agent.Agent, targetCLI stri
 		if pid2 != pid {
 			return &OrchestratorBusyError{
 				Reason: "the orchestrator process changed while checking readiness",
-				Loss:   "any typed text or running turn will be lost",
+				Loss:   forcedHandoffLoss,
 			}
 		}
 		return checkOrchestratorReady(stateDir, a.PaneID, pid2, cmd2, hookConvID)

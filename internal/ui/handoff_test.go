@@ -331,7 +331,7 @@ func TestHandoffBusyAsksSecondTime(t *testing.T) {
 			if !force {
 				return tmux.OrchestratorHandoffResult{}, &tmux.OrchestratorBusyError{
 					Reason: "the orchestrator's prompt has typed text",
-					Loss:   "the typed text will be lost",
+					Loss:   "anything typed or running in that tab will be lost",
 				}
 			}
 			return tmux.OrchestratorHandoffResult{OldPane: a.PaneID, NewPane: "%9", FromCLI: "codex", ToCLI: cli}, nil
@@ -359,7 +359,7 @@ func TestHandoffBusyAsksSecondTime(t *testing.T) {
 		t.Fatalf("expected force confirm step, got %+v", m.handoff)
 	}
 	view := ansi.Strip(m.View())
-	for _, want := range []string{"the orchestrator's prompt has typed text", "the typed text will be lost", "Hand off anyway?", "y confirm anyway"} {
+	for _, want := range []string{"the orchestrator's prompt has typed text", "anything typed or running in that tab will be lost", "Hand off anyway?", "y confirm anyway"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("force confirm screen missing %q:\n%s", want, view)
 		}
@@ -483,42 +483,82 @@ func TestHandoffRunningIgnoresCtrlCAndQ(t *testing.T) {
 	}
 }
 
-func TestHandoffBusySecondConfirmExplainsRunningTurnLoss(t *testing.T) {
-	cfg := Config{
-		DataDir:       t.TempDir(),
-		InstalledCLIs: func() []string { return []string{"claude", "codex"} },
-		ReadUsage:     func(context.Context) ([]byte, error) { return []byte("[]"), nil },
-		InspectOrchestrator: func(a agent.Agent) tmux.OrchestratorInfo {
-			return tmux.OrchestratorInfo{FromCLI: "codex"}
-		},
-		HandoffOrchestrator: func(_, _ string, _ agent.Agent, _ string, _ bool) (tmux.OrchestratorHandoffResult, error) {
-			return tmux.OrchestratorHandoffResult{}, &tmux.OrchestratorBusyError{
-				Reason: "the orchestrator is still working",
-				Loss:   "the running turn will be lost",
+func TestHandoffBusySecondConfirmAlwaysWarnsTypedOrRunningLost(t *testing.T) {
+	for _, reason := range []string{
+		"the orchestrator pane is in copy mode",
+		"the orchestrator is still working",
+		"cannot read the orchestrator's input box",
+	} {
+		t.Run(reason, func(t *testing.T) {
+			cfg := Config{
+				DataDir:       t.TempDir(),
+				InstalledCLIs: func() []string { return []string{"claude", "codex"} },
+				ReadUsage:     func(context.Context) ([]byte, error) { return []byte("[]"), nil },
+				InspectOrchestrator: func(a agent.Agent) tmux.OrchestratorInfo {
+					return tmux.OrchestratorInfo{FromCLI: "codex"}
+				},
+				HandoffOrchestrator: func(_, _ string, _ agent.Agent, _ string, _ bool) (tmux.OrchestratorHandoffResult, error) {
+					return tmux.OrchestratorHandoffResult{}, &tmux.OrchestratorBusyError{Reason: reason}
+				},
 			}
-		},
+			m := New(cfg)
+			m.w, m.h, m.loaded = 100, 30, true
+			m.projects = []agent.Project{{
+				Session: "proj",
+				Agents:  []agent.Agent{{PaneID: "%1", Kind: agent.KindCodex, Session: "proj", Label: "main"}},
+			}}
+			m.stages["%1"] = agent.Orchestrator
+			m.selectPane("%1")
+
+			next, cmd := m.Update(keyMsg("H"))
+			m = runCmdMsgs(next.(Model), cmd)
+			next, _ = m.Update(keyMsg("enter"))
+			m = next.(Model)
+			next, cmd = m.Update(keyMsg("y"))
+			m = next.(Model)
+			next, _ = m.Update(cmd())
+			m = next.(Model)
+			view := ansi.Strip(m.View())
+			for _, want := range []string{reason, "anything typed or running in that tab will be lost", "Hand off anyway?"} {
+				if !strings.Contains(view, want) {
+					t.Errorf("second confirm missing %q:\n%s", want, view)
+				}
+			}
+		})
+	}
+}
+
+// Item 3: on tmux, pressing o or s before the board has scanned a new pane from
+// a handoff must NOT erase the unseen pane's role on disk.
+func TestRoleToggleOnTmuxKeepsUnseenNewPaneRole(t *testing.T) {
+	tmux.Use(tmux.NewTmux())
+	cfg := Config{DataDir: t.TempDir()}
+	// Disk has %9 (new orchestrator from a handoff the board hasn't scanned yet).
+	if err := agent.WriteStages(stagesPath(cfg), map[string]agent.Role{"%9": agent.Orchestrator}); err != nil {
+		t.Fatal(err)
 	}
 	m := New(cfg)
-	m.w, m.h, m.loaded = 100, 30, true
-	m.projects = []agent.Project{{
-		Session: "proj",
-		Agents:  []agent.Agent{{PaneID: "%1", Kind: agent.KindCodex, Session: "proj", Label: "main"}},
-	}}
-	m.stages["%1"] = agent.Orchestrator
-	m.selectPane("%1")
+	m.loaded = true
+	m.live = []string{"%1", "%2"} // stale snapshot without %9
+	m.projects = []agent.Project{
+		{Session: "p1", Agents: []agent.Agent{{PaneID: "%1", Label: "old"}}},
+		{Session: "p2", Agents: []agent.Agent{{PaneID: "%2", Label: "w2"}}},
+	}
 
-	next, cmd := m.Update(keyMsg("H"))
-	m = runCmdMsgs(next.(Model), cmd)
-	next, _ = m.Update(keyMsg("enter"))
+	// Press o on %2 (p2): %9's role must stay on disk.
+	m.selectPane("%2")
+	next, _ := m.Update(keyMsg("o"))
 	m = next.(Model)
-	next, cmd = m.Update(keyMsg("y"))
+	got := agent.LoadStages(stagesPath(cfg))
+	if got["%9"] != agent.Orchestrator || got["%2"] != agent.Orchestrator {
+		t.Fatalf("after o on %%2: stages = %v, want %%9=ORCHESTRATOR and %%2=ORCHESTRATOR", got)
+	}
+
+	// Press s on %2: %9's role must still stay on disk.
+	next, _ = m.Update(keyMsg("s"))
 	m = next.(Model)
-	next, _ = m.Update(cmd())
-	m = next.(Model)
-	view := ansi.Strip(m.View())
-	for _, want := range []string{"the orchestrator is still working", "the running turn will be lost", "Hand off anyway?"} {
-		if !strings.Contains(view, want) {
-			t.Errorf("second confirm missing %q:\n%s", want, view)
-		}
+	got = agent.LoadStages(stagesPath(cfg))
+	if got["%9"] != agent.Orchestrator || got["%2"] != agent.Standing {
+		t.Fatalf("after s on %%2: stages = %v, want %%9=ORCHESTRATOR and %%2=STANDING", got)
 	}
 }

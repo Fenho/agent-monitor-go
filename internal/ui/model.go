@@ -124,10 +124,8 @@ func (m Model) refresh() tea.Cmd {
 		p, free, extra, live, err := tmux.ScanBoard(dir, data)
 		if err == nil && len(live) > 0 && !tmux.Moving(data) {
 			agent.PruneReports(agent.ReportsDir(data), live)
-			if tmux.Backend() == "rex" { // roles of closed blocks; tmux prunes on the next role change
-				path := filepath.Join(data, "stages")
-				_ = agent.SaveStages(path, agent.LoadStages(path), live)
-			}
+			path := filepath.Join(data, "stages")
+			_ = agent.SaveStages(path, agent.LoadStages(path), live)
 		}
 		var focus []string
 		if err == nil && !m.loaded && len(p) > 0 {
@@ -761,15 +759,13 @@ func (m *Model) selectPane(pane string) bool {
 	return false
 }
 
-// livePanes is the panes whose roles to keep: the agents', and under Rex every
-// block, and every role on disk too (one a handoff moved to a block this
-// dashboard hasn't seen yet); the next refresh prunes closed blocks.
+// livePanes is the panes whose roles to keep: the snapshot's panes plus every
+// role already on disk (so pressing o/s before the board scans a new pane from
+// a handoff never erases its role; refresh prunes panes that are really gone).
 func (m Model) livePanes() []string {
 	live := append(agent.PaneIDs(m.projects), m.live...)
-	if tmux.Backend() == "rex" {
-		for id := range agent.LoadStages(stagesPath(m.cfg)) {
-			live = append(live, id)
-		}
+	for id := range agent.LoadStages(stagesPath(m.cfg)) {
+		live = append(live, id)
 	}
 	return live
 }

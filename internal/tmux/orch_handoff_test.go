@@ -1187,7 +1187,7 @@ func TestOrchestratorHandoffAbortsOnDraftOrTurnDuringStartup(t *testing.T) {
 			stage:    "beforeMove",
 			mutate:   func(p *handoffPane, _ string) { p.box = "wait, hold on" },
 			wantPart: "typed text",
-			wantLoss: "typed text",
+			wantLoss: "anything typed or running in that tab will be lost",
 		},
 		{
 			name:  "turn started during startup (before MovePane)",
@@ -1196,14 +1196,14 @@ func TestOrchestratorHandoffAbortsOnDraftOrTurnDuringStartup(t *testing.T) {
 				_ = state.Write(stateDir, strings.TrimPrefix(p.id, "%"), state.Thinking, time.Now())
 			},
 			wantPart: "working",
-			wantLoss: "running turn",
+			wantLoss: "anything typed or running in that tab will be lost",
 		},
 		{
 			name:     "draft typed after MovePane (before closing old pane)",
 			stage:    "beforeClose",
 			mutate:   func(p *handoffPane, _ string) { p.box = "last second note" },
 			wantPart: "typed text",
-			wantLoss: "typed text",
+			wantLoss: "anything typed or running in that tab will be lost",
 		},
 		{
 			name:  "turn started after MovePane (before closing old pane)",
@@ -1212,7 +1212,7 @@ func TestOrchestratorHandoffAbortsOnDraftOrTurnDuringStartup(t *testing.T) {
 				_ = state.Write(stateDir, strings.TrimPrefix(p.id, "%"), state.Thinking, time.Now())
 			},
 			wantPart: "working",
-			wantLoss: "running turn",
+			wantLoss: "anything typed or running in that tab will be lost",
 		},
 	}
 
@@ -1337,6 +1337,34 @@ func TestOrchestratorHandoffUsageLimitWithDraftOrNonLimitPromptStillRefuses(t *t
 			screen:   "RESOURCE_EXHAUSTED (code 429): quota exceeded\n\n> Option 1\n  Option 2\n",
 			hookSt:   state.Waiting,
 			wantPart: "question",
+		},
+		{
+			name:     "codex usage limit with side panel focused and draft",
+			kind:     agent.KindCodex,
+			cmd:      "codex",
+			screen:   withPanel("■ You've hit your usage limit. Upgrade to Plus to continue using Codex.\n\n"+shadedBox("my unsent draft", shadedFoot), panelFocused),
+			wantPart: "input box",
+		},
+		{
+			name:     "codex usage limit with side panel focused and draft mentioning upgrade",
+			kind:     agent.KindCodex,
+			cmd:      "codex",
+			screen:   withPanel("■ You've hit your usage limit.\n\n"+shadedBox("upgrade\nnot now", shadedFoot), panelFocused),
+			wantPart: "input box",
+		},
+		{
+			name:     "codex usage limit with draft ending in blank line",
+			kind:     agent.KindCodex,
+			cmd:      "codex",
+			screen:   "■ You've hit your usage limit.\n\n" + shadedBox("draft line\n", shadedFoot),
+			wantPart: "input box",
+		},
+		{
+			name:     "claude usage limit with unreadable box and no limit menu",
+			kind:     agent.KindClaude,
+			cmd:      "claude",
+			screen:   "  ⎿  You've hit your 5-hour limit · resets 2:50pm (UTC)\nsome half-typed text without box borders\n",
+			wantPart: "input box",
 		},
 	}
 
@@ -1525,7 +1553,7 @@ func TestDetachedOrchestratorHandoffRoundTrip(t *testing.T) {
 		if err := json.Unmarshal(out, &resp); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(resp.BusyReason, "typed text") || !strings.Contains(resp.BusyLoss, "typed text") {
+		if !strings.Contains(resp.BusyReason, "typed text") || resp.BusyLoss != forcedHandoffLoss {
 			t.Fatalf("resp = %+v", resp)
 		}
 	})
@@ -1554,4 +1582,94 @@ func TestDetachedOrchestratorHandoffRoundTrip(t *testing.T) {
 			t.Fatalf("result file not cleaned up: %v", leftovers)
 		}
 	})
+}
+
+// Item 2: copy mode over a draft and a running turn with a draft both refuse
+// and warn that anything typed or running in that tab will be lost.
+func TestOrchestratorHandoffCopyModeOverDraftAndRunningTurnWithDraft(t *testing.T) {
+	cases := []struct {
+		name     string
+		setup    func(p *handoffPane, stateDir string)
+		wantPart string
+	}{
+		{
+			name: "copy mode over a draft",
+			setup: func(p *handoffPane, _ string) {
+				p.copyMode = true
+				p.box = "hidden draft under copy mode"
+			},
+			wantPart: "copy mode",
+		},
+		{
+			name: "running turn with a draft",
+			setup: func(p *handoffPane, stateDir string) {
+				_ = state.Write(stateDir, "1", state.Thinking, time.Now())
+				p.box = "queued draft while working"
+			},
+			wantPart: "working",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m, stateDir, dataDir, workDir, _, _ := setupOrchHandoffTest(t, "tmux")
+			p := &handoffPane{id: "%1", sessionKey: "proj", session: "proj", window: "main", dir: workDir, pid: "101", cmd: "claude"}
+			tc.setup(p, stateDir)
+			m.addPane(p)
+			if err := agent.WriteStages(filepath.Join(dataDir, "stages"), map[string]agent.Role{"%1": agent.Orchestrator}); err != nil {
+				t.Fatal(err)
+			}
+			a := agent.Agent{Kind: agent.KindClaude, PaneID: "%1", AgentPID: "101", Session: "proj", SessionKey: "proj", WindowName: "main", Path: workDir}
+			_, err := HandoffOrchestrator(stateDir, dataDir, a, "codex", false)
+			var busy *OrchestratorBusyError
+			if !errors.As(err, &busy) || !strings.Contains(strings.ToLower(busy.Reason), tc.wantPart) || busy.Loss != forcedHandoffLoss {
+				t.Fatalf("err = %v, want OrchestratorBusyError(%q, %q)", err, tc.wantPart, forcedHandoffLoss)
+			}
+			if len(m.opened) != 0 || len(m.closed) != 0 {
+				t.Fatalf("refusal mutated panes: opened=%v closed=%v", m.opened, m.closed)
+			}
+			// Second confirmation (force=true) proceeds.
+			if _, err := HandoffOrchestrator(stateDir, dataDir, a, "codex", true); err != nil {
+				t.Fatalf("forced handoff failed: %v", err)
+			}
+		})
+	}
+}
+
+// Item 4: find Claude's conversation when an editor (child of claude) is in front.
+func TestInspectOrchestratorFindsClaudeConversationUnderEditor(t *testing.T) {
+	f := newFake(t)
+	f.on("ps", "-axo", "100 1 -zsh\\n101 100 claude\\n205 101 nvim /tmp/prompt.md\\n")
+	m, stateDir, dataDir, workDir, _, _ := setupOrchHandoffTest(t, "tmux")
+	m.addPane(&handoffPane{id: "%1", sessionKey: "proj", session: "proj", window: "main", dir: workDir, pid: "205", cmd: "nvim /tmp/prompt.md"})
+	if err := agent.WriteStages(filepath.Join(dataDir, "stages"), map[string]agent.Role{"%1": agent.Orchestrator}); err != nil {
+		t.Fatal(err)
+	}
+
+	sessDir := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "sessions")
+	projDir := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "projects", "-proj")
+	_ = os.MkdirAll(sessDir, 0o755)
+	_ = os.MkdirAll(projDir, 0o755)
+	_ = os.WriteFile(filepath.Join(sessDir, "101.json"), []byte(`{"sessionId":"cl-under-ed","cwd":"`+workDir+`"}`), 0o644)
+	convPath := filepath.Join(projDir, "cl-under-ed.jsonl")
+	_ = os.WriteFile(convPath, []byte(`{"role":"user","content":"editing"}`+"\n"), 0o644)
+
+	a := agent.Agent{Kind: agent.KindClaude, PaneID: "%1", Session: "proj", SessionKey: "proj", WindowName: "main", Path: workDir}
+	info := InspectOrchestrator(a)
+	if info.ConvFile != convPath || !strings.Contains(info.ResumeCmd, "claude --resume 'cl-under-ed'") {
+		t.Fatalf("InspectOrchestrator under editor = %+v, want ConvFile=%q", info, convPath)
+	}
+	// Non-forced handoff still refuses because editor is in front.
+	_, err := HandoffOrchestrator(stateDir, dataDir, a, "codex", false)
+	var busy *OrchestratorBusyError
+	if !errors.As(err, &busy) || !strings.Contains(busy.Reason, "another program") {
+		t.Fatalf("err = %v, want busy(another program)", err)
+	}
+	// Forced handoff preserves the found conversation file and resume command.
+	res, err := HandoffOrchestrator(stateDir, dataDir, a, "codex", true)
+	if err != nil {
+		t.Fatalf("forced handoff under editor failed: %v", err)
+	}
+	if res.ConvFile != convPath || !strings.Contains(res.ResumeCmd, "claude --resume 'cl-under-ed'") {
+		t.Fatalf("forced res = %+v, want ConvFile=%q", res, convPath)
+	}
 }

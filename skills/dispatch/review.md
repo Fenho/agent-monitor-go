@@ -37,10 +37,11 @@ plan if there is none, and paste the full text of decisions.md under it.
 
 Read only the two answers, never the diff. Check each `[decision]` against
 decisions.md and take the user's to the user, one plain question each with
-your recommendation, before any fix round. What they reject joins the
-blockers. Never ask them about technical items. Send only blockers to the
-worker using the blocked report instructions. Wait for the next done (counts as
-a round). Review again only if a fix went beyond its blocker, at most once.
+your recommendation, before any fix round. Drop any `[blocker]` that repeats
+a `[decision]`: only what the user rejects becomes a blocker. Never ask them
+about technical items. Send only blockers to the worker using the blocked
+report instructions. Wait for the next done (counts as a round). Review
+again only if a fix went beyond its blocker, at most once.
 Report blockers still open after it to the user as they are, with your
 recommendation. Never send a second round.
 

@@ -29,8 +29,9 @@ auth, money, migrations and hard-to-undo changes use all five.
   repetition alone."
 - Proof checks how each acceptance claim can be verified and shown.
 - Project seat checks project-specific risks. If missing, inspect the README,
-  instructions and relevant code, recommend one name and angle and ask once.
-  After agreement save it in the printed project file, preserving other notes.
+  instructions and relevant code, pick one name and angle yourself and list it
+  under `Defaults I picked`. Save it in the printed project file, preserving
+  other notes.
   The exact canonical path goes on line one. Never overwrite a mismatched file.
 
 Run `agent-monitor usage` and use available installed providers with room,

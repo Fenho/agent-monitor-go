@@ -589,11 +589,15 @@ func TestWhoDecidesHasOneHome(t *testing.T) {
 		for _, old := range []string{"hard to undo. Look up", "is hard to undo", "changes what they see", "changes what the user sees",
 			"scope, decisions or proof", "needs a new yes", "let them object", "for decisions that are theirs",
 			"Take decisions and remaining blockers", "require the user's yes on the change",
-			"get the user's yes on it", "Only answer decisions already recorded"} {
+			"get the user's yes on it", "Only answer decisions already recorded",
+			"name and angle and ask once", "After agreement save it"} {
 			if strings.Contains(text, old) {
 				t.Errorf("%s still has %q", name, old)
 			}
 		}
+	}
+	if !strings.Contains(texts["skills/dispatch/review.md"], "Drop any `[blocker]` that repeats a `[decision]`: only what the user rejects becomes a blocker.") {
+		t.Error("review.md: a repeated blocker could reverse the user's yes")
 	}
 	// This question is written in two skills, so a changed copy must fail.
 	const oneHome = "Does the change make one fact, rule or setting live in several places? Keep one definition, or have a test that fails when a copy is missed. Leave harmless repetition alone."

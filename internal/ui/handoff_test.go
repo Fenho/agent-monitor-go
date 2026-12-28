@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -560,5 +562,82 @@ func TestRoleToggleOnTmuxKeepsUnseenNewPaneRole(t *testing.T) {
 	got = agent.LoadStages(stagesPath(cfg))
 	if got["%9"] != agent.Orchestrator || got["%2"] != agent.Standing {
 		t.Fatalf("after s on %%2: stages = %v, want %%9=ORCHESTRATOR and %%2=STANDING", got)
+	}
+}
+
+// On tmux, refreshing keeps a role whose agent quit while its pane still
+// exists (even when no agents are running), and drops roles of gone panes.
+func TestTmuxRefreshKeepsRoleWithoutAgentAndDropsGonePane(t *testing.T) {
+	tmux.Use(tmux.NewTmux())
+	t.Cleanup(func() { tmux.Use(tmux.NewTmux()) })
+
+	bin := t.TempDir()
+	panesFile := filepath.Join(bin, "panes.txt")
+	psFile := filepath.Join(bin, "ps.txt")
+	tmuxScript := "#!/bin/sh\n" +
+		"case \"$1\" in\n" +
+		"  list-panes) cat '" + panesFile + "' ;;\n" +
+		"  capture-pane) printf '> \\n' ;;\n" +
+		"  *) exit 0 ;;\n" +
+		"esac\n"
+	psScript := "#!/bin/sh\ncat '" + psFile + "'\n"
+	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte(tmuxScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "ps"), []byte(psScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+
+	cfg := Config{DataDir: t.TempDir(), StateDir: t.TempDir()}
+	// %1: pane exists with only a shell (agent quit); %2: pane exists with claude; %3: pane gone.
+	if err := os.WriteFile(panesFile, []byte(
+		"%1\t101\tproj\t1\tmain\tzsh\t/tmp\t0\tzsh\t1\t1\t\t0\n"+
+			"%2\t102\tproj\t2\tw1\tclaude\t/tmp\t0\tClaude\t1\t0\t\t0\n",
+	), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(psFile, []byte("101 1 -zsh\n102 1 claude\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := agent.WriteStages(stagesPath(cfg), map[string]agent.Role{
+		"%1": agent.Orchestrator,
+		"%2": agent.Standing,
+		"%3": agent.Orchestrator,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	m := New(cfg)
+	msg := m.refresh()().(refreshedMsg)
+	if msg.err != nil {
+		t.Fatalf("refresh: %v", msg.err)
+	}
+	got := agent.LoadStages(stagesPath(cfg))
+	if got["%1"] != agent.Orchestrator || got["%2"] != agent.Standing || got["%3"] != agent.Worker {
+		t.Fatalf("stages after refresh (with another agent) = %v, want %%1=ORCHESTRATOR %%2=STANDING and %%3 dropped", got)
+	}
+
+	// Even when NO agent runs in any pane, %1 (shell pane) keeps its role and gone %4 drops.
+	if err := os.WriteFile(panesFile, []byte("%1\t101\tproj\t1\tmain\tzsh\t/tmp\t0\tzsh\t1\t1\t\t0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(psFile, []byte("101 1 -zsh\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := agent.WriteStages(stagesPath(cfg), map[string]agent.Role{
+		"%1": agent.Orchestrator,
+		"%4": agent.Standing,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	msg = m.refresh()().(refreshedMsg)
+	if msg.err != nil {
+		t.Fatalf("refresh (no agents): %v", msg.err)
+	}
+	got = agent.LoadStages(stagesPath(cfg))
+	if got["%1"] != agent.Orchestrator || got["%4"] != agent.Worker {
+		t.Fatalf("stages after refresh (no agents) = %v, want %%1=ORCHESTRATOR and %%4 dropped", got)
 	}
 }

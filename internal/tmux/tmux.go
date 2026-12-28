@@ -334,21 +334,27 @@ func Scan(stateDir, dataDir string) (projects, free []agent.Project, live []stri
 	return scan(mux, stateDir, dataDir, false, nil)
 }
 
-// ScanBoard also keeps Rex sessions without terminal blocks for progress.
+// ScanBoard also keeps Rex sessions without terminal blocks for progress,
+// and returns every pane id listed by the multiplexer (with or without an agent).
 // Those sessions have no pane to put in the board's FREE row.
-func ScanBoard(stateDir, dataDir string) (projects, free, withoutTerminal []agent.Project, live []string, err error) {
+func ScanBoard(stateDir, dataDir string) (projects, free, withoutTerminal []agent.Project, live, allPanes []string, err error) {
 	m := mux
 	if r, ok := m.(rexMux); ok {
 		r.withoutTerminal = &withoutTerminal
 		m = r
 	}
-	projects, free, live, err = scan(m, stateDir, dataDir, false, nil)
+	projects, free, live, allPanes, err = scanWith(m, stateDir, dataDir, false, nil)
 	return
 }
 
 // scan is Scan on backend m; readOnly leaves the state dir alone (Scan
 // clears Done for visible panes otherwise).
 func scan(m Mux, stateDir, dataDir string, readOnly bool, reports resumeCache) (projects, free []agent.Project, live []string, err error) {
+	projects, free, live, _, err = scanWith(m, stateDir, dataDir, readOnly, reports)
+	return
+}
+
+func scanWith(m Mux, stateDir, dataDir string, readOnly bool, reports resumeCache) (projects, free []agent.Project, live, allPanes []string, err error) {
 	var (
 		panes      []pane
 		procs      procTree
@@ -361,7 +367,7 @@ func scan(m Mux, stateDir, dataDir string, readOnly bool, reports resumeCache) (
 	go func() { defer wg0.Done(); claudeJobs = claudeBackgroundSessions() }()
 	wg0.Wait()
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	perWindow := map[string]int{} // agents per session:window, to disambiguate labels
 
@@ -377,6 +383,7 @@ func scan(m Mux, stateDir, dataDir string, readOnly bool, reports resumeCache) (
 
 	for _, p := range panes {
 		names[p.sessionKey] = p.session
+		allPanes = append(allPanes, p.id)
 		if m.Name() == "rex" {
 			live = append(live, p.id)
 		}
@@ -581,7 +588,7 @@ func scan(m Mux, stateDir, dataDir string, readOnly bool, reports resumeCache) (
 		}
 	}
 	slices.SortFunc(free, byName)
-	return projects, free, live, nil
+	return projects, free, live, allPanes, nil
 }
 
 // paneState classifies an agent by the end of its screen.

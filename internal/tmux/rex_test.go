@@ -606,7 +606,7 @@ func TestRexLaunchAgy(t *testing.T) {
 func TestProgressSessionWithoutTerminal(t *testing.T) {
 	f, data := newRexFake(t, "", "")
 	f.on("rex", "--autostart=false ls", `{"sessions":[{"session_id":"session:empty"}]}`, "--autostart=false session inspect", `{"session_id":"session:empty","label":"empty","windows":[]}`)
-	p, free, extra, live, err := ScanBoard(t.TempDir(), data)
+	p, free, extra, live, _, err := ScanBoard(t.TempDir(), data)
 	if err != nil || len(p)+len(free)+len(live) != 0 || len(extra) != 1 || extra[0].Session != "empty" {
 		t.Fatal(err, p, free, extra, live)
 	}

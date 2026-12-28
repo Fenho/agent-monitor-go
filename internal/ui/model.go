@@ -121,11 +121,20 @@ func (m Model) refresh() tea.Cmd {
 	dir, data := m.cfg.StateDir, m.cfg.DataDir
 	seq := max(1, m.seq)
 	return func() tea.Msg {
-		p, free, extra, live, err := tmux.ScanBoard(dir, data)
-		if err == nil && len(live) > 0 && !tmux.Moving(data) {
-			agent.PruneReports(agent.ReportsDir(data), live)
-			path := filepath.Join(data, "stages")
-			_ = agent.SaveStages(path, agent.LoadStages(path), live)
+		p, free, extra, live, allPanes, err := tmux.ScanBoard(dir, data)
+		if err == nil && !tmux.Moving(data) {
+			if len(live) > 0 {
+				agent.PruneReports(agent.ReportsDir(data), live)
+			}
+			if tmux.Backend() == "rex" {
+				if len(live) > 0 {
+					path := filepath.Join(data, "stages")
+					_ = agent.SaveStages(path, agent.LoadStages(path), live)
+				}
+			} else if len(allPanes) > 0 {
+				path := filepath.Join(data, "stages")
+				_ = agent.SaveStages(path, agent.LoadStages(path), allPanes)
+			}
 		}
 		var focus []string
 		if err == nil && !m.loaded && len(p) > 0 {

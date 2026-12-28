@@ -516,12 +516,14 @@ func (r rexMux) selectSession(key, window string) error {
 }
 
 func (r rexMux) focus(key, id string) error {
-	if here, ok := r.here(); !ok || key != here {
+	here, ok := r.here()
+	same := ok && key == here
+	if !same || r.client != "" {
 		window, err := windowOf(key, id) // as it is now, not at the last refresh
 		if err != nil {
 			return err
 		}
-		if err := r.selectSession(key, window); err != nil {
+		if err := r.selectSession(key, window); err != nil && !same {
 			return err
 		}
 	}

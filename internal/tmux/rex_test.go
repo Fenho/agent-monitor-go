@@ -43,6 +43,9 @@ func newRexFake(t *testing.T, from, client string) (*fake, string) {
 		r+"-C bad", "!fail")
 	f.on("ps", "-axo", "75205 1 claude\\n75206 99 claude\\n76399 1 codex\\n")
 	Use(NewRex(data, t.TempDir(), from, client))
+	sessionsMu.Lock()
+	clear(sessionOf)
+	sessionsMu.Unlock()
 	watched := 0
 	startWatch = func() { watched++ }
 	t.Cleanup(func() {
@@ -186,56 +189,111 @@ func TestRexWorkflow(t *testing.T) {
 }
 
 func TestRexFocus(t *testing.T) {
-	f, _ := newRexFake(t, rexClaude, "client:1")
-	r := "--autostart=false"
-	if err := Focus(rexSess, rexCodex); err != nil {
-		t.Fatal(err)
-	}
-	if calls := f.calls("rex"); !slices.Equal(calls[len(calls)-1], []string{r, "focus", "-s", rexSess, rexCodex}) || slices.ContainsFunc(calls, func(c []string) bool { return slices.Contains(c, "do") }) {
-		t.Errorf("same session: %q", calls)
-	}
-	// Another session: the app is asked for the agent's own tab, here the second.
-	const other, window = "session:other", "window:00000002-other"
-	f.on("rex", r+" session inspect "+other, `{"session_id":"`+other+`","windows":[`+
-		`{"window_id":"window:00000001-other","layers":[{"blocks":[{"block_id":"block:x","creator_name":"`+rexTerminal+`"}]}]},`+
-		`{"window_id":"`+window+`","layers":[{"blocks":[{"block_id":"block:o","creator_name":"`+rexTerminal+`"}]}]}]}`,
-		r+" block ls -s "+rexSess, "@testdata/rex/block-ls.json",
-		r+" -C bad", "!fail")
-	f.calls("rex") // clear the log
-	if err := Focus(other, "block:o"); err != nil {
-		t.Fatal(err)
-	}
-	calls := f.calls("rex")
-	want := [][]string{
-		{r, "-C", "client:1", "do", "session.select", "session_id=" + other, "window_id=" + window},
-		{r, "focus", "-s", other, "block:o"},
-	}
-	if len(calls) < 2 || !slices.EqualFunc(calls[len(calls)-2:], want, slices.Equal) {
-		t.Errorf("other session: %q", calls)
-	}
-	// A block that is gone shows an error, not another tab.
-	f.calls("rex")
-	if err := Focus(other, "block:gone"); err == nil || !strings.Contains(err.Error(), "no Rex block") {
-		t.Errorf("gone block: %v", err)
-	}
-	if slices.ContainsFunc(f.calls("rex"), func(c []string) bool { return slices.Contains(c, "do") || slices.Contains(c, "focus") }) {
-		t.Error("moved the app for a block that is gone")
-	}
-	// A whole session has no tab to ask for.
-	if err := ShowSession(other); err != nil {
-		t.Fatal(err)
-	}
-	if calls := f.calls("rex"); !slices.Equal(calls[len(calls)-1], []string{r, "-C", "client:1", "do", "session.select", "session_id=" + other}) {
-		t.Errorf("show session: %q", calls)
-	}
-	Use(NewRex(t.TempDir(), "", rexClaude, "bad"))
-	f.calls("rex")
-	if err := Focus(other, "block:o"); err == nil || !strings.Contains(err.Error(), "Remote Control") {
-		t.Errorf("refused select: %v", err)
-	}
-	if slices.ContainsFunc(f.calls("rex"), func(c []string) bool { return slices.Contains(c, "focus") }) {
-		t.Error("focused after the session could not be shown")
-	}
+	const (
+		r           = "--autostart=false"
+		rexCodexWin = "window:00000014-2222-7333-8444-555555555555"
+	)
+
+	t.Run("same_session_with_client", func(t *testing.T) {
+		f, _ := newRexFake(t, rexClaude, "client:1")
+		if err := Focus(rexSess, rexCodex); err != nil {
+			t.Fatal(err)
+		}
+		calls := f.calls("rex")
+		want := [][]string{
+			{r, "-C", "client:1", "do", "session.select", "session_id=" + rexSess, "window_id=" + rexCodexWin},
+			{r, "focus", "-s", rexSess, rexCodex},
+		}
+		if len(calls) < 2 || !slices.EqualFunc(calls[len(calls)-2:], want, slices.Equal) {
+			t.Errorf("same session with client: %q", calls)
+		}
+	})
+
+	t.Run("same_session_remote_control_off", func(t *testing.T) {
+		f, _ := newRexFake(t, rexClaude, "bad")
+		if err := Focus(rexSess, rexCodex); err != nil {
+			t.Fatalf("expected nil error when select fails in same session, got: %v", err)
+		}
+		calls := f.calls("rex")
+		want := [][]string{
+			{r, "-C", "bad", "do", "session.select", "session_id=" + rexSess, "window_id=" + rexCodexWin},
+			{r, "focus", "-s", rexSess, rexCodex},
+		}
+		if len(calls) < 2 || !slices.EqualFunc(calls[len(calls)-2:], want, slices.Equal) {
+			t.Errorf("same session with failing select: %q", calls)
+		}
+	})
+
+	t.Run("same_session_no_client", func(t *testing.T) {
+		f, _ := newRexFake(t, rexClaude, "")
+		if err := Focus(rexSess, rexCodex); err != nil {
+			t.Fatal(err)
+		}
+		calls := f.calls("rex")
+		if len(calls) == 0 || !slices.Equal(calls[len(calls)-1], []string{r, "focus", "-s", rexSess, rexCodex}) {
+			t.Errorf("same session with no client: %q", calls)
+		}
+		if slices.ContainsFunc(calls, func(c []string) bool { return slices.Contains(c, "do") || slices.Contains(c, "inspect") }) {
+			t.Errorf("same session with no client should only focus: %q", calls)
+		}
+	})
+
+	t.Run("same_session_gone_block", func(t *testing.T) {
+		f, _ := newRexFake(t, rexClaude, "client:1")
+		if err := Focus(rexSess, "block:gone"); err == nil || !strings.Contains(err.Error(), "no Rex block") {
+			t.Errorf("gone block in same session: %v", err)
+		}
+		if slices.ContainsFunc(f.calls("rex"), func(c []string) bool { return slices.Contains(c, "do") || slices.Contains(c, "focus") }) {
+			t.Error("moved the app for a block that is gone")
+		}
+	})
+
+	t.Run("other_session", func(t *testing.T) {
+		f, _ := newRexFake(t, rexClaude, "client:1")
+		// Another session: the app is asked for the agent's own tab, here the second.
+		const other, window = "session:other", "window:00000002-other"
+		f.on("rex", r+" ls", "@testdata/rex/ls.json",
+			r+" session inspect "+other, `{"session_id":"`+other+`","windows":[`+
+				`{"window_id":"window:00000001-other","layers":[{"blocks":[{"block_id":"block:x","creator_name":"`+rexTerminal+`"}]}]},`+
+				`{"window_id":"`+window+`","layers":[{"blocks":[{"block_id":"block:o","creator_name":"`+rexTerminal+`"}]}]}]}`,
+			r+" block ls -s "+rexSess, "@testdata/rex/block-ls.json",
+			r+" -C bad", "!fail")
+		f.calls("rex") // clear the log
+		if err := Focus(other, "block:o"); err != nil {
+			t.Fatal(err)
+		}
+		calls := f.calls("rex")
+		want := [][]string{
+			{r, "-C", "client:1", "do", "session.select", "session_id=" + other, "window_id=" + window},
+			{r, "focus", "-s", other, "block:o"},
+		}
+		if len(calls) < 2 || !slices.EqualFunc(calls[len(calls)-2:], want, slices.Equal) {
+			t.Errorf("other session: %q", calls)
+		}
+		// A block that is gone shows an error, not another tab.
+		f.calls("rex")
+		if err := Focus(other, "block:gone"); err == nil || !strings.Contains(err.Error(), "no Rex block") {
+			t.Errorf("gone block: %v", err)
+		}
+		if slices.ContainsFunc(f.calls("rex"), func(c []string) bool { return slices.Contains(c, "do") || slices.Contains(c, "focus") }) {
+			t.Error("moved the app for a block that is gone")
+		}
+		// A whole session has no tab to ask for.
+		if err := ShowSession(other); err != nil {
+			t.Fatal(err)
+		}
+		if calls := f.calls("rex"); !slices.Equal(calls[len(calls)-1], []string{r, "-C", "client:1", "do", "session.select", "session_id=" + other}) {
+			t.Errorf("show session: %q", calls)
+		}
+		Use(NewRex(t.TempDir(), "", rexClaude, "bad"))
+		f.calls("rex")
+		if err := Focus(other, "block:o"); err == nil || !strings.Contains(err.Error(), "Remote Control") {
+			t.Errorf("refused select: %v", err)
+		}
+		if slices.ContainsFunc(f.calls("rex"), func(c []string) bool { return slices.Contains(c, "focus") }) {
+			t.Error("focused after the session could not be shown")
+		}
+	})
 }
 
 // A tab nobody renamed shows the program's title, as the app does; a tab the
@@ -438,6 +496,7 @@ func TestRexNoTypingOverSuspendedAgent(t *testing.T) {
 	f, data := newRexFake(t, "", "")
 	_ = agent.WriteStages(filepath.Join(data, "stages"), map[string]agent.Role{rexClaude: agent.Orchestrator})
 	f.on("rex",
+		"--autostart=false ls", "@testdata/rex/ls.json",
 		"--autostart=false block call process -s "+rexSess+" -b "+rexClaude, `{"child":{"pid":9998,"name":"zsh"},"foreground":{"pid":9998,"name":"zsh"}}`,
 		"--autostart=false session inspect", "@testdata/rex/inspect.json",
 		"--autostart=false block ls", "@testdata/rex/block-ls.json")

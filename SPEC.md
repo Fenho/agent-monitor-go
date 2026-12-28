@@ -421,11 +421,13 @@ reports, the workflow and the board are shared, behind one multiplexer seam.
 - **Dashboard:** a floating pane opened by an `init.lua` action as
   `agent-monitor --from <block> --client <app>`; `--from` is the initial
   selection and the source of the visit history. Enter on an agent in the same
-  session runs `rex focus`; in another session `session.select` on that app
-  first, with `session_id` and the `window_id` that holds the block at the time
-  of the jump (else the app may show the tab it remembers). A block that is gone
-  is an error. If that fails (Remote Control off) the dashboard stays open with
-  "turn on Remote Control in Rex > Settings > General". A pane is never
+  session runs `session.select` on that app first (when `--client` is set) with
+  `session_id` and the `window_id` that holds the block at the time of the jump
+  (else the app may show the tab it remembers), then `rex focus`; a failed
+  `session.select` (Remote Control off) or a missing `--client` is ignored and
+  `rex focus` still runs. In another session `session.select` must succeed
+  first, and a failure keeps the dashboard open with "turn on Remote Control in
+  Rex > Settings > General". A block that is gone is an error. A pane is never
   "visible": `DONE` clears on jump or a new prompt.
 - **dispatch / handoff:** `rex window new <name> -s <session> -c <dir>
   --focus=false -- $SHELL -ic 'trap : INT; <command>; …; exec "$SHELL" -i'`. The CLI

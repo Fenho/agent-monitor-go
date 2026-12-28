@@ -222,19 +222,31 @@ local function pick_proc(p)
   if type(p) ~= "table" then return nil end
   return {pid = p.pid, name = p.name, cwd = p.cwd}
 end
+local function is_array(t)
+  return t == nil or (type(t) == "table" and (next(t) == nil or t[1] ~= nil))
+end
 local v, ve = rex.call("session.view", {session_id = sid})
 if ve or type(v) ~= "table" or type(v.session_id) ~= "string" or v.session_id == "" then
   return {ok = false, error = tostring(ve or "invalid session view")}
 end
-if v.windows ~= nil and type(v.windows) ~= "table" then
+if not is_array(v.windows) then
   return {ok = false, error = "invalid windows"}
 end
 local blocks = {}
 local n = 0
 for wi, w in ipairs(v.windows or {}) do
+  if type(w) ~= "table" or not is_array(w.layers) then
+    return {ok = false, error = "invalid window"}
+  end
   local pi = 0
   for _, l in ipairs(w.layers or {}) do
+    if type(l) ~= "table" or not is_array(l.blocks) then
+      return {ok = false, error = "invalid layer"}
+    end
     for _, b in ipairs(l.blocks or {}) do
+      if type(b) ~= "table" then
+        return {ok = false, error = "invalid block"}
+      end
       if b.creator_name == "com.superlogical.terminal" then
         n = n + 1
         local entry = {
@@ -251,7 +263,7 @@ for wi, w in ipairs(v.windows or {}) do
         elseif type(pr) ~= "table" then
           entry.process_err = "invalid process response"
         else
-          entry.process = {child = pick_proc(pr.child), foreground = pick_proc(pr.foreground)}
+          entry.process = {ok = true, child = pick_proc(pr.child), foreground = pick_proc(pr.foreground)}
           local tr, te = rex.call("block.method", {session_id = sid, block_id = b.block_id, method = "title"})
           if te then
             entry.title_err = tostring(te)
@@ -338,7 +350,7 @@ func scanSessionScript(sid string, withScreens bool) (string, []pane, error) {
 	}
 	panes := make([]pane, 0, len(resp.Blocks))
 	for _, b := range resp.Blocks {
-		if b.BlockID == "" || b.WindowIndex <= 0 {
+		if b.BlockID == "" || b.WindowIndex <= 0 || b.PaneIndex < 0 {
 			return "", nil, fmt.Errorf("rex do %s: invalid block entry", sid)
 		}
 		if b.ProcessErr != "" {

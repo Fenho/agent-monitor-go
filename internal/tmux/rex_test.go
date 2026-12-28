@@ -707,7 +707,7 @@ func TestRexFastScanMatchesLegacy(t *testing.T) {
 	}
 	claudeLines = append(claudeLines, "Allow execution of: café-tool", "❯ 1. Yes, allow once")
 	claudeScreenRaw := strings.Join(claudeLines, "\n") + "\n"
-	claudeScreenTail := strings.Join(claudeLines[len(claudeLines)-60:], "\n")
+	claudeScreenUntrimmed := strings.TrimSpace(claudeScreenRaw)
 
 	// Build a 70-line Codex screen with a stale working line before the last 60
 	// lines and non-ASCII idle text at the bottom.
@@ -718,7 +718,7 @@ func TestRexFastScanMatchesLegacy(t *testing.T) {
 	}
 	codexLines = append(codexLines, "› Ready — 日本語")
 	codexScreenRaw := strings.Join(codexLines, "\n") + "\n"
-	codexScreenTail := strings.Join(codexLines[len(codexLines)-60:], "\n")
+	codexScreenUntrimmed := strings.TrimSpace(codexScreenRaw)
 
 	agyScreenRaw := "log line\n⠋ Running café task…\n"
 	agyScreenTail := strings.TrimSpace(agyScreenRaw)
@@ -767,7 +767,7 @@ func TestRexFastScanMatchesLegacy(t *testing.T) {
 					Child:      &rexProc{PID: 101, Name: "claude", Cwd: "/tmp/proj-a"},
 					Foreground: &rexProc{PID: 101, Name: "claude", Cwd: "/tmp/proj-a"},
 				},
-				Title: "✳ Café parser — fix", Screen: strPtr(claudeScreenTail),
+				Title: "✳ Café parser — fix", Screen: strPtr(claudeScreenUntrimmed),
 			},
 			{
 				BlockID: blkAgy, WindowIndex: 1, WindowID: winUntit, WindowLabel: "Window 11111111", PaneIndex: 1,
@@ -783,7 +783,7 @@ func TestRexFastScanMatchesLegacy(t *testing.T) {
 					Child:      &rexProc{PID: 103, Name: "codex", Cwd: "/tmp/proj-codex"},
 					Foreground: &rexProc{PID: 103, Name: "codex", Cwd: "/tmp/proj-codex"},
 				},
-				Title: "11111111-2222-7333-8444-55555... | résumé review", Screen: strPtr(codexScreenTail),
+				Title: "11111111-2222-7333-8444-55555... | résumé review", Screen: strPtr(codexScreenUntrimmed),
 			},
 			{
 				BlockID: blkShell, WindowIndex: 2, WindowID: winCodex, WindowLabel: "codex-tab", PaneIndex: 1,
@@ -1237,4 +1237,63 @@ func TestIsRexBlockGone(t *testing.T) {
 			t.Errorf("isRexBlockGone(%q) = %v, want %v", tc.msg, got, tc.want)
 		}
 	}
+}
+
+func TestRexFastScanEdgeCases(t *testing.T) {
+	// Collapsed single-line Lua must never contain `--` comments, which would
+	// comment out the rest of the script after newline removal.
+	if strings.Contains(rexScanLua, "--") {
+		t.Fatalf("rexScanLua contains Lua comment marker '--'")
+	}
+
+	t.Run("exited_terminal_block_and_listPanes_without_screens", func(t *testing.T) {
+		f, data := newRexFake(t, "", "")
+		const blkExited = "block:77777777-2222-7333-8444-555555555555"
+		// Exited block has an empty process object (neither child nor foreground),
+		// and listPanes (withScreens=false) accepts blocks with Screen omitted.
+		doResp := `{"ok":true,"session_id":"` + rexSess + `","label":"proj","blocks":[` +
+			`{"block_id":"` + rexClaude + `","window_index":1,"window_id":"window:w1","window_label":"w1","pane_index":0,"process":{"foreground":{"pid":75205,"name":"claude","cwd":"/tmp/work"}},"title":"t"},` +
+			`{"block_id":"` + blkExited + `","window_index":2,"window_id":"window:w2","window_label":"exited","pane_index":0,"process":{},"title":""}` +
+			`]}`
+		doFile := filepath.Join(t.TempDir(), "do.json")
+		put(t, doFile, doResp)
+		f.on("rex",
+			"--autostart=false ls", "@testdata/rex/ls.json",
+			"--autostart=false do -s "+rexSess, "@"+doFile,
+			"--autostart=false session inspect", "!fail",
+		)
+		panes, err := mux.listPanes()
+		if err != nil {
+			t.Fatalf("listPanes: %v", err)
+		}
+		if len(panes) != 2 || panes[0].id != rexClaude || panes[1].id != blkExited || panes[1].pid != "" {
+			t.Fatalf("panes = %+v", panes)
+		}
+		// Same exited block in Scan (with empty screen) stays in live without error.
+		doScanResp := strings.ReplaceAll(doResp, `"title":"t"}`, `"title":"t","screen":""}`)
+		doScanResp = strings.ReplaceAll(doScanResp, `"title":""}`, `"title":"","screen":""}`)
+		put(t, doFile, doScanResp)
+		projects, _, live, err := Scan(t.TempDir(), data)
+		if err != nil {
+			t.Fatalf("Scan with exited block: %v", err)
+		}
+		if len(projects) != 1 || len(projects[0].Agents) != 1 || !slices.Equal(live, []string{rexClaude, blkExited}) {
+			t.Fatalf("projects=%+v live=%v", projects, live)
+		}
+	})
+
+	t.Run("legacy_fallback_non_gone_process_fails", func(t *testing.T) {
+		f, data := newRexFake(t, "", "")
+		f.on("rex",
+			"--autostart=false ls", "@testdata/rex/ls.json",
+			"--autostart=false do -s "+rexSess, "!fail",
+			"--autostart=false session inspect "+rexSess, "@testdata/rex/inspect.json",
+			"--autostart=false block call process -s "+rexSess+" -b "+rexClaude, "@testdata/rex/process-claude.json",
+			"--autostart=false block call title -s "+rexSess+" -b "+rexClaude, "@testdata/rex/title-claude.json",
+			"--autostart=false block call process -s "+rexSess+" -b "+rexCodex, "!fail",
+		)
+		if _, _, _, err := Scan(t.TempDir(), data); err == nil {
+			t.Fatal("expected Scan error when legacy process call fails with non-gone error")
+		}
+	})
 }

@@ -135,13 +135,15 @@ type rexProc struct {
 	Cwd  string `json:"cwd"`
 }
 
+type rexProcessResp struct {
+	Child      *rexProc `json:"child"`
+	Foreground *rexProc `json:"foreground"`
+}
+
 // process is what runs in a block: the program Rex started, and the one in the
 // foreground (e.g. what a shell runs). A block whose program exited has neither.
 func process(id string) (child, fg rexProc, err error) {
-	var p struct {
-		Child      *rexProc `json:"child"`
-		Foreground *rexProc `json:"foreground"`
-	}
+	var p rexProcessResp
 	if err := blockJSON(&p, id, "block", "call", "process"); err != nil {
 		return child, fg, err
 	}
@@ -161,32 +163,316 @@ func (p rexProc) pid() string {
 	return strconv.Itoa(p.PID)
 }
 
+func fillPaneProcess(p *pane, child, fg rexProc) {
+	if fg.Name == "codex" || fg.Name == "agy" {
+		if owner, ok := foregroundIdentity(fg.PID); ok && owner.name == fg.Name {
+			p.owner = owner
+		}
+	}
+	p.pid, p.command, p.path = fg.pid(), fg.Name, fg.Cwd
+	if p.path == "" {
+		p.path = child.Cwd
+	}
+}
+
 func (r rexMux) Name() string { return "rex" }
 
-// listPanes fails unless every session could be read: callers prune the
-// records of panes it doesn't list.
-// ponytail: three rex calls per block on each refresh; batch them if refresh gets slow.
-func (r rexMux) listPanes() ([]pane, error) {
+// rexScanScript runs in `rex do -s <session> -e ... --args ... --json` to read
+// one session's view, terminal blocks' process/title, and (for Scan) the last
+// 60 lines of each terminal block's screen in a single CLI round trip.
+// Kept comment-free because newlines are collapsed to spaces for -e.
+const rexScanScript = `
+local sid = rex.args.session_id
+local with_screens = rex.args.screens == true
+local function tail60(c)
+  if type(c) ~= "string" then return "" end
+  local e = #c
+  while e > 0 do
+    local b = c:byte(e)
+    if b == 32 or b == 9 or b == 10 or b == 13 or b == 11 or b == 12 then
+      e = e - 1
+    else
+      break
+    end
+  end
+  local s = 1
+  while s <= e do
+    local b = c:byte(s)
+    if b == 32 or b == 9 or b == 10 or b == 13 or b == 11 or b == 12 then
+      s = s + 1
+    else
+      break
+    end
+  end
+  local p = e
+  local nl = 0
+  while p >= s do
+    if c:byte(p) == 10 then
+      nl = nl + 1
+      if nl == 60 then
+        s = p + 1
+        break
+      end
+    end
+    p = p - 1
+  end
+  return c:sub(s, e)
+end
+local function pick_proc(p)
+  if type(p) ~= "table" then return nil end
+  return {pid = p.pid, name = p.name, cwd = p.cwd}
+end
+local v, ve = rex.call("session.view", {session_id = sid})
+if ve or type(v) ~= "table" or type(v.session_id) ~= "string" or v.session_id == "" then
+  return {ok = false, error = tostring(ve or "invalid session view")}
+end
+if v.windows ~= nil and type(v.windows) ~= "table" then
+  return {ok = false, error = "invalid windows"}
+end
+local blocks = {}
+local n = 0
+for wi, w in ipairs(v.windows or {}) do
+  local pi = 0
+  for _, l in ipairs(w.layers or {}) do
+    for _, b in ipairs(l.blocks or {}) do
+      if b.creator_name == "com.superlogical.terminal" then
+        n = n + 1
+        local entry = {
+          block_id = b.block_id,
+          window_index = wi,
+          window_id = w.window_id,
+          window_label = w.label,
+          pane_index = pi,
+        }
+        pi = pi + 1
+        local pr, pe = rex.call("block.method", {session_id = sid, block_id = b.block_id, method = "process"})
+        if pe then
+          entry.process_err = tostring(pe)
+        elseif type(pr) ~= "table" then
+          entry.process_err = "invalid process response"
+        else
+          entry.process = {child = pick_proc(pr.child), foreground = pick_proc(pr.foreground)}
+          local tr, te = rex.call("block.method", {session_id = sid, block_id = b.block_id, method = "title"})
+          if te then
+            entry.title_err = tostring(te)
+          elseif type(tr) == "table" and (tr.title == nil or type(tr.title) == "string") then
+            entry.title = tr.title or ""
+          else
+            entry.title_err = "invalid title response"
+          end
+          if with_screens and not entry.title_err then
+            local fr, fe = rex.call("block.method", {session_id = sid, block_id = b.block_id, method = "format", args = {format = "text", trim = true}})
+            if fe then
+              entry.screen_err = tostring(fe)
+            elseif type(fr) == "table" and (fr.content == nil or type(fr.content) == "string") then
+              entry.screen = tail60(fr.content or "")
+            else
+              entry.screen_err = "invalid format response"
+            end
+          end
+        end
+        blocks[n] = entry
+      end
+    end
+  end
+end
+local out = {ok = true, session_id = v.session_id, label = v.label or ""}
+if n > 0 then out.blocks = blocks end
+return out
+`
+
+var rexScanLua = strings.Join(strings.FieldsFunc(rexScanScript, func(r rune) bool { return r == '\n' }), " ")
+
+type rexScriptBlock struct {
+	BlockID     string          `json:"block_id"`
+	WindowIndex int             `json:"window_index"`
+	WindowID    string          `json:"window_id"`
+	WindowLabel string          `json:"window_label"`
+	PaneIndex   int             `json:"pane_index"`
+	Process     *rexProcessResp `json:"process"`
+	ProcessErr  string          `json:"process_err"`
+	Title       string          `json:"title"`
+	TitleErr    string          `json:"title_err"`
+	Screen      *string         `json:"screen"`
+	ScreenErr   string          `json:"screen_err"`
+}
+
+type rexScriptResp struct {
+	OK        bool             `json:"ok"`
+	Error     string           `json:"error"`
+	SessionID string           `json:"session_id"`
+	Label     string           `json:"label"`
+	Blocks    []rexScriptBlock `json:"blocks"`
+}
+
+// isRexBlockGone reports whether errMsg is Rex saying a block no longer exists.
+// Only those blocks are omitted from a scan; any other error falls back or
+// fails the scan so live blocks' records are never pruned.
+func isRexBlockGone(errMsg string) bool {
+	s := strings.ToLower(errMsg)
+	if strings.Contains(s, "block not found") {
+		return true
+	}
+	return strings.Contains(s, "block target") && strings.Contains(s, "not found")
+}
+
+func lastLines(out string, n int) string {
+	lines := strings.Split(out, "\n")
+	return strings.Join(lines[max(0, len(lines)-n):], "\n") + "\n"
+}
+
+func scanSessionScript(sid string, withScreens bool) (string, []pane, error) {
+	args, err := json.Marshal(struct {
+		SessionID string `json:"session_id"`
+		Screens   bool   `json:"screens"`
+	}{SessionID: sid, Screens: withScreens})
+	if err != nil {
+		return "", nil, err
+	}
+	var resp rexScriptResp
+	if err := rexJSON(&resp, "do", "-s", sid, "-e", rexScanLua, "--args", string(args), "--json"); err != nil {
+		return "", nil, err
+	}
+	if !resp.OK || resp.SessionID == "" || resp.SessionID != sid {
+		return "", nil, fmt.Errorf("rex do %s: %s", sid, cmp.Or(resp.Error, "unreadable response"))
+	}
+	panes := make([]pane, 0, len(resp.Blocks))
+	for _, b := range resp.Blocks {
+		if b.BlockID == "" || b.WindowIndex <= 0 {
+			return "", nil, fmt.Errorf("rex do %s: invalid block entry", sid)
+		}
+		if b.ProcessErr != "" {
+			if isRexBlockGone(b.ProcessErr) {
+				continue
+			}
+			return "", nil, fmt.Errorf("rex do %s process %s: %s", sid, b.BlockID, b.ProcessErr)
+		}
+		if b.TitleErr != "" {
+			if isRexBlockGone(b.TitleErr) {
+				continue
+			}
+			return "", nil, fmt.Errorf("rex do %s title %s: %s", sid, b.BlockID, b.TitleErr)
+		}
+		if b.ScreenErr != "" {
+			if isRexBlockGone(b.ScreenErr) {
+				continue
+			}
+			return "", nil, fmt.Errorf("rex do %s format %s: %s", sid, b.BlockID, b.ScreenErr)
+		}
+		if b.Process == nil {
+			return "", nil, fmt.Errorf("rex do %s: missing process for %s", sid, b.BlockID)
+		}
+		if withScreens && b.Screen == nil {
+			return "", nil, fmt.Errorf("rex do %s: missing screen for %s", sid, b.BlockID)
+		}
+		p := pane{
+			id:          b.BlockID,
+			session:     resp.Label,
+			sessionKey:  resp.SessionID,
+			windowIndex: strconv.Itoa(b.WindowIndex),
+			windowID:    b.WindowID,
+			windowName:  b.WindowLabel,
+			paneIndex:   strconv.Itoa(b.PaneIndex),
+			title:       b.Title,
+		}
+		var child, fg rexProc
+		if b.Process.Child != nil {
+			child = *b.Process.Child
+		}
+		if b.Process.Foreground != nil {
+			fg = *b.Process.Foreground
+		}
+		fillPaneProcess(&p, child, fg)
+		if withScreens {
+			p.screen = lastLines(*b.Screen, 60)
+			p.hasScreen = true
+		}
+		panes = append(panes, p)
+	}
+	return resp.Label, panes, nil
+}
+
+func loadSessionLegacy(sid string) (string, []pane, error) {
+	s, err := inspectSession(sid)
+	if err != nil {
+		return "", nil, err
+	}
+	blocks := s.panes()
+	sessionsMu.Lock()
+	for _, p := range blocks {
+		sessionOf[p.id] = p.sessionKey
+	}
+	sessionsMu.Unlock()
+	errs := make([]error, len(blocks))
+	gone := make([]bool, len(blocks))
+	var wg sync.WaitGroup
+	for i := range blocks {
+		wg.Add(1)
+		go func(i int, p *pane) {
+			defer wg.Done()
+			child, fg, err := process(p.id)
+			if err != nil {
+				if isRexBlockGone(err.Error()) {
+					gone[i] = true
+					return
+				}
+				errs[i] = err
+				return
+			}
+			fillPaneProcess(p, child, fg)
+			var t struct{ Title string }
+			_ = blockJSON(&t, p.id, "block", "call", "title")
+			p.title = t.Title
+		}(i, &blocks[i])
+	}
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		return "", nil, err
+	}
+	kept := blocks[:0]
+	for i, p := range blocks {
+		if !gone[i] {
+			kept = append(kept, p)
+		}
+	}
+	return s.Label, kept, nil
+}
+
+func (r rexMux) scanPanes() ([]pane, error) { return r.loadPanes(true) }
+func (r rexMux) listPanes() ([]pane, error) { return r.loadPanes(false) }
+
+// loadPanes fails unless every session could be read: callers prune the
+// records of panes it doesn't list. Each session runs one batched `rex do`
+// script and falls back to `session inspect` + per-block calls on failure.
+func (r rexMux) loadPanes(withScreens bool) ([]pane, error) {
 	var ls struct{ Sessions []rexSession }
 	if err := rexJSON(&ls, "ls", "--json"); err != nil {
 		return nil, err
 	}
-	sessions := make([]rexSession, len(ls.Sessions))
+	labels := make([]string, len(ls.Sessions))
+	bySession := make([][]pane, len(ls.Sessions))
 	errs := make([]error, len(ls.Sessions))
 	var wg sync.WaitGroup
 	for i, s := range ls.Sessions {
 		wg.Add(1)
-		go func() { defer wg.Done(); sessions[i], errs[i] = inspectSession(s.ID) }()
+		go func(i int, sid string) {
+			defer wg.Done()
+			label, ps, err := scanSessionScript(sid, withScreens)
+			if err != nil {
+				label, ps, err = loadSessionLegacy(sid)
+			}
+			labels[i], bySession[i], errs[i] = label, ps, err
+		}(i, s.ID)
 	}
 	wg.Wait()
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
 	var panes []pane
-	for _, s := range sessions {
-		blocks := s.panes()
+	for i, s := range ls.Sessions {
+		blocks := bySession[i]
 		if len(blocks) == 0 && r.withoutTerminal != nil {
-			*r.withoutTerminal = append(*r.withoutTerminal, agent.Project{Session: s.Label, SessionKey: s.ID})
+			*r.withoutTerminal = append(*r.withoutTerminal, agent.Project{Session: labels[i], SessionKey: s.ID})
 		}
 		panes = append(panes, blocks...)
 	}
@@ -196,42 +482,17 @@ func (r rexMux) listPanes() ([]pane, error) {
 	}
 	sessionsMu.Unlock()
 	codex := agent.ReadKV(r.optFile("codex-session"))
-	errs = make([]error, len(panes))
 	for i := range panes {
-		wg.Add(1)
-		go func(p *pane) {
-			defer wg.Done()
-			child, fg, err := process(p.id)
-			if err != nil {
-				errs[i] = err
-				return
-			}
-			if fg.Name == "codex" || fg.Name == "agy" {
-				if owner, ok := foregroundIdentity(fg.PID); ok && owner.name == fg.Name {
-					p.owner = owner
-				}
-			}
-			p.pid, p.command, p.path = fg.pid(), fg.Name, fg.Cwd
-			if p.path == "" {
-				p.path = child.Cwd
-			}
-			var t struct{ Title string }
-			_ = blockJSON(&t, p.id, "block", "call", "title")
-			p.title = t.Title
-			p.codexSession = codex[p.id]
-		}(&panes[i])
+		panes[i].codexSession = codex[panes[i].id]
 	}
-	wg.Wait()
-	return panes, errors.Join(errs...)
+	return panes, nil
 }
 
-// capture is the end of a block's screen. Rex has no line range, so it sends
-// the whole scrollback.
-// ponytail: up to 64 MiB a block per refresh in theory; a long agent session is a few MB.
+// capture is the end of a block's screen, used for single-block reads and when
+// a session falls back from the batched scan script.
 func (r rexMux) capture(id string) string {
 	out, _ := blockOut("", id, "capture", "--trim")
-	lines := strings.Split(out, "\n")
-	return strings.Join(lines[max(0, len(lines)-60):], "\n") + "\n"
+	return lastLines(out, 60)
 }
 
 func (r rexMux) captureStyled(id string) string {

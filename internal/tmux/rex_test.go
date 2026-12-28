@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Fenho/agent-monitor-go/internal/agent"
+	"github.com/Fenho/agent-monitor-go/internal/state"
 )
 
 // Rex is tested against a fake rex that answers with JSON recorded from Rex
@@ -668,5 +669,572 @@ func TestProgressSessionWithoutTerminal(t *testing.T) {
 	p, free, extra, live, _, err := ScanBoard(t.TempDir(), data)
 	if err != nil || len(p)+len(free)+len(live) != 0 || len(extra) != 1 || extra[0].Session != "empty" {
 		t.Fatal(err, p, free, extra, live)
+	}
+}
+
+// TestRexFastScanMatchesLegacy verifies that the batched `rex do` scan gives the
+// exact same projects, agents, states, titles, paths, free/withoutTerminal lists,
+// and live list as the legacy multi-command path across Claude, Codex, agy, a
+// shell, a floating layer, a non-terminal block, a session without terminals, an
+// untitled tab, screens over 60 lines, and non-ASCII text, while issuing only
+// `1 ls + 1 do per session`.
+func TestRexFastScanMatchesLegacy(t *testing.T) {
+	const (
+		r          = "--autostart=false "
+		sessAlpha  = "session:11111111-2222-7333-8444-555555555555"
+		sessFree   = "session:22222222-2222-7333-8444-555555555555"
+		sessNoTerm = "session:33333333-2222-7333-8444-555555555555"
+		winUntit   = "window:00000001-2222-7333-8444-111111111111"
+		winCodex   = "window:00000002-2222-7333-8444-222222222222"
+		winFree    = "window:00000003-2222-7333-8444-333333333333"
+		winNoTerm  = "window:00000004-2222-7333-8444-444444444444"
+		blkClaude  = "block:aaaaaaaa-2222-7333-8444-555555555555"
+		blkNonTerm = "block:bbbbbbbb-2222-7333-8444-555555555555"
+		blkAgy     = "block:cccccccc-2222-7333-8444-555555555555"
+		blkCodex   = "block:dddddddd-2222-7333-8444-555555555555"
+		blkShell   = "block:eeeeeeee-2222-7333-8444-555555555555"
+		blkFreeSh  = "block:ffffffff-2222-7333-8444-555555555555"
+		blkNotes   = "block:99999999-2222-7333-8444-555555555555"
+	)
+
+	// Build a 75-line Claude screen where line 2 has a stale "working" spinner
+	// (which MUST be dropped by the 60-line tail limit; otherwise FromPane picks
+	// Thinking over Waiting) and the bottom has a non-ASCII permission prompt.
+	var claudeLines []string
+	claudeLines = append(claudeLines, "header", "✢ Old work… (9s · ↓ 1.2k tokens)")
+	for i := 3; i <= 73; i++ {
+		claudeLines = append(claudeLines, "scroll line café 日本語")
+	}
+	claudeLines = append(claudeLines, "Allow execution of: café-tool", "❯ 1. Yes, allow once")
+	claudeScreenRaw := strings.Join(claudeLines, "\n") + "\n"
+	claudeScreenTail := strings.Join(claudeLines[len(claudeLines)-60:], "\n")
+
+	// Build a 70-line Codex screen with a stale working line before the last 60
+	// lines and non-ASCII idle text at the bottom.
+	var codexLines []string
+	codexLines = append(codexLines, "boot", "✢ Stale… (5s)")
+	for i := 3; i <= 69; i++ {
+		codexLines = append(codexLines, "codex output résumé")
+	}
+	codexLines = append(codexLines, "› Ready — 日本語")
+	codexScreenRaw := strings.Join(codexLines, "\n") + "\n"
+	codexScreenTail := strings.Join(codexLines[len(codexLines)-60:], "\n")
+
+	agyScreenRaw := "log line\n⠋ Running café task…\n"
+	agyScreenTail := strings.TrimSpace(agyScreenRaw)
+
+	lsJSON := `{"sessions":[` +
+		`{"session_id":"` + sessAlpha + `","label":"alpha"},` +
+		`{"session_id":"` + sessFree + `","label":"free-proj"},` +
+		`{"session_id":"` + sessNoTerm + `","label":"no-term"}` +
+		`]}`
+	inspectAlpha := `{"session_id":"` + sessAlpha + `","label":"alpha","windows":[` +
+		`{"window_id":"` + winUntit + `","label":"Window 11111111","layers":[` +
+		`{"kind":"tiled","blocks":[` +
+		`{"block_id":"` + blkClaude + `","creator_name":"` + rexTerminal + `"},` +
+		`{"block_id":"` + blkNonTerm + `","creator_name":"com.superlogical.browser"}` +
+		`]},` +
+		`{"kind":"floating","blocks":[` +
+		`{"block_id":"` + blkAgy + `","creator_name":"` + rexTerminal + `"}` +
+		`]}]},` +
+		`{"window_id":"` + winCodex + `","label":"codex-tab","layers":[` +
+		`{"kind":"tiled","blocks":[` +
+		`{"block_id":"` + blkCodex + `","creator_name":"` + rexTerminal + `"},` +
+		`{"block_id":"` + blkShell + `","creator_name":"` + rexTerminal + `"}` +
+		`]}]}]}`
+	inspectFree := `{"session_id":"` + sessFree + `","label":"free-proj","windows":[` +
+		`{"window_id":"` + winFree + `","label":"sh","layers":[` +
+		`{"kind":"tiled","blocks":[{"block_id":"` + blkFreeSh + `","creator_name":"` + rexTerminal + `"}]}]}]}`
+	inspectNoTerm := `{"session_id":"` + sessNoTerm + `","label":"no-term","windows":[` +
+		`{"window_id":"` + winNoTerm + `","label":"notes","layers":[` +
+		`{"kind":"tiled","blocks":[{"block_id":"` + blkNotes + `","creator_name":"com.superlogical.notes"}]}]}]}`
+
+	mustJSON := func(v any) string {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	strPtr := func(s string) *string { return &s }
+
+	doAlpha := mustJSON(rexScriptResp{
+		OK: true, SessionID: sessAlpha, Label: "alpha",
+		Blocks: []rexScriptBlock{
+			{
+				BlockID: blkClaude, WindowIndex: 1, WindowID: winUntit, WindowLabel: "Window 11111111", PaneIndex: 0,
+				Process: &rexProcessResp{
+					Child:      &rexProc{PID: 101, Name: "claude", Cwd: "/tmp/proj-a"},
+					Foreground: &rexProc{PID: 101, Name: "claude", Cwd: "/tmp/proj-a"},
+				},
+				Title: "✳ Café parser — fix", Screen: strPtr(claudeScreenTail),
+			},
+			{
+				BlockID: blkAgy, WindowIndex: 1, WindowID: winUntit, WindowLabel: "Window 11111111", PaneIndex: 1,
+				Process: &rexProcessResp{
+					Child:      &rexProc{PID: 102, Name: "zsh", Cwd: "/tmp/proj-agy"},
+					Foreground: &rexProc{PID: 102, Name: "agy", Cwd: ""}, // empty fg cwd falls back to child cwd
+				},
+				Title: "agy", Screen: strPtr(agyScreenTail),
+			},
+			{
+				BlockID: blkCodex, WindowIndex: 2, WindowID: winCodex, WindowLabel: "codex-tab", PaneIndex: 0,
+				Process: &rexProcessResp{
+					Child:      &rexProc{PID: 103, Name: "codex", Cwd: "/tmp/proj-codex"},
+					Foreground: &rexProc{PID: 103, Name: "codex", Cwd: "/tmp/proj-codex"},
+				},
+				Title: "11111111-2222-7333-8444-55555... | résumé review", Screen: strPtr(codexScreenTail),
+			},
+			{
+				BlockID: blkShell, WindowIndex: 2, WindowID: winCodex, WindowLabel: "codex-tab", PaneIndex: 1,
+				Process: &rexProcessResp{
+					Child:      &rexProc{PID: 104, Name: "zsh", Cwd: "/tmp/proj-shell"},
+					Foreground: &rexProc{PID: 104, Name: "zsh", Cwd: "/tmp/proj-shell"},
+				},
+				Title: "zsh", Screen: strPtr("$ ls"),
+			},
+		},
+	})
+	doFree := mustJSON(rexScriptResp{
+		OK: true, SessionID: sessFree, Label: "free-proj",
+		Blocks: []rexScriptBlock{
+			{
+				BlockID: blkFreeSh, WindowIndex: 1, WindowID: winFree, WindowLabel: "sh", PaneIndex: 0,
+				Process: &rexProcessResp{
+					Child:      &rexProc{PID: 201, Name: "zsh", Cwd: "/tmp/free"},
+					Foreground: &rexProc{PID: 201, Name: "zsh", Cwd: "/tmp/free"},
+				},
+				Title: "zsh", Screen: strPtr("$"),
+			},
+		},
+	})
+	doNoTerm := mustJSON(rexScriptResp{OK: true, SessionID: sessNoTerm, Label: "no-term"})
+
+	setup := func(t *testing.T, fast bool) (*fake, string, string) {
+		f := newFake(t)
+		data := t.TempDir()
+		stateDir := t.TempDir()
+		t.Setenv("HOME", t.TempDir()) // isolate agy/codex local files
+		claudeCap := filepath.Join(t.TempDir(), "cap-claude")
+		agyCap := filepath.Join(t.TempDir(), "cap-agy")
+		codexCap := filepath.Join(t.TempDir(), "cap-codex")
+		put(t, claudeCap, claudeScreenRaw)
+		put(t, agyCap, agyScreenRaw)
+		put(t, codexCap, codexScreenRaw)
+		doAlphaFile := filepath.Join(t.TempDir(), "do-alpha.json")
+		doFreeFile := filepath.Join(t.TempDir(), "do-free.json")
+		doNoTermFile := filepath.Join(t.TempDir(), "do-noterm.json")
+		put(t, doAlphaFile, doAlpha)
+		put(t, doFreeFile, doFree)
+		put(t, doNoTermFile, doNoTerm)
+
+		var pairs []string
+		pairs = append(pairs, r+"ls", lsJSON)
+		if fast {
+			pairs = append(pairs,
+				r+"do -s "+sessAlpha, "@"+doAlphaFile,
+				r+"do -s "+sessFree, "@"+doFreeFile,
+				r+"do -s "+sessNoTerm, "@"+doNoTermFile,
+			)
+		} else {
+			pairs = append(pairs, r+"do -s ", "!fail")
+		}
+		pairs = append(pairs,
+			r+"session inspect "+sessAlpha, inspectAlpha,
+			r+"session inspect "+sessFree, inspectFree,
+			r+"session inspect "+sessNoTerm, inspectNoTerm,
+			r+"block call process -s "+sessAlpha+" -b "+blkClaude, `{"child":{"pid":101,"name":"claude","cwd":"/tmp/proj-a"},"foreground":{"pid":101,"name":"claude","cwd":"/tmp/proj-a"}}`,
+			r+"block call process -s "+sessAlpha+" -b "+blkAgy, `{"child":{"pid":102,"name":"zsh","cwd":"/tmp/proj-agy"},"foreground":{"pid":102,"name":"agy","cwd":""}}`,
+			r+"block call process -s "+sessAlpha+" -b "+blkCodex, `{"child":{"pid":103,"name":"codex","cwd":"/tmp/proj-codex"},"foreground":{"pid":103,"name":"codex","cwd":"/tmp/proj-codex"}}`,
+			r+"block call process -s "+sessAlpha+" -b "+blkShell, `{"child":{"pid":104,"name":"zsh","cwd":"/tmp/proj-shell"},"foreground":{"pid":104,"name":"zsh","cwd":"/tmp/proj-shell"}}`,
+			r+"block call process -s "+sessFree+" -b "+blkFreeSh, `{"child":{"pid":201,"name":"zsh","cwd":"/tmp/free"},"foreground":{"pid":201,"name":"zsh","cwd":"/tmp/free"}}`,
+			r+"block call title -s "+sessAlpha+" -b "+blkClaude, `{"title":"✳ Café parser — fix"}`,
+			r+"block call title -s "+sessAlpha+" -b "+blkAgy, `{"title":"agy"}`,
+			r+"block call title -s "+sessAlpha+" -b "+blkCodex, `{"title":"11111111-2222-7333-8444-55555... | résumé review"}`,
+			r+"block call title -s "+sessAlpha+" -b "+blkShell, `{"title":"zsh"}`,
+			r+"block call title -s "+sessFree+" -b "+blkFreeSh, `{"title":"zsh"}`,
+			r+"capture --trim -s "+sessAlpha+" -b "+blkClaude, "@"+claudeCap,
+			r+"capture --trim -s "+sessAlpha+" -b "+blkAgy, "@"+agyCap,
+			r+"capture --trim -s "+sessAlpha+" -b "+blkCodex, "@"+codexCap,
+		)
+		f.on("rex", pairs...)
+		f.on("ps", "-axo", "101 1 claude\\n102 1 agy\\n103 1 codex\\n104 1 -zsh\\n201 1 -zsh\\n")
+		Use(NewRex(data, stateDir, "", ""))
+		sessionsMu.Lock()
+		clear(sessionOf)
+		sessionsMu.Unlock()
+		t.Cleanup(func() { Use(tmuxMux{}) })
+		return f, stateDir, data
+	}
+
+	_, stOld, dataOld := setup(t, false)
+	oldProj, oldFree, oldNoTerm, oldLive, oldAll, err := ScanBoard(stOld, dataOld)
+	if err != nil {
+		t.Fatalf("legacy scan: %v", err)
+	}
+
+	fNew, stNew, dataNew := setup(t, true)
+	newProj, newFree, newNoTerm, newLive, newAll, err := ScanBoard(stNew, dataNew)
+	if err != nil {
+		t.Fatalf("fast scan: %v", err)
+	}
+
+	if got, want := mustJSON(newProj), mustJSON(oldProj); got != want {
+		t.Errorf("projects differ:\nfast:   %s\nlegacy: %s", got, want)
+	}
+	if got, want := mustJSON(newFree), mustJSON(oldFree); got != want {
+		t.Errorf("free differ:\nfast:   %s\nlegacy: %s", got, want)
+	}
+	if got, want := mustJSON(newNoTerm), mustJSON(oldNoTerm); got != want {
+		t.Errorf("withoutTerminal differ:\nfast:   %s\nlegacy: %s", got, want)
+	}
+	if !slices.Equal(newLive, oldLive) {
+		t.Errorf("live differ: fast=%v legacy=%v", newLive, oldLive)
+	}
+	if !slices.Equal(newAll, oldAll) {
+		t.Errorf("allPanes differ: fast=%v legacy=%v", newAll, oldAll)
+	}
+
+	// Verify the board contents actually exercised every case.
+	if len(newProj) != 1 || len(newProj[0].Agents) != 3 {
+		t.Fatalf("projects = %+v", newProj)
+	}
+	if len(newFree) != 1 || newFree[0].Session != "free-proj" {
+		t.Errorf("free = %+v", newFree)
+	}
+	if len(newNoTerm) != 1 || newNoTerm[0].Session != "no-term" {
+		t.Errorf("withoutTerminal = %+v", newNoTerm)
+	}
+	wantLive := []string{blkClaude, blkAgy, blkCodex, blkShell, blkFreeSh}
+	if !slices.Equal(newLive, wantLive) {
+		t.Errorf("live = %v, want %v", newLive, wantLive)
+	}
+	byID := map[string]agent.Agent{}
+	for _, a := range newProj[0].Agents {
+		byID[a.PaneID] = a
+	}
+	cl, ag, cx := byID[blkClaude], byID[blkAgy], byID[blkCodex]
+	if cl.State != state.Waiting || cl.Label != "Café parser — fix.0" || cl.Title != "Café parser — fix" || cl.Path != "/tmp/proj-a" {
+		t.Errorf("claude = %+v", cl)
+	}
+	if ag.State != state.Thinking || ag.Label != "agy.1" || ag.PaneIndex != "1" || ag.Path != "/tmp/proj-agy" {
+		t.Errorf("agy = %+v", ag)
+	}
+	if cx.State != state.Idle || cx.Label != "codex-tab" || cx.Path != "/tmp/proj-codex" || !strings.Contains(cx.Title, "résumé review") {
+		t.Errorf("codex = %+v", cx)
+	}
+
+	// Command count check: exactly 1 `ls` + 1 `do` per session (3 sessions => 4 commands).
+	calls := fNew.calls("rex")
+	if len(calls) != 4 {
+		t.Fatalf("rex calls = %d, want 4 (1 ls + 3 do): %q", len(calls), calls)
+	}
+	lsCount, doCount := 0, 0
+	for _, c := range calls {
+		if len(c) < 2 {
+			t.Fatalf("unexpected rex call: %q", c)
+		}
+		switch c[1] {
+		case "ls":
+			lsCount++
+		case "do":
+			doCount++
+		default:
+			t.Errorf("unexpected extra rex subcommand %q in %q", c[1], c)
+		}
+	}
+	if lsCount != 1 || doCount != 3 {
+		t.Errorf("ls=%d do=%d, want 1 and 3: %q", lsCount, doCount, calls)
+	}
+}
+
+// TestRexFastScanClosedBlock verifies that a block which closes between
+// session.view and its process/title/format calls is omitted while the rest of
+// the board still shows and live blocks' records are never pruned.
+func TestRexFastScanClosedBlock(t *testing.T) {
+	const goneErr = `stream response "control-3" failed: block not found: ` + rexCodex + ` (status=404 code=not_found)`
+	strPtr := func(s string) *string { return &s }
+
+	cases := []struct {
+		name  string
+		block rexScriptBlock
+	}{
+		{
+			name: "closed_before_process",
+			block: rexScriptBlock{
+				BlockID: rexCodex, WindowIndex: 2, WindowID: "window:00000014-2222-7333-8444-555555555555",
+				WindowLabel: "cx", PaneIndex: 0, ProcessErr: goneErr,
+			},
+		},
+		{
+			name: "closed_before_title",
+			block: rexScriptBlock{
+				BlockID: rexCodex, WindowIndex: 2, WindowID: "window:00000014-2222-7333-8444-555555555555",
+				WindowLabel: "cx", PaneIndex: 0,
+				Process:  &rexProcessResp{Foreground: &rexProc{PID: 76399, Name: "codex", Cwd: "/tmp/work"}},
+				TitleErr: goneErr,
+			},
+		},
+		{
+			name: "closed_before_format",
+			block: rexScriptBlock{
+				BlockID: rexCodex, WindowIndex: 2, WindowID: "window:00000014-2222-7333-8444-555555555555",
+				WindowLabel: "cx", PaneIndex: 0,
+				Process:   &rexProcessResp{Foreground: &rexProc{PID: 76399, Name: "codex", Cwd: "/tmp/work"}},
+				Title:     "cx",
+				ScreenErr: goneErr,
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, data := newRexFake(t, "", "")
+			// Seed role & report for the live block and the closed block.
+			if err := agent.WriteStages(filepath.Join(data, "stages"), map[string]agent.Role{
+				rexClaude: agent.Orchestrator,
+				rexCodex:  agent.Standing,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := agent.WriteReport(agent.ReportsDir(data), rexClaude, agent.Report{Task: "live-task"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := agent.WriteReport(agent.ReportsDir(data), rexCodex, agent.Report{Task: "gone-task"}); err != nil {
+				t.Fatal(err)
+			}
+
+			resp := rexScriptResp{
+				OK: true, SessionID: rexSess, Label: "proj",
+				Blocks: []rexScriptBlock{
+					{
+						BlockID: rexClaude, WindowIndex: 1, WindowID: "window:00000012-2222-7333-8444-555555555555",
+						WindowLabel: "Window 55555555", PaneIndex: 0,
+						Process: &rexProcessResp{
+							Child:      &rexProc{PID: 75205, Name: "claude", Cwd: "/tmp/work"},
+							Foreground: &rexProc{PID: 75205, Name: "claude", Cwd: "/tmp/work"},
+						},
+						Title: "W1 done report", Screen: strPtr(""),
+					},
+					tc.block,
+				},
+			}
+			raw, err := json.Marshal(resp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			respFile := filepath.Join(t.TempDir(), "do.json")
+			put(t, respFile, string(raw))
+			// Fallback is intentionally broken to prove we did NOT fall back.
+			f.on("rex",
+				"--autostart=false ls", "@testdata/rex/ls.json",
+				"--autostart=false do -s "+rexSess, "@"+respFile,
+				"--autostart=false session inspect", "!fail",
+			)
+
+			projects, _, live, err := Scan(t.TempDir(), data)
+			if err != nil {
+				t.Fatalf("Scan failed on closed block: %v", err)
+			}
+			if len(projects) != 1 || len(projects[0].Agents) != 1 || projects[0].Agents[0].PaneID != rexClaude {
+				t.Fatalf("projects = %+v, want only %s", projects, rexClaude)
+			}
+			if !slices.Equal(live, []string{rexClaude}) {
+				t.Fatalf("live = %v, want [%s]", live, rexClaude)
+			}
+			// Pruning with `live` must keep the surviving block's role and report.
+			agent.PruneReports(agent.ReportsDir(data), live)
+			_ = agent.SaveStages(filepath.Join(data, "stages"), agent.LoadStages(filepath.Join(data, "stages")), live)
+			if agent.LoadStages(filepath.Join(data, "stages"))[rexClaude] != agent.Orchestrator {
+				t.Error("live block's orchestrator role was pruned")
+			}
+			if rec := agent.ReadReport(agent.ReportsDir(data), rexClaude); rec == nil || rec.Task != "live-task" {
+				t.Errorf("live block's report was pruned: %+v", rec)
+			}
+		})
+	}
+}
+
+// TestRexFastScanFallback verifies that a failed script or any unreadable script
+// answer falls back per session to the legacy commands and produces the same
+// board.
+func TestRexFastScanFallback(t *testing.T) {
+	td, _ := filepath.Abs("testdata/rex")
+	const r = "--autostart=false "
+
+	cases := []struct {
+		name   string
+		doResp string
+	}{
+		{"script_fails", "!fail"},
+		{"invalid_json", "not-json"},
+		{"empty_output", ""},
+		{"ok_false", `{"ok":false,"error":"session.view failed"}`},
+		{"wrong_session_id", `{"ok":true,"session_id":"session:other","label":"proj"}`},
+		{"missing_screen", `{"ok":true,"session_id":"` + rexSess + `","label":"proj","blocks":[{"block_id":"` + rexClaude + `","window_index":1,"process":{"foreground":{"pid":75205,"name":"claude","cwd":"/tmp/work"}},"title":"t"}]}`},
+		{"missing_process", `{"ok":true,"session_id":"` + rexSess + `","label":"proj","blocks":[{"block_id":"` + rexClaude + `","window_index":1,"title":"t","screen":""}]}`},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, data := newRexFake(t, "", "")
+			recorded, err := os.ReadFile(filepath.Join(f.dir, "rex.resp"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			doLine := r + "do -s " + rexSess + "\t" + tc.doResp
+			writeLines(t, filepath.Join(f.dir, "rex.resp"), doLine, strings.TrimSuffix(string(recorded), "\n"))
+
+			projects, free, live, err := Scan(t.TempDir(), data)
+			if err != nil {
+				t.Fatalf("Scan failed instead of falling back: %v", err)
+			}
+			if len(projects) != 1 || len(free) != 0 || len(projects[0].Agents) != 2 {
+				t.Fatalf("projects = %+v, free = %+v", projects, free)
+			}
+			if !slices.Equal(live, []string{rexClaude, rexCodex}) {
+				t.Errorf("live = %v", live)
+			}
+			calls := f.calls("rex")
+			if !slices.ContainsFunc(calls, func(c []string) bool { return len(c) >= 3 && c[1] == "session" && c[2] == "inspect" }) {
+				t.Errorf("expected fallback session inspect in calls: %q", calls)
+			}
+		})
+	}
+
+	t.Run("per_session_fallback_keeps_fast_session_fast", func(t *testing.T) {
+		const sess2 = "session:55555555-2222-7333-8444-555555555555"
+		const blk2 = "block:66666666-2222-7333-8444-555555555555"
+		f, data := newRexFake(t, "", "")
+		f.on("rex",
+			r+"ls", `{"sessions":[{"session_id":"`+rexSess+`","label":"proj"},{"session_id":"`+sess2+`","label":"proj2"}]}`,
+			r+"do -s "+rexSess, "@"+td+"/scan-proj.json",
+			r+"do -s "+sess2, "!fail",
+			r+"session inspect "+sess2, `{"session_id":"`+sess2+`","label":"proj2","windows":[{"window_id":"window:w2","label":"w2","layers":[{"blocks":[{"block_id":"`+blk2+`","creator_name":"`+rexTerminal+`"}]}]}]}`,
+			r+"block call process -s "+sess2+" -b "+blk2, `{"child":{"pid":75206,"name":"claude","cwd":"/tmp/p2"},"foreground":{"pid":75206,"name":"claude","cwd":"/tmp/p2"}}`,
+			r+"block call title -s "+sess2+" -b "+blk2, `{"title":"second"}`,
+			r+"capture --trim -s "+sess2+" -b "+blk2, "idle",
+		)
+		projects, _, live, err := Scan(t.TempDir(), data)
+		if err != nil {
+			t.Fatalf("Scan: %v", err)
+		}
+		if len(projects) != 2 || !slices.Equal(live, []string{rexClaude, rexCodex, blk2}) {
+			t.Fatalf("projects=%+v live=%v", projects, live)
+		}
+		for _, c := range f.calls("rex") {
+			if slices.Contains(c, rexSess) && len(c) >= 2 && c[1] != "do" {
+				t.Errorf("fast session %s should not run legacy call: %q", rexSess, c)
+			}
+		}
+	})
+}
+
+// TestRexFastScanNonGoneErrorFailsAndPrunesNothing verifies that any block error
+// other than "gone" falls back, and when fallback also fails the scan fails and
+// callers prune nothing on disk.
+func TestRexFastScanNonGoneErrorFailsAndPrunesNothing(t *testing.T) {
+	strPtr := func(s string) *string { return &s }
+	cases := []struct {
+		name  string
+		block rexScriptBlock
+	}{
+		{
+			name: "process_method_not_found",
+			block: rexScriptBlock{
+				BlockID: rexCodex, WindowIndex: 2, WindowID: "window:w2", WindowLabel: "cx", PaneIndex: 0,
+				ProcessErr: `stream response "control-15" failed: method not found: "process" (status=404 code=method_not_found)`,
+			},
+		},
+		{
+			name: "title_internal_error",
+			block: rexScriptBlock{
+				BlockID: rexCodex, WindowIndex: 2, WindowID: "window:w2", WindowLabel: "cx", PaneIndex: 0,
+				Process:  &rexProcessResp{Foreground: &rexProc{PID: 76399, Name: "codex", Cwd: "/tmp/work"}},
+				TitleErr: "internal server error",
+			},
+		},
+		{
+			name: "format_method_not_found",
+			block: rexScriptBlock{
+				BlockID: rexCodex, WindowIndex: 2, WindowID: "window:w2", WindowLabel: "cx", PaneIndex: 0,
+				Process:   &rexProcessResp{Foreground: &rexProc{PID: 76399, Name: "codex", Cwd: "/tmp/work"}},
+				Title:     "cx",
+				ScreenErr: `stream response "control-16" failed: method not found: "format" (status=404 code=method_not_found)`,
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, data := newRexFake(t, "", "")
+			if err := agent.WriteStages(filepath.Join(data, "stages"), map[string]agent.Role{
+				rexClaude: agent.Orchestrator,
+				rexCodex:  agent.Standing,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := agent.WriteReport(agent.ReportsDir(data), rexCodex, agent.Report{Task: "keep-me"}); err != nil {
+				t.Fatal(err)
+			}
+
+			resp := rexScriptResp{
+				OK: true, SessionID: rexSess, Label: "proj",
+				Blocks: []rexScriptBlock{
+					{
+						BlockID: rexClaude, WindowIndex: 1, WindowID: "window:w1", WindowLabel: "w1", PaneIndex: 0,
+						Process: &rexProcessResp{Foreground: &rexProc{PID: 75205, Name: "claude", Cwd: "/tmp/work"}},
+						Title:   "w1", Screen: strPtr(""),
+					},
+					tc.block,
+				},
+			}
+			raw, err := json.Marshal(resp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			respFile := filepath.Join(t.TempDir(), "do.json")
+			put(t, respFile, string(raw))
+			f.on("rex",
+				"--autostart=false ls", "@testdata/rex/ls.json",
+				"--autostart=false do -s "+rexSess, "@"+respFile,
+				"--autostart=false session inspect", "!fail",
+			)
+
+			projects, free, live, err := Scan(t.TempDir(), data)
+			if err == nil {
+				t.Fatalf("expected Scan error on non-gone failure with failing fallback, got projects=%+v live=%v", projects, live)
+			}
+			if len(projects) != 0 || len(free) != 0 || len(live) != 0 {
+				t.Errorf("failed Scan returned partial data: projects=%+v free=%+v live=%v", projects, free, live)
+			}
+			// Records on disk are untouched because failed scans never prune.
+			stages := agent.LoadStages(filepath.Join(data, "stages"))
+			if stages[rexClaude] != agent.Orchestrator || stages[rexCodex] != agent.Standing {
+				t.Errorf("stages changed after failed scan: %v", stages)
+			}
+			if rec := agent.ReadReport(agent.ReportsDir(data), rexCodex); rec == nil || rec.Task != "keep-me" {
+				t.Errorf("report changed after failed scan: %+v", rec)
+			}
+		})
+	}
+}
+
+func TestIsRexBlockGone(t *testing.T) {
+	for _, tc := range []struct {
+		msg  string
+		want bool
+	}{
+		{`stream response "control-3" failed: block not found: block:11111111-2222-7333-8444-555555555555 (status=404 code=not_found)`, true},
+		{`rex block call: exit status 3: Error: block target "block:11111111-2222-7333-8444-555555555555" not found`, true},
+		{`stream response "control-15" failed: method not found: "process" (status=404 code=method_not_found)`, false},
+		{`stream response "control-6" failed: session session:11111111-2222-7333-8444-555555555555 not found (status=404 code=session_not_found)`, false},
+		{`stream response "control-13" failed: block_id is required (status=400 code=bad_request)`, false},
+		{`exit status 1`, false},
+		{``, false},
+	} {
+		if got := isRexBlockGone(tc.msg); got != tc.want {
+			t.Errorf("isRexBlockGone(%q) = %v, want %v", tc.msg, got, tc.want)
+		}
 	}
 }

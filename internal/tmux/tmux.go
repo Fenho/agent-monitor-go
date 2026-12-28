@@ -35,6 +35,8 @@ type pane struct {
 	command      string
 	path         string
 	codexSession string
+	screen       string // pre-fetched tail from paneScanner (when hasScreen is true)
+	hasScreen    bool
 	visible      bool // session is attached and window is active
 	dead         bool // its program exited (remain-on-exit): pid is stale
 }
@@ -362,7 +364,14 @@ func scanWith(m Mux, stateDir, dataDir string, readOnly bool, reports resumeCach
 		claudeJobs []claudeBackground
 	)
 	wg0.Add(3)
-	go func() { defer wg0.Done(); panes, err = m.listPanes() }()
+	go func() {
+		defer wg0.Done()
+		if ps, ok := m.(paneScanner); ok {
+			panes, err = ps.scanPanes()
+		} else {
+			panes, err = m.listPanes()
+		}
+	}()
 	go func() { defer wg0.Done(); procs = snapshotProcs() }()
 	go func() { defer wg0.Done(); claudeJobs = claudeBackgroundSessions() }()
 	wg0.Wait()
@@ -433,6 +442,10 @@ func scanWith(m Mux, stateDir, dataDir string, readOnly bool, reports resumeCach
 		go func() { defer wg.Done(); agyMeta = agySummaries(antigravityDir()) }()
 	}
 	for i, fp := range found {
+		if fp.p.hasScreen {
+			tails[i] = fp.p.screen
+			continue
+		}
 		wg.Add(1)
 		go func(i int, id string) {
 			defer wg.Done()

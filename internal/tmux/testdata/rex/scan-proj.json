@@ -1,0 +1,33 @@
+{
+  "ok": true,
+  "session_id": "session:22222222-2222-7333-8444-555555555555",
+  "label": "proj",
+  "blocks": [
+    {
+      "block_id": "block:33333333-2222-7333-8444-555555555555",
+      "window_index": 1,
+      "window_id": "window:00000012-2222-7333-8444-555555555555",
+      "window_label": "Window 55555555",
+      "pane_index": 0,
+      "process": {
+        "child": {"pid": 75205, "name": "claude", "cwd": "/tmp/work"},
+        "foreground": {"pid": 75205, "name": "claude", "cwd": "/tmp/work"}
+      },
+      "title": "W1 done report",
+      "screen": ""
+    },
+    {
+      "block_id": "block:44444444-2222-7333-8444-555555555555",
+      "window_index": 2,
+      "window_id": "window:00000014-2222-7333-8444-555555555555",
+      "window_label": "cx",
+      "pane_index": 0,
+      "process": {
+        "child": {"pid": 76399, "name": "codex", "cwd": "/tmp/work"},
+        "foreground": {"pid": 76399, "name": "codex", "cwd": "/tmp/work"}
+      },
+      "title": "11111111-2222-7333-8444-55555... | Acknowledge w1 completion | work",
+      "screen": ""
+    }
+  ]
+}

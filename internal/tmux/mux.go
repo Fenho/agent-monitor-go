@@ -47,6 +47,12 @@ type Mux interface {
 	alive() bool
 }
 
+// paneScanner is an optional Mux capability for backends that fetch panes and
+// their screen tails in one round trip for Scan.
+type paneScanner interface {
+	scanPanes() ([]pane, error)
+}
+
 // mux is the backend this process works with: tmux unless main picks Rex.
 var mux Mux = tmuxMux{}
 

@@ -409,11 +409,13 @@ reports, the workflow and the board are shared, behind one multiplexer seam.
   session one `rex do` script (`session.view` and per terminal block
   `block.method` for `process`—foreground pid and cwd, falling back to the
   initial program for a missing cwd—`title`, and for `scan` the last 60 lines of
-  `format` with `text` and `trim=true`). A block Rex reports as gone between the
-  view and its calls is omitted so the rest still loads; any other block or
-  session error, or an unreadable answer, falls back for that session to `rex
-  session inspect`, `rex block call process`, `title`, and `rex capture`. A
-  listing fails unless every session was read.
+  `format` with `text` and `trim=true`). Missing `windows`, `layers` or `blocks`
+  fields, any other non-gone error, or an unreadable answer falls back for that
+  session to `rex session inspect`, `rex block call process`, `title`, and `rex
+  capture`. If any block is reported gone from its session (in the script or in
+  fallback), the whole read is discarded and all sessions are read once more; if
+  a block is still reported gone on the second read, the listing fails so
+  nothing is pruned. A listing fails unless every session was read.
 - **Names:** a card shows its window's label. A window nobody renamed has the
   label `Window <last 8 hex of its window_id>`; the card then shows the block's
   title, cleaned as card titles are, or the CLI's name without one. Only the

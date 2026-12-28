@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -757,9 +758,10 @@ func TestRexFastScanMatchesLegacy(t *testing.T) {
 		return string(b)
 	}
 	strPtr := func(s string) *string { return &s }
+	intPtr := func(n int) *int { return &n }
 
 	doAlpha := mustJSON(rexScriptResp{
-		OK: true, SessionID: sessAlpha, Label: "alpha",
+		OK: true, SessionID: sessAlpha, Label: "alpha", BlockCount: intPtr(4),
 		Blocks: []rexScriptBlock{
 			{
 				BlockID: blkClaude, WindowIndex: 1, WindowID: winUntit, WindowLabel: "Window 11111111", PaneIndex: 0,
@@ -796,7 +798,7 @@ func TestRexFastScanMatchesLegacy(t *testing.T) {
 		},
 	})
 	doFree := mustJSON(rexScriptResp{
-		OK: true, SessionID: sessFree, Label: "free-proj",
+		OK: true, SessionID: sessFree, Label: "free-proj", BlockCount: intPtr(1),
 		Blocks: []rexScriptBlock{
 			{
 				BlockID: blkFreeSh, WindowIndex: 1, WindowID: winFree, WindowLabel: "sh", PaneIndex: 0,
@@ -808,7 +810,7 @@ func TestRexFastScanMatchesLegacy(t *testing.T) {
 			},
 		},
 	})
-	doNoTerm := mustJSON(rexScriptResp{OK: true, SessionID: sessNoTerm, Label: "no-term"})
+	doNoTerm := mustJSON(rexScriptResp{OK: true, SessionID: sessNoTerm, Label: "no-term", BlockCount: intPtr(0)})
 
 	setup := func(t *testing.T, fast bool) (*fake, string, string) {
 		f := newFake(t)
@@ -948,12 +950,213 @@ func TestRexFastScanMatchesLegacy(t *testing.T) {
 	}
 }
 
-// TestRexFastScanClosedBlock verifies that a block which closes between
-// session.view and its process/title/format calls is omitted while the rest of
-// the board still shows and live blocks' records are never pruned.
-func TestRexFastScanClosedBlock(t *testing.T) {
+// runRexScanLua executes the real rexScanLua script against a mocked
+// session.view Lua expression when luajit/lua is installed on the host.
+// It returns (jsonOutput, true) when executed, or ("", false) if no Lua binary
+// is available.
+func runRexScanLua(t *testing.T, luaBin, sid, viewExpr string) (string, bool) {
+	t.Helper()
+	if luaBin == "" {
+		return "", false
+	}
+	harness := `
+rex = {
+  args = {session_id = ` + strconv.Quote(sid) + `, screens = true},
+  call = function(m, _)
+    if m == "session.view" then return ` + viewExpr + `, nil end
+    return nil, "unexpected rpc " .. tostring(m)
+  end,
+}
+local fn = assert(loadstring(` + strconv.Quote(rexScanLua) + `))
+local r = fn()
+local function enc(v)
+  local tv = type(v)
+  if tv == "boolean" then return v and "true" or "false" end
+  if tv == "number" then return tostring(v) end
+  if tv == "string" then return string.format("%q", v) end
+  if tv == "table" then
+    local parts = {}
+    for k, val in pairs(v) do
+      parts[#parts+1] = string.format("%q:%s", tostring(k), enc(val))
+    end
+    return "{" .. table.concat(parts, ",") .. "}"
+  end
+  return "null"
+end
+io.write(enc(r))
+`
+	out, err := exec.Command(luaBin, "-e", harness).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s failed: %v\n%s", luaBin, err, out)
+	}
+	return string(out), true
+}
+
+func findHostLua() string {
+	for _, name := range []string{"luajit", "lua5.1", "lua"} {
+		if p, err := exec.LookPath(name); err == nil {
+			return p
+		}
+	}
+	return ""
+}
+
+// TestRexFastScanMissingViewFieldsFallback verifies that missing (nil) windows,
+// layers, or blocks in session.view are treated as errors by the script and
+// fall back to legacy commands, while a real empty list (`windows = {}` or
+// `blocks = {}`) succeeds as an empty session without falling back.
+func TestRexFastScanMissingViewFieldsFallback(t *testing.T) {
+	luaBin := findHostLua()
+	if strings.Contains(rexScanLua, "return t == nil") || strings.Contains(rexScanLua, "or {}") {
+		t.Fatalf("rexScanLua must reject nil windows/layers/blocks rather than defaulting to empty")
+	}
+
+	const r = "--autostart=false "
+	missingCases := []struct {
+		name     string
+		viewExpr string
+		fallback string
+	}{
+		{
+			name:     "missing_windows",
+			viewExpr: `{session_id = ` + strconv.Quote(rexSess) + `, label = "proj"}`,
+			fallback: `{"ok":false,"error":"invalid windows"}`,
+		},
+		{
+			name:     "missing_layers",
+			viewExpr: `{session_id = ` + strconv.Quote(rexSess) + `, label = "proj", windows = {{window_id = "w1", label = "w1"}}}`,
+			fallback: `{"ok":false,"error":"invalid layers"}`,
+		},
+		{
+			name:     "missing_blocks",
+			viewExpr: `{session_id = ` + strconv.Quote(rexSess) + `, label = "proj", windows = {{window_id = "w1", label = "w1", layers = {{kind = "tiled"}}}}}`,
+			fallback: `{"ok":false,"error":"invalid blocks"}`,
+		},
+	}
+
+	for _, tc := range missingCases {
+		t.Run(tc.name, func(t *testing.T) {
+			doResp := tc.fallback
+			if out, ok := runRexScanLua(t, luaBin, rexSess, tc.viewExpr); ok {
+				var parsed rexScriptResp
+				if err := json.Unmarshal([]byte(out), &parsed); err != nil || parsed.OK {
+					t.Fatalf("rexScanLua for %s returned %s (want ok=false)", tc.name, out)
+				}
+				doResp = out
+			}
+
+			f, data := newRexFake(t, "", "")
+			recorded, err := os.ReadFile(filepath.Join(f.dir, "rex.resp"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeLines(t, filepath.Join(f.dir, "rex.resp"),
+				r+"do -s "+rexSess+"\t"+doResp,
+				strings.TrimSuffix(string(recorded), "\n"))
+
+			projects, free, live, err := Scan(t.TempDir(), data)
+			if err != nil {
+				t.Fatalf("Scan failed instead of falling back: %v", err)
+			}
+			if len(projects) != 1 || len(free) != 0 || len(projects[0].Agents) != 2 {
+				t.Fatalf("projects=%+v free=%+v", projects, free)
+			}
+			if !slices.Equal(live, []string{rexClaude, rexCodex}) {
+				t.Errorf("live = %v", live)
+			}
+			if !slices.ContainsFunc(f.calls("rex"), func(c []string) bool {
+				return len(c) >= 3 && c[1] == "session" && c[2] == "inspect"
+			}) {
+				t.Errorf("expected fallback session inspect for %s", tc.name)
+			}
+		})
+	}
+
+	emptyCases := []struct {
+		name     string
+		viewExpr string
+	}{
+		{"real_empty_windows", `{session_id = "session:empty", label = "empty", windows = {}}`},
+		{"real_empty_blocks", `{session_id = "session:empty", label = "empty", windows = {{window_id = "w1", label = "w1", layers = {{kind = "tiled", blocks = {}}}}}}`},
+	}
+	for _, tc := range emptyCases {
+		t.Run(tc.name, func(t *testing.T) {
+			doResp := `{"ok":true,"session_id":"session:empty","label":"empty","block_count":0}`
+			if out, ok := runRexScanLua(t, luaBin, "session:empty", tc.viewExpr); ok {
+				doResp = out
+			}
+			f, data := newRexFake(t, "", "")
+			f.on("rex",
+				r+"ls", `{"sessions":[{"session_id":"session:empty","label":"empty"}]}`,
+				r+"do -s session:empty", doResp,
+				r+"session inspect", "!fail",
+			)
+			projects, free, extra, live, _, err := ScanBoard(t.TempDir(), data)
+			if err != nil {
+				t.Fatalf("ScanBoard for %s failed: %v", tc.name, err)
+			}
+			if len(projects) != 0 || len(free) != 0 || len(live) != 0 || len(extra) != 1 || extra[0].Session != "empty" {
+				t.Fatalf("got projects=%+v free=%+v extra=%+v live=%v", projects, free, extra, live)
+			}
+		})
+	}
+}
+
+// installStatefulRex replaces the fake rex binary with a pass-aware shell
+// script (each `ls` call advances the pass counter from 1 to 2, ...) so tests
+// can exercise the whole-scan retry when a block closes or moves mid-scan.
+func installStatefulRex(t *testing.T, f *fake, body string) string {
+	t.Helper()
+	passFile := filepath.Join(f.dir, "pass")
+	script := "#!/bin/sh\n" +
+		"n=$(basename \"$0\")\n" +
+		"l=$n; for a in \"$@\"; do l=\"$l$(printf '\\037')$a\"; done\n" +
+		"while ! mkdir \"$FAKE_DIR/log.lock\" 2>/dev/null; do :; done\n" +
+		"printf '%s\\n' \"$l\" >> \"$FAKE_DIR/log\"\n" +
+		"rmdir \"$FAKE_DIR/log.lock\"\n" +
+		"PASS_FILE='" + passFile + "'\n" +
+		"if [ \"$2\" = \"ls\" ]; then\n" +
+		"  p=0; [ -f \"$PASS_FILE\" ] && p=$(cat \"$PASS_FILE\")\n" +
+		"  p=$((p + 1)); printf '%s' \"$p\" > \"$PASS_FILE\"\n" +
+		"fi\n" +
+		"PASS=0; [ -f \"$PASS_FILE\" ] && PASS=$(cat \"$PASS_FILE\")\n" +
+		body + "\n"
+	if err := os.WriteFile(filepath.Join(f.dir, "rex"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return passFile
+}
+
+// TestRexFastScanClosedBlockRetriesOnce verifies that when a block closes
+// between view and its process/title/format calls (or in legacy fallback), the
+// whole read is discarded and retried once, showing the remaining cards and
+// never pruning live blocks' records.
+func TestRexFastScanClosedBlockRetriesOnce(t *testing.T) {
 	const goneErr = `stream response "control-3" failed: block not found: ` + rexCodex + ` (status=404 code=not_found)`
 	strPtr := func(s string) *string { return &s }
+	intPtr := func(n int) *int { return &n }
+
+	mustJSON := func(v any) string {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+
+	claudeOnly := rexScriptBlock{
+		BlockID: rexClaude, WindowIndex: 1, WindowID: "window:00000012-2222-7333-8444-555555555555",
+		WindowLabel: "Window 55555555", PaneIndex: 0,
+		Process: &rexProcessResp{
+			Child:      &rexProc{PID: 75205, Name: "claude", Cwd: "/tmp/work"},
+			Foreground: &rexProc{PID: 75205, Name: "claude", Cwd: "/tmp/work"},
+		},
+		Title: "W1 done report", Screen: strPtr(""),
+	}
+	pass2Resp := mustJSON(rexScriptResp{
+		OK: true, SessionID: rexSess, Label: "proj", BlockCount: intPtr(1),
+		Blocks: []rexScriptBlock{claudeOnly},
+	})
 
 	cases := []struct {
 		name  string
@@ -990,7 +1193,6 @@ func TestRexFastScanClosedBlock(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f, data := newRexFake(t, "", "")
-			// Seed role & report for the live block and the closed block.
 			if err := agent.WriteStages(filepath.Join(data, "stages"), map[string]agent.Role{
 				rexClaude: agent.Orchestrator,
 				rexCodex:  agent.Standing,
@@ -1004,37 +1206,27 @@ func TestRexFastScanClosedBlock(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			resp := rexScriptResp{
-				OK: true, SessionID: rexSess, Label: "proj",
-				Blocks: []rexScriptBlock{
-					{
-						BlockID: rexClaude, WindowIndex: 1, WindowID: "window:00000012-2222-7333-8444-555555555555",
-						WindowLabel: "Window 55555555", PaneIndex: 0,
-						Process: &rexProcessResp{
-							Child:      &rexProc{PID: 75205, Name: "claude", Cwd: "/tmp/work"},
-							Foreground: &rexProc{PID: 75205, Name: "claude", Cwd: "/tmp/work"},
-						},
-						Title: "W1 done report", Screen: strPtr(""),
-					},
-					tc.block,
-				},
-			}
-			raw, err := json.Marshal(resp)
-			if err != nil {
-				t.Fatal(err)
-			}
-			respFile := filepath.Join(t.TempDir(), "do.json")
-			put(t, respFile, string(raw))
-			// Fallback is intentionally broken to prove we did NOT fall back.
-			f.on("rex",
-				"--autostart=false ls", "@testdata/rex/ls.json",
-				"--autostart=false do -s "+rexSess, "@"+respFile,
-				"--autostart=false session inspect", "!fail",
-			)
+			pass1File := filepath.Join(t.TempDir(), "pass1.json")
+			pass2File := filepath.Join(t.TempDir(), "pass2.json")
+			put(t, pass1File, mustJSON(rexScriptResp{
+				OK: true, SessionID: rexSess, Label: "proj", BlockCount: intPtr(2),
+				Blocks: []rexScriptBlock{claudeOnly, tc.block},
+			}))
+			put(t, pass2File, pass2Resp)
+			td, _ := filepath.Abs("testdata/rex")
+			installStatefulRex(t, f, `
+case "$2" in
+  ls) cat '`+td+`/ls.json' ;;
+  do)
+    if [ "$PASS" = "1" ]; then cat '`+pass1File+`'
+    else cat '`+pass2File+`'
+    fi ;;
+  *) exit 1 ;;
+esac`)
 
 			projects, _, live, err := Scan(t.TempDir(), data)
 			if err != nil {
-				t.Fatalf("Scan failed on closed block: %v", err)
+				t.Fatalf("Scan failed after retry on closed block: %v", err)
 			}
 			if len(projects) != 1 || len(projects[0].Agents) != 1 || projects[0].Agents[0].PaneID != rexClaude {
 				t.Fatalf("projects = %+v, want only %s", projects, rexClaude)
@@ -1042,7 +1234,18 @@ func TestRexFastScanClosedBlock(t *testing.T) {
 			if !slices.Equal(live, []string{rexClaude}) {
 				t.Fatalf("live = %v, want [%s]", live, rexClaude)
 			}
-			// Pruning with `live` must keep the surviving block's role and report.
+			lsCalls := 0
+			for _, c := range f.calls("rex") {
+				if len(c) >= 2 && c[1] == "ls" {
+					lsCalls++
+				}
+				if len(c) >= 2 && c[1] == "session" {
+					t.Errorf("should retry whole scan instead of falling back on gone block: %q", c)
+				}
+			}
+			if lsCalls != 2 {
+				t.Errorf("ls calls = %d, want 2 (initial read + 1 retry)", lsCalls)
+			}
 			agent.PruneReports(agent.ReportsDir(data), live)
 			_ = agent.SaveStages(filepath.Join(data, "stages"), agent.LoadStages(filepath.Join(data, "stages")), live)
 			if agent.LoadStages(filepath.Join(data, "stages"))[rexClaude] != agent.Orchestrator {
@@ -1053,6 +1256,243 @@ func TestRexFastScanClosedBlock(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("closed_in_legacy_fallback_retries_once", func(t *testing.T) {
+		f, data := newRexFake(t, "", "")
+		td, _ := filepath.Abs("testdata/rex")
+		inspectOne := filepath.Join(t.TempDir(), "inspect-one.json")
+		put(t, inspectOne, `{"session_id":"`+rexSess+`","label":"proj","windows":[{"window_id":"window:00000012-2222-7333-8444-555555555555","label":"Window 55555555","layers":[{"blocks":[{"block_id":"`+rexClaude+`","creator_name":"`+rexTerminal+`"}]}]}]}`)
+		installStatefulRex(t, f, `
+case "$2" in
+  ls) cat '`+td+`/ls.json' ;;
+  do) exit 1 ;;
+  session)
+    if [ "$PASS" = "1" ]; then cat '`+td+`/inspect.json'
+    else cat '`+inspectOne+`'
+    fi ;;
+  block)
+    case "$*" in
+      *"call process"*"`+rexClaude+`"*) cat '`+td+`/process-claude.json' ;;
+      *"call title"*"`+rexClaude+`"*) cat '`+td+`/title-claude.json' ;;
+      *"call process"*"`+rexCodex+`"*)
+        echo 'Error: block target "`+rexCodex+`" not found' >&2
+        exit 3 ;;
+    esac ;;
+  capture) printf '\n' ;;
+esac`)
+
+		projects, _, live, err := Scan(t.TempDir(), data)
+		if err != nil {
+			t.Fatalf("Scan failed on legacy fallback retry: %v", err)
+		}
+		if len(projects) != 1 || len(projects[0].Agents) != 1 || projects[0].Agents[0].PaneID != rexClaude {
+			t.Fatalf("projects = %+v", projects)
+		}
+		if !slices.Equal(live, []string{rexClaude}) {
+			t.Fatalf("live = %v", live)
+		}
+		lsCalls := 0
+		for _, c := range f.calls("rex") {
+			if len(c) >= 2 && c[1] == "ls" {
+				lsCalls++
+			}
+		}
+		if lsCalls != 2 {
+			t.Errorf("ls calls = %d, want 2", lsCalls)
+		}
+	})
+}
+
+// TestRexFastScanMovedBlockSurvivesRetry verifies that when a block moves from
+// session A to session B mid-scan (A reports it gone while B was read before
+// the move), discarding the whole read and reading all sessions again finds the
+// block in session B with zero pruning.
+func TestRexFastScanMovedBlockSurvivesRetry(t *testing.T) {
+	const (
+		sessA   = rexSess
+		sessB   = "session:55555555-2222-7333-8444-555555555555"
+		blkA    = rexClaude
+		blkMove = rexCodex
+		blkB    = "block:66666666-2222-7333-8444-555555555555"
+		goneErr = `stream response "control-3" failed: block not found: ` + blkMove + ` (status=404 code=not_found)`
+	)
+	strPtr := func(s string) *string { return &s }
+	intPtr := func(n int) *int { return &n }
+	mustJSON := func(v any) string {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+
+	f, data := newRexFake(t, "", "")
+	f.on("ps", "-axo", "75205 1 claude\\n76399 1 codex\\n75206 1 claude\\n")
+
+	bA := rexScriptBlock{
+		BlockID: blkA, WindowIndex: 1, WindowID: "window:wa1", WindowLabel: "a1", PaneIndex: 0,
+		Process: &rexProcessResp{Foreground: &rexProc{PID: 75205, Name: "claude", Cwd: "/tmp/a"}},
+		Title:   "a1", Screen: strPtr(""),
+	}
+	bMoveGone := rexScriptBlock{
+		BlockID: blkMove, WindowIndex: 2, WindowID: "window:wa2", WindowLabel: "cx", PaneIndex: 0,
+		ProcessErr: goneErr,
+	}
+	bMoveLive := rexScriptBlock{
+		BlockID: blkMove, WindowIndex: 2, WindowID: "window:wb2", WindowLabel: "cx", PaneIndex: 0,
+		Process: &rexProcessResp{Foreground: &rexProc{PID: 76399, Name: "codex", Cwd: "/tmp/work"}},
+		Title:   "cx", Screen: strPtr(""),
+	}
+	bB := rexScriptBlock{
+		BlockID: blkB, WindowIndex: 1, WindowID: "window:wb1", WindowLabel: "b1", PaneIndex: 0,
+		Process: &rexProcessResp{Foreground: &rexProc{PID: 75206, Name: "claude", Cwd: "/tmp/b"}},
+		Title:   "b1", Screen: strPtr(""),
+	}
+
+	dir := t.TempDir()
+	put(t, filepath.Join(dir, "ls.json"), `{"sessions":[{"session_id":"`+sessA+`","label":"alpha"},{"session_id":"`+sessB+`","label":"beta"}]}`)
+	put(t, filepath.Join(dir, "a1.json"), mustJSON(rexScriptResp{OK: true, SessionID: sessA, Label: "alpha", BlockCount: intPtr(2), Blocks: []rexScriptBlock{bA, bMoveGone}}))
+	put(t, filepath.Join(dir, "b1.json"), mustJSON(rexScriptResp{OK: true, SessionID: sessB, Label: "beta", BlockCount: intPtr(1), Blocks: []rexScriptBlock{bB}}))
+	put(t, filepath.Join(dir, "a2.json"), mustJSON(rexScriptResp{OK: true, SessionID: sessA, Label: "alpha", BlockCount: intPtr(1), Blocks: []rexScriptBlock{bA}}))
+	put(t, filepath.Join(dir, "b2.json"), mustJSON(rexScriptResp{OK: true, SessionID: sessB, Label: "beta", BlockCount: intPtr(2), Blocks: []rexScriptBlock{bB, bMoveLive}}))
+
+	installStatefulRex(t, f, `
+case "$2" in
+  ls) cat '`+filepath.Join(dir, "ls.json")+`' ;;
+  do)
+    case "$4:$PASS" in
+      "`+sessA+`:1") cat '`+filepath.Join(dir, "a1.json")+`' ;;
+      "`+sessB+`:1") cat '`+filepath.Join(dir, "b1.json")+`' ;;
+      "`+sessA+`:2") cat '`+filepath.Join(dir, "a2.json")+`' ;;
+      "`+sessB+`:2") cat '`+filepath.Join(dir, "b2.json")+`' ;;
+      *) exit 1 ;;
+    esac ;;
+  *) exit 1 ;;
+esac`)
+
+	projects, _, live, err := Scan(t.TempDir(), data)
+	if err != nil {
+		t.Fatalf("Scan failed on moved block: %v", err)
+	}
+	if !slices.Equal(live, []string{blkA, blkB, blkMove}) {
+		t.Fatalf("live = %v, want [%s %s %s]", live, blkA, blkB, blkMove)
+	}
+	if len(projects) != 2 || projects[1].Session != "beta" || len(projects[1].Agents) != 2 {
+		t.Fatalf("projects = %+v", projects)
+	}
+	foundMoved := false
+	for _, a := range projects[1].Agents {
+		if a.PaneID == blkMove && a.SessionKey == sessB {
+			foundMoved = true
+		}
+	}
+	if !foundMoved {
+		t.Fatalf("moved block %s not found in beta: %+v", blkMove, projects[1].Agents)
+	}
+}
+
+// TestRexFastScanStillGoneOnSecondReadFails verifies that if a block is still
+// reported gone on the second read (in script or fallback), Scan fails after
+// exactly 2 reads and prunes nothing.
+func TestRexFastScanStillGoneOnSecondReadFails(t *testing.T) {
+	const goneErr = `stream response "control-3" failed: block not found: ` + rexCodex + ` (status=404 code=not_found)`
+	strPtr := func(s string) *string { return &s }
+	intPtr := func(n int) *int { return &n }
+
+	t.Run("script_still_gone", func(t *testing.T) {
+		f, data := newRexFake(t, "", "")
+		if err := agent.WriteStages(filepath.Join(data, "stages"), map[string]agent.Role{
+			rexClaude: agent.Orchestrator,
+			rexCodex:  agent.Standing,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := agent.WriteReport(agent.ReportsDir(data), rexCodex, agent.Report{Task: "keep-me"}); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := json.Marshal(rexScriptResp{
+			OK: true, SessionID: rexSess, Label: "proj", BlockCount: intPtr(2),
+			Blocks: []rexScriptBlock{
+				{
+					BlockID: rexClaude, WindowIndex: 1, WindowID: "window:w1", WindowLabel: "w1", PaneIndex: 0,
+					Process: &rexProcessResp{Foreground: &rexProc{PID: 75205, Name: "claude", Cwd: "/tmp/work"}},
+					Title:   "w1", Screen: strPtr(""),
+				},
+				{
+					BlockID: rexCodex, WindowIndex: 2, WindowID: "window:w2", WindowLabel: "cx", PaneIndex: 0,
+					ProcessErr: goneErr,
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		respFile := filepath.Join(t.TempDir(), "gone.json")
+		put(t, respFile, string(resp))
+		td, _ := filepath.Abs("testdata/rex")
+		installStatefulRex(t, f, `
+case "$2" in
+  ls) cat '`+td+`/ls.json' ;;
+  do) cat '`+respFile+`' ;;
+  *) exit 1 ;;
+esac`)
+
+		projects, free, live, err := Scan(t.TempDir(), data)
+		if err == nil {
+			t.Fatalf("expected Scan error when block is still gone on second read, got projects=%+v live=%v", projects, live)
+		}
+		if len(projects) != 0 || len(free) != 0 || len(live) != 0 {
+			t.Errorf("failed Scan returned partial data: %+v %+v %v", projects, free, live)
+		}
+		lsCalls := 0
+		for _, c := range f.calls("rex") {
+			if len(c) >= 2 && c[1] == "ls" {
+				lsCalls++
+			}
+		}
+		if lsCalls != 2 {
+			t.Errorf("ls calls = %d, want 2", lsCalls)
+		}
+		if agent.LoadStages(filepath.Join(data, "stages"))[rexCodex] != agent.Standing {
+			t.Error("stage was pruned on failed scan")
+		}
+		if rec := agent.ReadReport(agent.ReportsDir(data), rexCodex); rec == nil || rec.Task != "keep-me" {
+			t.Errorf("report was pruned on failed scan: %+v", rec)
+		}
+	})
+
+	t.Run("legacy_still_gone", func(t *testing.T) {
+		f, data := newRexFake(t, "", "")
+		td, _ := filepath.Abs("testdata/rex")
+		installStatefulRex(t, f, `
+case "$2" in
+  ls) cat '`+td+`/ls.json' ;;
+  do) exit 1 ;;
+  session) cat '`+td+`/inspect.json' ;;
+  block)
+    case "$*" in
+      *"call process"*"`+rexClaude+`"*) cat '`+td+`/process-claude.json' ;;
+      *"call title"*"`+rexClaude+`"*) cat '`+td+`/title-claude.json' ;;
+      *"call process"*"`+rexCodex+`"*)
+        echo 'Error: block target "`+rexCodex+`" not found' >&2
+        exit 3 ;;
+    esac ;;
+esac`)
+
+		_, _, live, err := Scan(t.TempDir(), data)
+		if err == nil || len(live) != 0 {
+			t.Fatalf("expected Scan error when legacy fallback still reports gone on second read, live=%v err=%v", live, err)
+		}
+		lsCalls := 0
+		for _, c := range f.calls("rex") {
+			if len(c) >= 2 && c[1] == "ls" {
+				lsCalls++
+			}
+		}
+		if lsCalls != 2 {
+			t.Errorf("ls calls = %d, want 2", lsCalls)
+		}
+	})
 }
 
 // TestRexFastScanFallback verifies that a failed script or any unreadable script
@@ -1070,9 +1510,10 @@ func TestRexFastScanFallback(t *testing.T) {
 		{"invalid_json", "not-json"},
 		{"empty_output", ""},
 		{"ok_false", `{"ok":false,"error":"session.view failed"}`},
-		{"wrong_session_id", `{"ok":true,"session_id":"session:other","label":"proj"}`},
-		{"missing_screen", `{"ok":true,"session_id":"` + rexSess + `","label":"proj","blocks":[{"block_id":"` + rexClaude + `","window_index":1,"process":{"foreground":{"pid":75205,"name":"claude","cwd":"/tmp/work"}},"title":"t"}]}`},
-		{"missing_process", `{"ok":true,"session_id":"` + rexSess + `","label":"proj","blocks":[{"block_id":"` + rexClaude + `","window_index":1,"title":"t","screen":""}]}`},
+		{"wrong_session_id", `{"ok":true,"session_id":"session:other","label":"proj","block_count":0}`},
+		{"missing_block_count", `{"ok":true,"session_id":"` + rexSess + `","label":"proj"}`},
+		{"missing_screen", `{"ok":true,"session_id":"` + rexSess + `","label":"proj","block_count":1,"blocks":[{"block_id":"` + rexClaude + `","window_index":1,"process":{"foreground":{"pid":75205,"name":"claude","cwd":"/tmp/work"}},"title":"t"}]}`},
+		{"missing_process", `{"ok":true,"session_id":"` + rexSess + `","label":"proj","block_count":1,"blocks":[{"block_id":"` + rexClaude + `","window_index":1,"title":"t","screen":""}]}`},
 	}
 
 	for _, tc := range cases {
@@ -1135,6 +1576,7 @@ func TestRexFastScanFallback(t *testing.T) {
 // callers prune nothing on disk.
 func TestRexFastScanNonGoneErrorFailsAndPrunesNothing(t *testing.T) {
 	strPtr := func(s string) *string { return &s }
+	intPtr := func(n int) *int { return &n }
 	cases := []struct {
 		name  string
 		block rexScriptBlock
@@ -1179,7 +1621,7 @@ func TestRexFastScanNonGoneErrorFailsAndPrunesNothing(t *testing.T) {
 			}
 
 			resp := rexScriptResp{
-				OK: true, SessionID: rexSess, Label: "proj",
+				OK: true, SessionID: rexSess, Label: "proj", BlockCount: intPtr(2),
 				Blocks: []rexScriptBlock{
 					{
 						BlockID: rexClaude, WindowIndex: 1, WindowID: "window:w1", WindowLabel: "w1", PaneIndex: 0,
@@ -1251,7 +1693,7 @@ func TestRexFastScanEdgeCases(t *testing.T) {
 		const blkExited = "block:77777777-2222-7333-8444-555555555555"
 		// Exited block has an empty process object (neither child nor foreground),
 		// and listPanes (withScreens=false) accepts blocks with Screen omitted.
-		doResp := `{"ok":true,"session_id":"` + rexSess + `","label":"proj","blocks":[` +
+		doResp := `{"ok":true,"session_id":"` + rexSess + `","label":"proj","block_count":2,"blocks":[` +
 			`{"block_id":"` + rexClaude + `","window_index":1,"window_id":"window:w1","window_label":"w1","pane_index":0,"process":{"foreground":{"pid":75205,"name":"claude","cwd":"/tmp/work"}},"title":"t"},` +
 			`{"block_id":"` + blkExited + `","window_index":2,"window_id":"window:w2","window_label":"exited","pane_index":0,"process":{},"title":""}` +
 			`]}`

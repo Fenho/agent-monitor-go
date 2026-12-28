@@ -2,6 +2,7 @@
   "ok": true,
   "session_id": "session:22222222-2222-7333-8444-555555555555",
   "label": "proj",
+  "block_count": 2,
   "blocks": [
     {
       "block_id": "block:33333333-2222-7333-8444-555555555555",

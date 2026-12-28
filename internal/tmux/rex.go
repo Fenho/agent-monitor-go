@@ -223,7 +223,7 @@ local function pick_proc(p)
   return {pid = p.pid, name = p.name, cwd = p.cwd}
 end
 local function is_array(t)
-  return t == nil or (type(t) == "table" and (next(t) == nil or t[1] ~= nil))
+  return type(t) == "table" and (next(t) == nil or t[1] ~= nil)
 end
 local v, ve = rex.call("session.view", {session_id = sid})
 if ve or type(v) ~= "table" or type(v.session_id) ~= "string" or v.session_id == "" then
@@ -234,16 +234,16 @@ if not is_array(v.windows) then
 end
 local blocks = {}
 local n = 0
-for wi, w in ipairs(v.windows or {}) do
+for wi, w in ipairs(v.windows) do
   if type(w) ~= "table" or not is_array(w.layers) then
-    return {ok = false, error = "invalid window"}
+    return {ok = false, error = "invalid layers"}
   end
   local pi = 0
-  for _, l in ipairs(w.layers or {}) do
+  for _, l in ipairs(w.layers) do
     if type(l) ~= "table" or not is_array(l.blocks) then
-      return {ok = false, error = "invalid layer"}
+      return {ok = false, error = "invalid blocks"}
     end
-    for _, b in ipairs(l.blocks or {}) do
+    for _, b in ipairs(l.blocks) do
       if type(b) ~= "table" then
         return {ok = false, error = "invalid block"}
       end
@@ -288,7 +288,7 @@ for wi, w in ipairs(v.windows or {}) do
     end
   end
 end
-local out = {ok = true, session_id = v.session_id, label = v.label or ""}
+local out = {ok = true, session_id = v.session_id, label = v.label or "", block_count = n}
 if n > 0 then out.blocks = blocks end
 return out
 `
@@ -310,16 +310,22 @@ type rexScriptBlock struct {
 }
 
 type rexScriptResp struct {
-	OK        bool             `json:"ok"`
-	Error     string           `json:"error"`
-	SessionID string           `json:"session_id"`
-	Label     string           `json:"label"`
-	Blocks    []rexScriptBlock `json:"blocks"`
+	OK         bool             `json:"ok"`
+	Error      string           `json:"error"`
+	SessionID  string           `json:"session_id"`
+	Label      string           `json:"label"`
+	BlockCount *int             `json:"block_count"`
+	Blocks     []rexScriptBlock `json:"blocks"`
 }
 
-// isRexBlockGone reports whether errMsg is Rex saying a block no longer exists.
-// Only those blocks are omitted from a scan; any other error falls back or
-// fails the scan so live blocks' records are never pruned.
+// errRexBlockGone signals that Rex reported a block missing from its session
+// between viewing the session and reading that block. Because the block may
+// have moved to another session rather than closed, loadPanes discards the
+// whole read and reads all sessions once more, failing if a block is still gone.
+var errRexBlockGone = errors.New("rex block gone")
+
+// isRexBlockGone reports whether errMsg is Rex saying a block is missing from
+// the targeted session.
 func isRexBlockGone(errMsg string) bool {
 	s := strings.ToLower(errMsg)
 	if strings.Contains(s, "block not found") {
@@ -345,7 +351,7 @@ func scanSessionScript(sid string, withScreens bool) (string, []pane, error) {
 	if err := rexJSON(&resp, "do", "-s", sid, "-e", rexScanLua, "--args", string(args), "--json"); err != nil {
 		return "", nil, err
 	}
-	if !resp.OK || resp.SessionID == "" || resp.SessionID != sid {
+	if !resp.OK || resp.SessionID == "" || resp.SessionID != sid || resp.BlockCount == nil || *resp.BlockCount != len(resp.Blocks) {
 		return "", nil, fmt.Errorf("rex do %s: %s", sid, cmp.Or(resp.Error, "unreadable response"))
 	}
 	panes := make([]pane, 0, len(resp.Blocks))
@@ -355,19 +361,19 @@ func scanSessionScript(sid string, withScreens bool) (string, []pane, error) {
 		}
 		if b.ProcessErr != "" {
 			if isRexBlockGone(b.ProcessErr) {
-				continue
+				return "", nil, fmt.Errorf("%w: %s process %s: %s", errRexBlockGone, sid, b.BlockID, b.ProcessErr)
 			}
 			return "", nil, fmt.Errorf("rex do %s process %s: %s", sid, b.BlockID, b.ProcessErr)
 		}
 		if b.TitleErr != "" {
 			if isRexBlockGone(b.TitleErr) {
-				continue
+				return "", nil, fmt.Errorf("%w: %s title %s: %s", errRexBlockGone, sid, b.BlockID, b.TitleErr)
 			}
 			return "", nil, fmt.Errorf("rex do %s title %s: %s", sid, b.BlockID, b.TitleErr)
 		}
 		if b.ScreenErr != "" {
 			if isRexBlockGone(b.ScreenErr) {
-				continue
+				return "", nil, fmt.Errorf("%w: %s format %s: %s", errRexBlockGone, sid, b.BlockID, b.ScreenErr)
 			}
 			return "", nil, fmt.Errorf("rex do %s format %s: %s", sid, b.BlockID, b.ScreenErr)
 		}
@@ -410,30 +416,34 @@ func loadSessionLegacy(sid string) (string, []pane, error) {
 		return "", nil, err
 	}
 	blocks := s.panes()
-	sessionsMu.Lock()
-	for _, p := range blocks {
-		sessionOf[p.id] = p.sessionKey
-	}
-	sessionsMu.Unlock()
 	errs := make([]error, len(blocks))
-	gone := make([]bool, len(blocks))
 	var wg sync.WaitGroup
 	for i := range blocks {
 		wg.Add(1)
 		go func(i int, p *pane) {
 			defer wg.Done()
-			child, fg, err := process(p.id)
-			if err != nil {
+			var proc rexProcessResp
+			if err := rexJSON(&proc, "block", "call", "process", "-s", sid, "-b", p.id); err != nil {
 				if isRexBlockGone(err.Error()) {
-					gone[i] = true
+					errs[i] = fmt.Errorf("%w: %w", errRexBlockGone, err)
 					return
 				}
 				errs[i] = err
 				return
 			}
+			var child, fg rexProc
+			if proc.Child != nil {
+				child = *proc.Child
+			}
+			if proc.Foreground != nil {
+				fg = *proc.Foreground
+			}
 			fillPaneProcess(p, child, fg)
 			var t struct{ Title string }
-			_ = blockJSON(&t, p.id, "block", "call", "title")
+			if err := rexJSON(&t, "block", "call", "title", "-s", sid, "-b", p.id); err != nil && isRexBlockGone(err.Error()) {
+				errs[i] = fmt.Errorf("%w: %w", errRexBlockGone, err)
+				return
+			}
 			p.title = t.Title
 		}(i, &blocks[i])
 	}
@@ -441,13 +451,7 @@ func loadSessionLegacy(sid string) (string, []pane, error) {
 	if err := errors.Join(errs...); err != nil {
 		return "", nil, err
 	}
-	kept := blocks[:0]
-	for i, p := range blocks {
-		if !gone[i] {
-			kept = append(kept, p)
-		}
-	}
-	return s.Label, kept, nil
+	return s.Label, blocks, nil
 }
 
 func (r rexMux) scanPanes() ([]pane, error) { return r.loadPanes(true) }
@@ -456,7 +460,17 @@ func (r rexMux) listPanes() ([]pane, error) { return r.loadPanes(false) }
 // loadPanes fails unless every session could be read: callers prune the
 // records of panes it doesn't list. Each session runs one batched `rex do`
 // script and falls back to `session inspect` + per-block calls on failure.
+// When any block is reported gone, the whole read is discarded and all
+// sessions are read once more; if a block is still gone, the scan fails.
 func (r rexMux) loadPanes(withScreens bool) ([]pane, error) {
+	panes, err := r.loadPanesOnce(withScreens)
+	if errors.Is(err, errRexBlockGone) {
+		panes, err = r.loadPanesOnce(withScreens)
+	}
+	return panes, err
+}
+
+func (r rexMux) loadPanesOnce(withScreens bool) ([]pane, error) {
 	var ls struct{ Sessions []rexSession }
 	if err := rexJSON(&ls, "ls", "--json"); err != nil {
 		return nil, err
@@ -470,7 +484,7 @@ func (r rexMux) loadPanes(withScreens bool) ([]pane, error) {
 		go func(i int, sid string) {
 			defer wg.Done()
 			label, ps, err := scanSessionScript(sid, withScreens)
-			if err != nil {
+			if err != nil && !errors.Is(err, errRexBlockGone) {
 				label, ps, err = loadSessionLegacy(sid)
 			}
 			labels[i], bySession[i], errs[i] = label, ps, err

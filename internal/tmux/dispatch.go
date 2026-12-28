@@ -77,7 +77,7 @@ You are the worker for task %[2]s (a planner), launched by this project's orches
 	return fmt.Sprintf(`---
 You are the worker for task %[2]s, launched by this project's orchestrator into %[3]s window %[2]s. Work here until the task is done; don't wait for the orchestrator.
 - Ask the user directly in this window about choices that are theirs under "Who decides" below. Nobody else answers for them. Settle technical ones yourself and keep going, even when the agreed approach doesn't work.
-- In the plan, edit only your own `+"`"+`## Progress`+"`"+` and `+"`"+`## Decided without you`+"`"+` sections, never the approved brief. With no plan file, both go in PROGRESS.md.
+- In the plan, edit only your own `+"`"+`## Progress`+"`"+` and `+"`"+`## Decided without you`+"`"+` sections, never the approved brief. With no plan file, both go in PROGRESS.md. Record the user's answers under `+"`"+`## Progress`+"`"+`.
 - Before reporting done, verify with fresh eyes: start a subagent that gets only the plan or acceptance checks and your changes (not your summary of them), and have it try to break the result. Fix what it finds.
 - Done: run `+"`%[1]s report done \"<one line: what is done and where the proof is>\"`"+`.
 - Stuck after an honest try, or waiting on a choice that is the user's: run `+"`%[1]s report blocked \"<what you need>\"`"+` and wait.
@@ -426,7 +426,7 @@ func takeoverPrompt(saved, from, typ string) string {
 	}
 	return "You are taking over this task from a worker (" + from + ") that stopped before finishing: it ran out of usage or crashed. " +
 		"Its work is on disk in this directory. First read the plan's `## Progress` and `## Decided without you` sections (or PROGRESS.md), then `git log`, `git status` and `git diff`, " +
-		"to see what it finished, where it left the plan on purpose and what is half-done, and continue from there. Don't undo those departures. Don't redo finished steps, and check any step it didn't commit before building on it.\n\n" +
+		"to see what it finished, where it left the plan on purpose and what is half-done, and continue from there. Don't undo those departures unless the user or a review rejected them. Don't redo finished steps, and check any step it didn't commit before building on it.\n\n" +
 		takeoverMark + task
 }
 

@@ -588,7 +588,8 @@ func TestWhoDecidesHasOneHome(t *testing.T) {
 	for name, text := range texts {
 		for _, old := range []string{"hard to undo. Look up", "is hard to undo", "changes what they see", "changes what the user sees",
 			"scope, decisions or proof", "needs a new yes", "let them object", "for decisions that are theirs",
-			"Take decisions and remaining blockers", "require the user's yes on the change"} {
+			"Take decisions and remaining blockers", "require the user's yes on the change",
+			"get the user's yes on it", "Only answer decisions already recorded"} {
 			if strings.Contains(text, old) {
 				t.Errorf("%s still has %q", name, old)
 			}
@@ -633,7 +634,7 @@ func TestPlannerProtocolAndTakeover(t *testing.T) {
 		} else {
 			// Pin the builder orders and takeover byte for byte. The shared rule
 			// is left out: TestWhoDecidesHasOneHome compares it with its file.
-			if fmt.Sprintf("%x", sha256.Sum256([]byte(strings.TrimSuffix(p, skills.Decisions)+got))) != "019d8788c1155521e539f18db439a7f0ad4a4b3fc45ad86e57b0a1cc676aabf5" {
+			if fmt.Sprintf("%x", sha256.Sum256([]byte(strings.TrimSuffix(p, skills.Decisions)+got))) != "a99f57d490adc0b96af8736a3211eee4dd445c5c2206f8b0d06fb025647fb113" {
 				t.Fatalf("builder text changed for %q", typ)
 			}
 		}

@@ -10,7 +10,8 @@ For cleanup risks, ask the worker to include targeted read-only checks
 in the proof. Run two read-only seats concurrently from the worktree. Use
 `skills/council/ask <comma-separated-choices> <brief-file> <report-file>`
 from the skills checkout with separate absolute paths in a private temp
-directory outside the repo. Fill in this brief for each seat.
+directory outside the repo. Fill in this brief for each seat, with PROGRESS.md as the
+plan if there is none, and paste the full text of decisions.md under it.
 
 - Correctness checks bugs, plan drift and tests that miss their claims. It
   checks each item under `## Decided without you` in the plan (or PROGRESS.md)
@@ -18,7 +19,6 @@ directory outside the repo. Fill in this brief for each seat.
   plan missing from that list. It also asks: "Does the change make one fact,
   rule or setting live in several places? Keep one definition, or have a test
   that fails when a copy is missed. Leave harmless repetition alone."
-  Paste the full text of decisions.md under its brief.
 - Safety checks secrets, private names, paths or IDs committed to public
   repos, leftover processes, servers or temp copies and changes outside
   the worktree.
@@ -30,7 +30,8 @@ directory outside the repo. Fill in this brief for each seat.
 > In under 300 words give `Verdict: pass | fix` (fix for blockers), then
 > at most five findings formatted `[blocker|should] what, evidence file:line`.
 > First, and outside that limit, list every choice in the diff or under
-> `## Decided without you` that was the user's to make, as
+> `## Decided without you` that was the user's to make and that neither the
+> approved plan nor a recorded answer from the user settles, as
 > `[decision] what, evidence file:line`, never as a blocker. A technical
 > departure missing from the list is a `[should]`, not a question.
 

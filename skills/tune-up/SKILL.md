@@ -27,24 +27,35 @@ setup on its own.
 
 - **Loaded & size estimates**: In Claude, `skill_listing`, `deferred_tools_delta`,
   `mcp_instructions_delta`, and `SessionStart:startup` `hook_success` attachments
-  record which installed items loaded and their character length. Elsewhere, skill
-  frontmatter and rule file sizes are used; Codex-only or Antigravity-only MCP
-  connectors without logged tool schemas show `—` for size and stay out of the
-  shortlist. All token sizes are **estimates** at 4 characters per token; the
-  median first-request total is shown beside them as context, not as the saving.
+  record which installed items loaded and their character length. Account
+  connectors (`claude_ai_*`) and plugin connectors (`plugin_*`) loaded in recent
+  Claude sessions are treated as installed connectors with both their deferred
+  tool lines and `mcp_instructions_delta` blocks counted in the estimate.
+  Elsewhere, skill frontmatter and rule file sizes are used; Codex-only or
+  Antigravity-only MCP connectors without logged tool schemas show `—` for size
+  and stay out of the shortlist. Loaded sessions count only sessions on or after
+  an item's install date where it was available. All token sizes are **estimates**
+  at 4 characters per token; the median first-request total is shown beside them
+  as context, not as the saving. All dates are converted to local time.
 - **`can't measure`**: Passive instruction/rule files (`AGENTS.md`, `CLAUDE.md`,
-  `GEMINI.md`, `.claude/rules/*`, `.codex/rules/*`) and plugins with no callable
-  skills, commands, or MCP tools. Never reported as zero and never shortlisted.
-- **`not measured`**: Missing or unreadable log folders or scorecard. Never
-  reported as zero and never shortlisted.
-- **`other`**: Any skill, command, or connector name seen in logs that does not
-  match a locally installed item is counted only under `other` and never printed.
+  `GEMINI.md`, `.claude/rules/*`, `.codex/rules/*`), plugins with startup hooks
+  (`SessionStart`), and plugins with no callable skills, commands, or MCP tools.
+  Never reported as zero and never shortlisted.
+- **`not measured` / `partial`**: Missing or unreadable log folders, unreadable
+  log files skipped during a scan, or missing scorecard. Any item that applies to
+  an unmeasured or partial CLI never claims `no use seen` and is never shortlisted.
+- **`other` / not covered**: Project-only connectors not in user config and any
+  other non-installed name seen in logs are counted only under `other` and never
+  printed. Codex plugins and system skills and Antigravity built-in skills are
+  noted as not covered. Multi-skill packs (such as `anthropic-skills`) also report
+  how many of their individual skills were used.
 
 ## Shortlist rules
 
 An item enters the shortlist (at most 5, ranked by `est_tokens_per_session × loaded_sessions`)
 only when all of these hold:
-1. Its use can be measured (`no use seen` across all measured CLIs).
+1. Its use can be measured (`no use seen` across all CLIs where it applies, with
+   no startup hook and no unmeasured or partial CLI).
 2. At least one CLI where it loaded has logs covering at least 28 days.
 3. It was installed at least 28 days ago.
 4. It actually loaded in sessions where it was available.
@@ -82,16 +93,26 @@ only when all of these hold:
 
 ## Monthly schedule (macOS)
 
-Install or remove the monthly launchd job (1st of every month at 10:00, runs on
-wake if the Mac was asleep, writes logs to `$DATA_DIR/tune-up/`, notifies on
-ready or failure):
+Install from the permanent main checkout (not a temporary worktree). The launchd
+job checks daily at 10:00 (or at wake if asleep), runs once per month when the
+current month's `.md` report does not exist yet (retrying automatically on later
+days if a run fails, notifying failure at most once per month), logs errors to
+`$DATA_DIR/tune-up/`, and sends a Mac notification when ready:
 
 ```sh
 skills/tune-up/collect --install
 skills/tune-up/collect --uninstall
 ```
 
-Trigger one run manually:
+Trigger the installed job once by hand (even if this month's report already
+exists, without deleting old reports):
+
+```sh
+touch "${DATA_DIR:-$HOME/.local/share/agent-monitor}/tune-up/.run-once"
+launchctl kickstart -k "gui/$(id -u)/com.agent-monitor.tune-up"
+```
+
+Run once directly without launchd:
 
 ```sh
 skills/tune-up/collect

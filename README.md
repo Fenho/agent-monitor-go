@@ -280,7 +280,7 @@ when installed and logged for at least 28 days).
 # Run once now
 skills/tune-up/collect
 
-# Schedule on macOS (1st of each month at 10:00, runs on wake if asleep)
+# Schedule on macOS from the main checkout (checks daily at 10:00, runs once per month and retries on failure)
 skills/tune-up/collect --install
 skills/tune-up/collect --uninstall
 ```

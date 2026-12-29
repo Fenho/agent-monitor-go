@@ -558,25 +558,33 @@ minutes old or after a failed read. A provider with no numbers says so.
 
 `skills/tune-up/collect` is a read-only, standard-library Python script that
 streams local Claude Code, Codex and Antigravity session logs, inspects locally
-installed skills, plugins, connectors and rules, and summarizes
-`$DATA_DIR/scorecard.md` by month. It calls no model and changes nothing in the
-user's setup. Outputs `$DATA_DIR/tune-up/<year-month>.json` and `.md` are
-written via temporary files and atomic rename; a month counts as done only once
-`.md` exists, so failed runs retry and older months are preserved. Reports hold
-only installed item names, counts, token estimates (chars / 4, marked
-estimate), first-request context totals, and dates; non-installed names count
-as `other`, and no conversation text, prompts, arguments, paths, session IDs or
-settings values appear. Unmeasurable items say `can't measure` and missing or
-unreadable sources say `not measured` (never zero). The shortlist holds at most
-5 measurable, non-protected items with no use seen across at least 28 days of
-log coverage and 28 days since install, ranked by estimated tokens per session
-times loaded sessions. Scorecard months under 10 tasks say `too few to tell`
-and never claim causation. `--install` / `--uninstall` manage a macOS launchd
-job (`com.agent-monitor.tune-up`, 1st of the month at 10:00, logging errors to
-`$DATA_DIR/tune-up/` and notifying on ready or failure). `skills/tune-up/SKILL.md`
-guides an orchestrator to review the report one item at a time, comparing two
-fresh sessions before removing a big item, and saving undo steps before
-applying only approved changes.
+installed skills, plugins, connectors and rules (plus recent `claude_ai_*`
+account connectors and `plugin_*` connectors loaded in Claude logs), and
+summarizes `$DATA_DIR/scorecard.md` by month. It calls no model and changes
+nothing in the user's setup. Outputs `$DATA_DIR/tune-up/<year-month>.json` and
+`.md` are written via temporary files and atomic rename; a month counts as done
+only once `.md` exists, so failed runs retry and older months are never
+overwritten. Reports hold only installed item names (and recent account/plugin
+connector names), counts, token estimates (chars / 4, marked estimate),
+first-request context totals, and local dates; unnamed project-only connectors
+and other non-installed names count as `other`, and no conversation text,
+prompts, arguments, paths, session IDs or settings values appear. Passive rules,
+startup-hook plugins, and non-callable plugins say `can't measure`; missing or
+unreadable sources or skipped unreadable log files say `not measured` or
+`partial` (never zero), and items applying to an unmeasured or partial CLI stay
+off the shortlist. Loaded sessions count only sessions on or after install where
+the item was available. The shortlist holds at most 5 measurable, non-protected
+items with no use seen across at least 28 days of log coverage and 28 days since
+install, ranked by estimated tokens per session times loaded sessions. Scorecard
+months under 10 tasks say `too few to tell` and never claim causation.
+`--install` / `--uninstall` manage a macOS launchd job
+(`com.agent-monitor.tune-up`, running daily at 10:00 to generate the month's
+report once and retry failed runs, cleaning up the plist on failed install,
+logging errors to `$DATA_DIR/tune-up/`, and notifying once on ready or failure;
+a `.run-once` file triggers one manual run without deleting reports).
+`skills/tune-up/SKILL.md` guides an orchestrator to review the report one item
+at a time, comparing two fresh sessions before removing a big item, and saving
+undo steps before applying only approved changes.
 
 ## 5. Time tracking
 

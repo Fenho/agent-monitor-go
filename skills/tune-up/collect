@@ -1,0 +1,2082 @@
+#!/usr/bin/env python3
+"""tune-up collect: monthly check of what the agent setup costs and whether it helps.
+
+Standard-library Python only. Reads local session logs, installed skills, plugins,
+connectors, rules, and the agent-monitor scorecard. Calls no model and modifies
+nothing outside $DATA_DIR/tune-up (except --install / --uninstall for the launchd
+agent plist).
+
+Privacy contract:
+- Streams session logs line by line; never stores or emits message text, prompts,
+  thinking, tool arguments, tool results, project/task/folder names, session IDs,
+  file paths, or settings values.
+- Output contains only names of installed items, counts, size estimates, and dates.
+  Any name seen in logs that does not match an installed item is counted as "other".
+"""
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import os
+import plistlib
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+from collections import Counter, defaultdict
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+try:
+    import tomllib  # Python 3.11+
+except ImportError:
+    tomllib = None  # type: ignore[assignment]
+
+SCHEMA_VERSION = 1
+LAUNCHD_LABEL = "com.agent-monitor.tune-up"
+MIN_COVERAGE_DAYS = 28
+MIN_INSTALL_AGE_DAYS = 28
+MIN_SCORECARD_TASKS = 10
+MAX_SHORTLIST = 5
+MIN_PLAUSIBLE_DATE = date(2020, 1, 1)
+
+# Safety, privacy, and permission rules are never shortlisted (Decision 5).
+PROTECTED_PATTERNS = (
+    re.compile(r"(^|[-_.:/])(safety|privacy|permission|permissions|guard|rm-guard|sandbox|security|auth|redact|secret|secrets)($|[-_.:/])", re.I),
+)
+
+
+def build_skill_path_regexes(paths: dict[str, str]) -> tuple[re.Pattern[str], re.Pattern[str]]:
+    """Build skill-path regexes matching standard roots plus any overridden config skill dirs."""
+    roots = [
+        r"/(?:\.agents|\.claude|\.codex|\.gemini/antigravity-cli)/skills/",
+    ]
+    for key in ("agents_dir", "claude_dir", "codex_dir", "agy_dir"):
+        sk_root = os.path.join(paths[key], "skills") + "/"
+        roots.append(re.escape(sk_root))
+    prefix = "(?:" + "|".join(dict.fromkeys(roots)) + ")"
+    md_re = re.compile(prefix + r"([A-Za-z0-9][A-Za-z0-9._:-]*)/SKILL\.md(?:\b|$|[\s'\"`)])")
+    dir_re = re.compile(prefix + r"([A-Za-z0-9][A-Za-z0-9._:-]*)/")
+    return md_re, dir_re
+
+
+CLAUDE_CMD_RE = re.compile(r"<command-name>/?([A-Za-z0-9][A-Za-z0-9._:-]*)</command-name>")
+MCP_PREFIX_RE = re.compile(r"^mcp__([^_](?:[^_]|_(?!_))*)__")
+
+
+def parse_iso_date(val: Any, *, strict: bool = False) -> date | None:
+    if not isinstance(val, str) or len(val) < 10:
+        return None
+    if strict and len(val) != 10:
+        return None
+    s = val[:10]
+    if s[4] != "-" or s[7] != "-":
+        return None
+    try:
+        return date(int(s[0:4]), int(s[5:7]), int(s[8:10]))
+    except ValueError:
+        return None
+
+
+def parse_plausible_log_date(val: Any, now_date: date) -> date | None:
+    dt = parse_iso_date(val)
+    if dt is None:
+        return None
+    if dt < MIN_PLAUSIBLE_DATE or dt > now_date + timedelta(days=1):
+        return None
+    return dt
+
+
+def stat_birth_or_mtime_date(path: str, follow_symlinks: bool = False) -> date | None:
+    try:
+        st = os.stat(path) if follow_symlinks else os.lstat(path)
+    except OSError:
+        return None
+    ts = getattr(st, "st_birthtime", None)
+    if ts is None or ts <= 0:
+        ts = st.st_mtime
+    else:
+        ts = min(ts, st.st_mtime)
+    try:
+        return datetime.fromtimestamp(ts).date()
+    except (OSError, OverflowError, ValueError):
+        return None
+
+
+def stat_mtime_date(path: str) -> date | None:
+    try:
+        st = os.stat(path)
+        return datetime.fromtimestamp(st.st_mtime).date()
+    except (OSError, OverflowError, ValueError):
+        return None
+
+
+def earliest_date(*dates: date | None) -> date | None:
+    valid = [d for d in dates if d is not None]
+    return min(valid) if valid else None
+
+
+def is_protected_name(name: str) -> bool:
+    return any(p.search(name) for p in PROTECTED_PATTERNS)
+
+
+def safe_read_json(path: str) -> Any | None:
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def skill_frontmatter_chars(skill_dir: str) -> int:
+    """Estimate characters added to a session's skill list by this skill."""
+    md = os.path.join(skill_dir, "SKILL.md")
+    if not os.path.isfile(md):
+        return 0
+    try:
+        with open(md, "r", encoding="utf-8", errors="replace") as f:
+            txt = f.read(16384)
+    except OSError:
+        return 0
+    if txt.startswith("---"):
+        parts = txt.split("---", 2)
+        if len(parts) >= 3:
+            fm = parts[1].strip()
+            if fm:
+                return len(fm)
+    # No YAML frontmatter: approximate listing cost from first non-empty lines
+    lines = [ln.strip() for ln in txt.splitlines() if ln.strip()]
+    return min(len(" ".join(lines[:3])), 300) if lines else 0
+
+
+def file_char_len(path: str) -> int:
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return len(f.read())
+    except OSError:
+        return 0
+
+
+def chars_to_est_tokens(chars: int | float | None) -> int | None:
+    if chars is None or chars <= 0:
+        return None
+    return max(1, int(round(chars / 4.0)))
+
+
+def _strip_toml_comment(line: str) -> str:
+    in_quote: str | None = None
+    escaped = False
+    for idx, ch in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if in_quote:
+            if ch == "\\" and in_quote == '"':
+                escaped = True
+            elif ch == in_quote:
+                in_quote = None
+        else:
+            if ch in ('"', "'"):
+                in_quote = ch
+            elif ch == "#":
+                return line[:idx].strip()
+    return line.strip()
+
+
+def parse_codex_mcp_servers(config_toml: str) -> list[dict[str, Any]]:
+    """Extract enabled [mcp_servers.<name>] entries from Codex config.toml without reading secrets."""
+    if not os.path.isfile(config_toml):
+        return []
+    if tomllib is not None:
+        try:
+            with open(config_toml, "rb") as f:
+                data = tomllib.load(f)
+            mcp = data.get("mcp_servers")
+            if isinstance(mcp, dict):
+                out = []
+                for name, cfg in mcp.items():
+                    if not isinstance(name, str) or not name or "/" in name:
+                        continue
+                    enabled = True
+                    if isinstance(cfg, dict) and cfg.get("enabled") is False:
+                        enabled = False
+                    if enabled:
+                        out.append({"name": name, "enabled": True})
+                return out
+            return []
+        except Exception:
+            pass
+    servers: dict[str, dict[str, Any]] = {}
+    cur: str | None = None
+    try:
+        with open(config_toml, "r", encoding="utf-8", errors="replace") as f:
+            for raw in f:
+                line = _strip_toml_comment(raw)
+                if not line:
+                    continue
+                if line.startswith("[") and line.endswith("]"):
+                    sec = line[1:-1].strip()
+                    if sec.startswith("mcp_servers."):
+                        rest = sec[len("mcp_servers."):]
+                        if "." in rest and not (rest.startswith('"') and rest.endswith('"')):
+                            cur = None
+                        else:
+                            name = rest.strip('"').strip("'")
+                            if name and "/" not in name:
+                                cur = name
+                                servers.setdefault(name, {"name": name, "enabled": True})
+                            else:
+                                cur = None
+                    else:
+                        cur = None
+                elif cur is not None and "=" in line:
+                    k, v = line.split("=", 1)
+                    if k.strip() == "enabled":
+                        val = v.strip().lower()
+                        if val == "false":
+                            servers[cur]["enabled"] = False
+                        elif val == "true":
+                            servers[cur]["enabled"] = True
+    except OSError:
+        return []
+    return [s for s in servers.values() if s["enabled"]]
+
+
+def resolve_paths(env: dict[str, str], data_dir_override: str | None = None) -> dict[str, str]:
+    home = env.get("HOME") or os.path.expanduser("~")
+    xdg_config = env.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
+    data_dir = data_dir_override or env.get("DATA_DIR") or os.path.join(home, ".local", "share", "agent-monitor")
+    claude_dir = env.get("CLAUDE_CONFIG_DIR") or os.path.join(home, ".claude")
+    codex_dir = env.get("CODEX_HOME") or os.path.join(home, ".codex")
+    gemini_dir = env.get("GEMINI_DIR") or os.path.join(home, ".gemini")
+    agy_dir = env.get("ANTIGRAVITY_CLI_DIR") or os.path.join(gemini_dir, "antigravity-cli")
+    agents_dir = os.path.join(home, ".agents")
+
+    # Claude's user-level state/MCP config lives at $CLAUDE_CONFIG_DIR/.claude.json when overridden,
+    # else ~/.claude.json. Check both so isolated test homes and custom CLAUDE_CONFIG_DIR both work.
+    claude_json = os.path.join(claude_dir, ".claude.json")
+    if not os.path.isfile(claude_json):
+        claude_json = os.path.join(home, ".claude.json")
+
+    return {
+        "home": home,
+        "xdg_config": xdg_config,
+        "agent_monitor_config": os.path.join(xdg_config, "agent-monitor"),
+        "data_dir": data_dir,
+        "tune_up_dir": os.path.join(data_dir, "tune-up"),
+        "scorecard": os.path.join(data_dir, "scorecard.md"),
+        "agents_dir": agents_dir,
+        "claude_dir": claude_dir,
+        "claude_json": claude_json,
+        "codex_dir": codex_dir,
+        "gemini_dir": gemini_dir,
+        "agy_dir": agy_dir,
+    }
+
+
+class Item:
+    def __init__(
+        self,
+        item_id: str,
+        name: str,
+        kind: str,
+        clis: set[str],
+        installed_at: date | None = None,
+        disk_chars: int = 0,
+        measurable: bool = True,
+        protected: bool = False,
+        scope: str = "global",
+        aliases: set[str] | None = None,
+        mcp_aliases: set[str] | None = None,
+        has_hooks: bool = False,
+        install_path: str = "",
+    ) -> None:
+        self.id = item_id
+        self.name = name
+        self.kind = kind  # skill | plugin | connector | rule
+        self.clis = set(clis)
+        self.installed_at = installed_at
+        self.disk_chars = disk_chars
+        self.measurable = measurable
+        self.protected = protected or is_protected_name(name)
+        self.scope = scope  # global | project
+        self.aliases = set(aliases or ())
+        self.mcp_aliases = set(mcp_aliases or ())
+        self.has_hooks = has_hooks
+        self.install_path = install_path
+
+        # Runtime measurements populated from logs
+        self.earliest_log_date: date | None = None
+        self.uses_by_cli: dict[str, int] = defaultdict(int)
+        self.sessions_used_by_cli: dict[str, int] = defaultdict(int)
+        self.loaded_sessions_by_cli: dict[str, int] = defaultdict(int)
+        self.logged_char_samples: list[int] = []
+        self.hook_char_samples: list[int] = []
+
+
+def discover_inventory(paths: dict[str, str]) -> dict[str, Item]:
+    """Discover all locally installed skills, plugins, connectors, and rules.
+    Only names from installed configs/directories enter this inventory (Decision 7).
+    """
+    items: dict[str, Item] = {}
+
+    def add_or_merge_skill(
+        name: str,
+        skill_dir: str,
+        clis: set[str],
+        lock_dates: dict[str, date],
+    ) -> None:
+        item_id = f"skill:{name}"
+        d_install = earliest_date(
+            lock_dates.get(name),
+            stat_birth_or_mtime_date(skill_dir, follow_symlinks=False),
+            stat_birth_or_mtime_date(os.path.join(skill_dir, "SKILL.md"), follow_symlinks=True),
+        )
+        chars = skill_frontmatter_chars(skill_dir)
+        if item_id in items:
+            it = items[item_id]
+            it.clis.update(clis)
+            it.installed_at = earliest_date(it.installed_at, d_install)
+            if chars > it.disk_chars:
+                it.disk_chars = chars
+        else:
+            items[item_id] = Item(
+                item_id=item_id,
+                name=name,
+                kind="skill",
+                clis=clis,
+                installed_at=d_install,
+                disk_chars=chars,
+                measurable=True,
+                aliases={name},
+            )
+
+    # Lockfile install dates for ~/.agents/skills
+    lock_dates: dict[str, date] = {}
+    lock_data = safe_read_json(os.path.join(paths["agents_dir"], ".skill-lock.json"))
+    if isinstance(lock_data, dict) and isinstance(lock_data.get("skills"), dict):
+        for sname, sinfo in lock_data["skills"].items():
+            if isinstance(sinfo, dict):
+                dt = parse_iso_date(sinfo.get("installedAt"))
+                if dt:
+                    lock_dates[sname] = dt
+
+    # 1. Skills: shared (~/.agents/skills) -> loaded by codex and agy
+    def scan_skills_dir(directory: str, clis: set[str], skip_names: set[str] | None = None) -> None:
+        if not os.path.isdir(directory):
+            return
+        skip = skip_names or set()
+        try:
+            entries = sorted(os.listdir(directory))
+        except OSError:
+            return
+        for entry in entries:
+            if entry.startswith(".") or entry.endswith(".bak") or entry in skip:
+                continue
+            full = os.path.join(directory, entry)
+            if os.path.isdir(full) and os.path.isfile(os.path.join(full, "SKILL.md")):
+                add_or_merge_skill(entry, full, clis, lock_dates)
+
+    scan_skills_dir(os.path.join(paths["agents_dir"], "skills"), {"codex", "agy"})
+    scan_skills_dir(os.path.join(paths["claude_dir"], "skills"), {"claude"}, skip_names={"synced"})
+    scan_skills_dir(os.path.join(paths["codex_dir"], "skills"), {"codex"}, skip_names={".system"})
+    scan_skills_dir(os.path.join(paths["agy_dir"], "skills"), {"agy"})
+
+    # 1b. Claude synced skills (~/.claude/skills/synced/*/) grouped as one pack
+    synced_skills_root = os.path.join(paths["claude_dir"], "skills", "synced")
+    if os.path.isdir(synced_skills_root):
+        try:
+            buckets = sorted(os.listdir(synced_skills_root))
+        except OSError:
+            buckets = []
+        member_aliases: set[str] = set()
+        total_fm = 0
+        synced_dates: list[date | None] = []
+        for b in buckets:
+            if b.startswith("."):
+                continue
+            bp = os.path.join(synced_skills_root, b)
+            if not os.path.isdir(bp):
+                continue
+            mdata = safe_read_json(os.path.join(bp, "manifest.json"))
+            if isinstance(mdata, dict):
+                synced_dates.append(parse_iso_date(mdata.get("lastUpdated")))
+            try:
+                sub_entries = sorted(os.listdir(bp))
+            except OSError:
+                continue
+            for se in sub_entries:
+                if se.startswith("."):
+                    continue
+                sp = os.path.join(bp, se)
+                if os.path.isdir(sp) and os.path.isfile(os.path.join(sp, "SKILL.md")):
+                    member_aliases.add(f"anthropic-skills:{se}")
+                    member_aliases.add(se)
+                    total_fm += skill_frontmatter_chars(sp)
+                    synced_dates.append(stat_birth_or_mtime_date(sp))
+        if member_aliases:
+            items["plugin:anthropic-skills"] = Item(
+                item_id="plugin:anthropic-skills",
+                name="anthropic-skills",
+                kind="plugin",
+                clis={"claude"},
+                installed_at=earliest_date(*synced_dates),
+                disk_chars=total_fm,
+                measurable=True,
+                aliases=member_aliases,
+            )
+
+    # 2. Claude plugins (installed_plugins.json + enabledPlugins in settings.json)
+    claude_settings = safe_read_json(os.path.join(paths["claude_dir"], "settings.json"))
+    enabled_plugins: dict[str, bool] = {}
+    if isinstance(claude_settings, dict) and isinstance(claude_settings.get("enabledPlugins"), dict):
+        for k, v in claude_settings["enabledPlugins"].items():
+            if isinstance(k, str):
+                enabled_plugins[k] = bool(v)
+
+    inst_plugins = safe_read_json(os.path.join(paths["claude_dir"], "plugins", "installed_plugins.json"))
+    if isinstance(inst_plugins, dict) and isinstance(inst_plugins.get("plugins"), dict):
+        for pid, entries in inst_plugins["plugins"].items():
+            if not isinstance(pid, str):
+                continue
+            if pid in enabled_plugins and not enabled_plugins[pid]:
+                continue
+            entry = entries[0] if isinstance(entries, list) and entries and isinstance(entries[0], dict) else {}
+            inst_date = parse_iso_date(entry.get("installedAt"))
+            install_path = entry.get("installPath") if isinstance(entry.get("installPath"), str) else ""
+            short = pid.split("@", 1)[0]
+            aliases: set[str] = {pid, short}
+            mcp_aliases: set[str] = set()
+            disk_chars = 0
+            has_callable = False
+            has_hooks = False
+
+            if install_path and os.path.isdir(install_path):
+                inst_date = earliest_date(inst_date, stat_birth_or_mtime_date(install_path))
+                sk_dir = os.path.join(install_path, "skills")
+                if os.path.isdir(sk_dir):
+                    try:
+                        for sn in sorted(os.listdir(sk_dir)):
+                            sp = os.path.join(sk_dir, sn)
+                            if os.path.isdir(sp) and os.path.isfile(os.path.join(sp, "SKILL.md")):
+                                has_callable = True
+                                aliases.add(f"{short}:{sn}")
+                                aliases.add(sn)
+                                disk_chars += skill_frontmatter_chars(sp)
+                    except OSError:
+                        pass
+                cmd_dir = os.path.join(install_path, "commands")
+                if os.path.isdir(cmd_dir):
+                    try:
+                        for fn in sorted(os.listdir(cmd_dir)):
+                            if fn.startswith("."):
+                                continue
+                            stem = os.path.splitext(fn)[0]
+                            has_callable = True
+                            aliases.add(f"{short}:{stem}")
+                            aliases.add(stem)
+                    except OSError:
+                        pass
+                hooks_dir = os.path.join(install_path, "hooks")
+                if os.path.isdir(hooks_dir):
+                    has_hooks = True
+                mcp_json = safe_read_json(os.path.join(install_path, ".mcp.json"))
+                if isinstance(mcp_json, dict) and isinstance(mcp_json.get("mcpServers"), dict):
+                    for ms in mcp_json["mcpServers"].keys():
+                        if isinstance(ms, str):
+                            has_callable = True
+                            mcp_aliases.add(f"plugin_{short}_{ms}")
+                            mcp_aliases.add(f"plugin:{short}:{ms}")
+                            mcp_aliases.add(ms)
+
+            # Only plugins with observable skills, commands, or MCP servers are measurable.
+            measurable = has_callable
+            items[f"plugin:{pid}"] = Item(
+                item_id=f"plugin:{pid}",
+                name=pid,
+                kind="plugin",
+                clis={"claude"},
+                installed_at=inst_date,
+                disk_chars=disk_chars,
+                measurable=measurable,
+                aliases=aliases,
+                mcp_aliases=mcp_aliases,
+                has_hooks=has_hooks,
+                install_path=install_path,
+            )
+
+    # 2b. Claude synced plugins (~/.claude/plugins/synced/*/manifest.json)
+    synced_plugins_root = os.path.join(paths["claude_dir"], "plugins", "synced")
+    if os.path.isdir(synced_plugins_root):
+        for mpath in sorted(glob.glob(os.path.join(glob.escape(synced_plugins_root), "*", "manifest.json"))):
+            mdata = safe_read_json(mpath)
+            bdir = os.path.dirname(mpath)
+            plist = mdata.get("plugins") if isinstance(mdata, dict) else None
+            if not isinstance(plist, list):
+                continue
+            for pentry in plist:
+                if not isinstance(pentry, dict):
+                    continue
+                folder_id = pentry.get("name") or pentry.get("pluginId")
+                if not isinstance(folder_id, str):
+                    continue
+                pdir = os.path.join(bdir, folder_id)
+                if not os.path.isdir(pdir):
+                    continue
+                pj = safe_read_json(os.path.join(pdir, ".claude-plugin", "plugin.json")) or safe_read_json(os.path.join(pdir, "plugin.json"))
+                pname = pj.get("name") if isinstance(pj, dict) and isinstance(pj.get("name"), str) else folder_id
+                inst_date = earliest_date(parse_iso_date(pentry.get("createdAt")), stat_birth_or_mtime_date(pdir))
+                aliases = {pname}
+                mcp_aliases = set()
+                disk_chars = 0
+                has_callable = False
+                sk_dir = os.path.join(pdir, "skills")
+                if os.path.isdir(sk_dir):
+                    try:
+                        for sn in sorted(os.listdir(sk_dir)):
+                            sp = os.path.join(sk_dir, sn)
+                            if os.path.isdir(sp) and os.path.isfile(os.path.join(sp, "SKILL.md")):
+                                has_callable = True
+                                aliases.add(f"{pname}:{sn}")
+                                disk_chars += skill_frontmatter_chars(sp)
+                    except OSError:
+                        pass
+                mcp_json = safe_read_json(os.path.join(pdir, ".mcp.json"))
+                if isinstance(mcp_json, dict) and isinstance(mcp_json.get("mcpServers"), dict):
+                    for ms in mcp_json["mcpServers"].keys():
+                        if isinstance(ms, str):
+                            has_callable = True
+                            slug = re.sub(r"[^A-Za-z0-9_-]+", "_", ms.lower())
+                            mcp_aliases.add(f"plugin_{pname}_{slug}")
+                            mcp_aliases.add(f"plugin:{pname}:{ms}")
+                items[f"plugin:{pname}"] = Item(
+                    item_id=f"plugin:{pname}",
+                    name=pname,
+                    kind="plugin",
+                    clis={"claude"},
+                    installed_at=inst_date,
+                    disk_chars=disk_chars,
+                    measurable=has_callable,
+                    aliases=aliases,
+                    mcp_aliases=mcp_aliases,
+                )
+
+    # 2c. Antigravity plugins (~/.gemini/config/config.json)
+    gemini_cfg = safe_read_json(os.path.join(paths["gemini_dir"], "config", "config.json"))
+    if isinstance(gemini_cfg, dict) and isinstance(gemini_cfg.get("plugins"), dict):
+        cfg_date = stat_birth_or_mtime_date(os.path.join(paths["gemini_dir"], "config", "config.json"))
+        for pname, pval in gemini_cfg["plugins"].items():
+            if not isinstance(pname, str):
+                continue
+            if isinstance(pval, dict) and pval.get("enabled") is False:
+                continue
+            item_id = f"plugin:{pname}"
+            if item_id in items and items[item_id].measurable:
+                item_id = f"plugin:agy:{pname}"
+            if item_id in items:
+                items[item_id].clis.add("agy")
+            else:
+                # Built-in/config plugins without observable skill/tool calls cannot be measured
+                items[item_id] = Item(
+                    item_id=item_id,
+                    name=pname,
+                    kind="plugin",
+                    clis={"agy"},
+                    installed_at=cfg_date,
+                    disk_chars=0,
+                    measurable=False,
+                    aliases={pname},
+                )
+
+    # 3. Connectors (MCP servers)
+    def add_or_merge_connector(
+        name: str,
+        cli: str,
+        inst_date: date | None,
+        scope: str = "global",
+    ) -> None:
+        item_id = f"connector:{name}"
+        if item_id in items:
+            it = items[item_id]
+            it.clis.add(cli)
+            it.installed_at = earliest_date(it.installed_at, inst_date)
+            if scope == "global":
+                it.scope = "global"
+        else:
+            items[item_id] = Item(
+                item_id=item_id,
+                name=name,
+                kind="connector",
+                clis={cli},
+                installed_at=inst_date,
+                disk_chars=0,
+                measurable=True,
+                scope=scope,
+                mcp_aliases={name},
+            )
+
+    # Claude connectors: ~/.claude.json (global + projects[*].mcpServers) and settings.json
+    claude_json_data = safe_read_json(paths["claude_json"])
+    cj_date = stat_mtime_date(paths["claude_json"])
+    if isinstance(claude_json_data, dict):
+        if isinstance(claude_json_data.get("mcpServers"), dict):
+            for sname in sorted(claude_json_data["mcpServers"].keys()):
+                if isinstance(sname, str) and sname and "/" not in sname:
+                    add_or_merge_connector(sname, "claude", cj_date, scope="global")
+        if isinstance(claude_json_data.get("projects"), dict):
+            for proj_val in claude_json_data["projects"].values():
+                if isinstance(proj_val, dict) and isinstance(proj_val.get("mcpServers"), dict):
+                    for sname in sorted(proj_val["mcpServers"].keys()):
+                        if isinstance(sname, str) and sname and "/" not in sname:
+                            add_or_merge_connector(sname, "claude", cj_date, scope="project")
+
+    if isinstance(claude_settings, dict) and isinstance(claude_settings.get("mcpServers"), dict):
+        cs_date = stat_mtime_date(os.path.join(paths["claude_dir"], "settings.json"))
+        for sname in sorted(claude_settings["mcpServers"].keys()):
+            if isinstance(sname, str) and sname and "/" not in sname:
+                add_or_merge_connector(sname, "claude", cs_date, scope="global")
+
+    # Codex connectors: ~/.codex/config.toml
+    codex_toml = os.path.join(paths["codex_dir"], "config.toml")
+    ct_date = stat_mtime_date(codex_toml)
+    for srv in parse_codex_mcp_servers(codex_toml):
+        add_or_merge_connector(srv["name"], "codex", ct_date, scope="global")
+
+    # Antigravity connectors: ~/.gemini/config/mcp_config.json and ~/.gemini/antigravity-cli/mcp_config.json
+    for mcp_cfg_path in (
+        os.path.join(paths["gemini_dir"], "config", "mcp_config.json"),
+        os.path.join(paths["agy_dir"], "mcp_config.json"),
+    ):
+        mdata = safe_read_json(mcp_cfg_path)
+        mdate = stat_mtime_date(mcp_cfg_path)
+        if isinstance(mdata, dict) and isinstance(mdata.get("mcpServers"), dict):
+            for sname, sval in sorted(mdata["mcpServers"].items()):
+                if not isinstance(sname, str) or not sname or "/" in sname:
+                    continue
+                if isinstance(sval, dict) and sval.get("disabled") is True:
+                    continue
+                add_or_merge_connector(sname, "agy", mdate, scope="global")
+
+    # 4. Passive instruction & rule files (always "can't measure", never shortlisted)
+    rule_specs = [
+        ("AGENTS.md", os.path.join(paths["agents_dir"], "AGENTS.md"), {"claude", "codex", "agy"}, False),
+        ("CLAUDE.md", os.path.join(paths["claude_dir"], "CLAUDE.md"), {"claude"}, False),
+        ("codex/AGENTS.md", os.path.join(paths["codex_dir"], "AGENTS.md"), {"codex"}, False),
+        ("GEMINI.md", os.path.join(paths["gemini_dir"], "GEMINI.md"), {"agy"}, False),
+        ("agent-monitor/rules.md", os.path.join(paths["agent_monitor_config"], "rules.md"), {"claude", "codex", "agy"}, False),
+    ]
+    seen_real_rules: set[str] = set()
+    for label, rpath, rclis, prot in rule_specs:
+        if not os.path.isfile(rpath):
+            continue
+        real = os.path.realpath(rpath)
+        if real in seen_real_rules:
+            # Symlinked to AGENTS.md — merge CLI coverage into existing rule entry
+            for it in items.values():
+                if it.kind == "rule" and getattr(it, "_realpath", None) == real:
+                    it.clis.update(rclis)
+            continue
+        seen_real_rules.add(real)
+        it = Item(
+            item_id=f"rule:{label}",
+            name=label,
+            kind="rule",
+            clis=rclis,
+            installed_at=stat_birth_or_mtime_date(rpath),
+            disk_chars=file_char_len(rpath),
+            measurable=False,
+            protected=prot or is_protected_name(label),
+        )
+        it._realpath = real  # type: ignore[attr-defined]
+        items[it.id] = it
+
+    # ~/.claude/rules/*.md
+    claude_rules_dir = os.path.join(paths["claude_dir"], "rules")
+    if os.path.isdir(claude_rules_dir):
+        try:
+            for fn in sorted(os.listdir(claude_rules_dir)):
+                if fn.startswith(".") or not fn.endswith(".md"):
+                    continue
+                fp = os.path.join(claude_rules_dir, fn)
+                if os.path.isfile(fp):
+                    label = f"claude/rules/{fn}"
+                    items[f"rule:{label}"] = Item(
+                        item_id=f"rule:{label}",
+                        name=label,
+                        kind="rule",
+                        clis={"claude"},
+                        installed_at=stat_birth_or_mtime_date(fp),
+                        disk_chars=file_char_len(fp),
+                        measurable=False,
+                        protected=is_protected_name(fn),
+                    )
+        except OSError:
+            pass
+
+    # ~/.codex/rules/*.rules (permission rules — always protected and "can't measure")
+    codex_rules_dir = os.path.join(paths["codex_dir"], "rules")
+    if os.path.isdir(codex_rules_dir):
+        try:
+            for fn in sorted(os.listdir(codex_rules_dir)):
+                if fn.startswith(".") or not fn.endswith(".rules"):
+                    continue
+                fp = os.path.join(codex_rules_dir, fn)
+                if os.path.isfile(fp):
+                    label = f"codex/rules/{fn}"
+                    items[f"rule:{label}"] = Item(
+                        item_id=f"rule:{label}",
+                        name=label,
+                        kind="rule",
+                        clis={"codex"},
+                        installed_at=stat_birth_or_mtime_date(fp),
+                        disk_chars=file_char_len(fp),
+                        measurable=False,
+                        protected=True,
+                    )
+        except OSError:
+            pass
+
+    return items
+
+
+def build_lookup_maps(items: dict[str, Item]) -> tuple[dict[str, list[Item]], dict[str, list[Item]], dict[str, list[Item]]]:
+    """Build allowlist maps: skill/cmd alias -> items, mcp server -> items, plugin short -> item."""
+    skill_map: dict[str, list[Item]] = defaultdict(list)
+    mcp_map: dict[str, list[Item]] = defaultdict(list)
+    plugin_short_map: dict[str, list[Item]] = defaultdict(list)
+
+    for it in items.values():
+        if it.kind in ("skill", "plugin"):
+            for al in it.aliases:
+                skill_map[al].append(it)
+            if it.kind == "plugin":
+                short = it.name.split("@", 1)[0]
+                plugin_short_map[short].append(it)
+        if it.kind in ("connector", "plugin"):
+            for mal in it.mcp_aliases:
+                mcp_map[mal].append(it)
+    return skill_map, mcp_map, plugin_short_map
+
+
+def match_skill_targets(raw_name: str, cli: str, skill_map: dict[str, list[Item]]) -> list[Item]:
+    """Resolve a raw skill/command name from a log to items installed for this CLI (else empty -> 'other')."""
+    if not raw_name:
+        return []
+    candidates = skill_map.get(raw_name)
+    if not candidates and ":" in raw_name:
+        _, suffix = raw_name.split(":", 1)
+        candidates = skill_map.get(suffix)
+    if not candidates:
+        return []
+    in_cli = [it for it in candidates if cli in it.clis]
+    if not in_cli:
+        return []
+    # Prefer standalone skills over plugin bare aliases when both match a bare name
+    if ":" not in raw_name:
+        skills_only = [it for it in in_cli if it.kind == "skill"]
+        if skills_only:
+            return skills_only
+    return in_cli
+
+
+def match_mcp_targets(raw_server: str, cli: str, mcp_map: dict[str, list[Item]]) -> list[Item]:
+    if not raw_server:
+        return []
+    candidates = mcp_map.get(raw_server)
+    if not candidates:
+        return []
+    return [it for it in candidates if cli in it.clis]
+
+
+def scan_claude(
+    paths: dict[str, str],
+    items: dict[str, Item],
+    skill_map: dict[str, list[Item]],
+    mcp_map: dict[str, list[Item]],
+    plugin_short_map: dict[str, list[Item]],
+    now_date: date,
+) -> dict[str, Any]:
+    """Stream Claude Code session logs (~/.claude/projects/*/*.jsonl)."""
+    projects_dir = os.path.join(paths["claude_dir"], "projects")
+    if not os.path.isdir(projects_dir) or not os.access(projects_dir, os.R_OK):
+        return {
+            "cli": "claude",
+            "status": "not measured",
+            "reason": "missing or unreadable log folder",
+            "sessions": 0,
+            "first_date": None,
+            "last_date": None,
+            "coverage_days": 0,
+            "median_first_request_tokens": None,
+            "other_calls": 0,
+            "corrupt_lines": 0,
+            "duplicate_records": 0,
+        }
+
+    files = sorted(glob.glob(os.path.join(glob.escape(projects_dir), "*", "*.jsonl")))
+    skill_md_re, skill_dir_re = build_skill_path_regexes(paths)
+    sessions = 0
+    min_date: date | None = None
+    max_date: date | None = None
+    first_req_totals: list[int] = []
+    other_calls = 0
+    corrupt_lines = 0
+    duplicate_records = 0
+    any_skill_listing_seen = False
+    any_mcp_delta_seen = False
+
+    for fpath in files:
+        if not os.access(fpath, os.R_OK):
+            continue
+        seen_uuids: set[str] = set()
+        seen_tool_ids: set[str] = set()
+        seen_cmd_keys: set[tuple[str, str]] = set()
+        seen_deferred_tools: set[str] = set()
+        seen_mcp_instr_servers: set[str] = set()
+        session_items_used: set[str] = set()
+        session_items_loaded: set[str] = set()
+        session_skill_chars: dict[str, int] = defaultdict(int)
+        session_mcp_chars: dict[str, int] = defaultdict(int)
+        session_hook_chars: dict[str, int] = defaultdict(int)
+        session_date: date | None = None
+        has_valid_record = False
+        got_first_usage = False
+
+        try:
+            with open(fpath, "r", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if not line.strip():
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except ValueError:
+                        corrupt_lines += 1
+                        continue
+                    if not isinstance(obj, dict):
+                        corrupt_lines += 1
+                        continue
+
+                    has_valid_record = True
+                    ts = parse_plausible_log_date(obj.get("timestamp"), now_date)
+                    if ts is not None:
+                        if session_date is None or ts < session_date:
+                            session_date = ts
+                        if min_date is None or ts < min_date:
+                            min_date = ts
+                        if max_date is None or ts > max_date:
+                            max_date = ts
+
+                    # Deduplicate identical record UUIDs
+                    uid = obj.get("uuid")
+                    if isinstance(uid, str) and uid:
+                        if uid in seen_uuids:
+                            duplicate_records += 1
+                            continue
+                        seen_uuids.add(uid)
+
+                    rtype = obj.get("type")
+
+                    # Attachment metadata: loaded skills, loaded MCP servers, SessionStart hook output
+                    if rtype == "attachment":
+                        att = obj.get("attachment")
+                        if isinstance(att, dict):
+                            atype = att.get("type")
+                            if atype == "skill_listing":
+                                any_skill_listing_seen = True
+                                names = att.get("names")
+                                content = att.get("content") or ""
+                                line_len_by_name: dict[str, int] = {}
+                                if isinstance(content, str) and content:
+                                    for cln in content.splitlines():
+                                        s = cln.lstrip("- ").strip()
+                                        if ": " in s:
+                                            k = s.split(": ", 1)[0].strip()
+                                            line_len_by_name[k] = len(cln) + 1
+                                        elif s.endswith(":"):
+                                            k = s[:-1].strip()
+                                            line_len_by_name[k] = len(cln) + 1
+                                        elif ":" in s:
+                                            k = s.rsplit(":", 1)[0].strip()
+                                            line_len_by_name[k] = len(cln) + 1
+                                if isinstance(names, list):
+                                    listing_chars: dict[str, int] = defaultdict(int)
+                                    for sn in names:
+                                        if not isinstance(sn, str):
+                                            continue
+                                        matched = match_skill_targets(sn, "claude", skill_map)
+                                        for it in matched:
+                                            session_items_loaded.add(it.id)
+                                            if sn in line_len_by_name:
+                                                listing_chars[it.id] += line_len_by_name[sn]
+                                    for iid, ch in listing_chars.items():
+                                        session_skill_chars[iid] = max(session_skill_chars[iid], ch)
+
+                            elif atype == "deferred_tools_delta":
+                                any_mcp_delta_seen = True
+                                added_names = att.get("addedNames") or []
+                                added_lines = att.get("addedLines") or []
+                                if isinstance(added_names, list):
+                                    for idx, tn in enumerate(added_names):
+                                        if not isinstance(tn, str) or not tn.startswith("mcp__"):
+                                            continue
+                                        if tn in seen_deferred_tools:
+                                            continue
+                                        seen_deferred_tools.add(tn)
+                                        m = MCP_PREFIX_RE.match(tn)
+                                        if not m:
+                                            continue
+                                        srv = m.group(1)
+                                        matched = match_mcp_targets(srv, "claude", mcp_map)
+                                        line_len = len(str(added_lines[idx])) + 1 if isinstance(added_lines, list) and idx < len(added_lines) else len(tn) + 1
+                                        for it in matched:
+                                            session_items_loaded.add(it.id)
+                                            session_mcp_chars[it.id] += line_len
+
+                            elif atype == "mcp_instructions_delta":
+                                any_mcp_delta_seen = True
+                                added_names = att.get("addedNames") or []
+                                added_blocks = att.get("addedBlocks") or []
+                                if isinstance(added_names, list):
+                                    for idx, srv in enumerate(added_names):
+                                        if not isinstance(srv, str) or srv in seen_mcp_instr_servers:
+                                            continue
+                                        seen_mcp_instr_servers.add(srv)
+                                        matched = match_mcp_targets(srv, "claude", mcp_map)
+                                        blen = len(str(added_blocks[idx])) if isinstance(added_blocks, list) and idx < len(added_blocks) else 0
+                                        for it in matched:
+                                            session_items_loaded.add(it.id)
+                                            session_mcp_chars[it.id] += blen
+
+                            elif atype == "hook_success":
+                                hname = att.get("hookName") or ""
+                                cmd = att.get("command") or ""
+                                stdout = att.get("stdout") or ""
+                                if isinstance(hname, str) and hname.startswith("SessionStart:startup") and isinstance(cmd, str) and isinstance(stdout, str) and len(stdout) > 0:
+                                    for short, plist in plugin_short_map.items():
+                                        seg_pat = re.compile(rf"(?:^|[/\\\s]){re.escape(short)}(?:[/\\\s]|$)")
+                                        for it in plist:
+                                            if "claude" not in it.clis:
+                                                continue
+                                            hit = bool(it.install_path and it.install_path in cmd) or bool(seg_pat.search(cmd))
+                                            if hit:
+                                                session_items_loaded.add(it.id)
+                                                session_hook_chars[it.id] = max(session_hook_chars[it.id], len(stdout))
+
+                    # Message content: usage, tool_use, slash commands
+                    msg = obj.get("message")
+                    if not isinstance(msg, dict):
+                        continue
+
+                    if not got_first_usage:
+                        usage = msg.get("usage")
+                        if isinstance(usage, dict):
+                            in_t = usage.get("input_tokens")
+                            cc_t = usage.get("cache_creation_input_tokens")
+                            cr_t = usage.get("cache_read_input_tokens")
+                            tot = (
+                                (in_t if isinstance(in_t, (int, float)) else 0)
+                                + (cc_t if isinstance(cc_t, (int, float)) else 0)
+                                + (cr_t if isinstance(cr_t, (int, float)) else 0)
+                            )
+                            if tot > 0:
+                                first_req_totals.append(int(tot))
+                                got_first_usage = True
+
+                    is_user_msg = rtype == "user" or msg.get("role") == "user"
+                    content = msg.get("content")
+                    if isinstance(content, str) and is_user_msg:
+                        for cm in CLAUDE_CMD_RE.finditer(content):
+                            cname = cm.group(1)
+                            ckey = (str(uid or ""), cname)
+                            if ckey in seen_cmd_keys:
+                                continue
+                            seen_cmd_keys.add(ckey)
+                            matched = match_skill_targets(cname, "claude", skill_map)
+                            if matched:
+                                for it in matched:
+                                    it.uses_by_cli["claude"] += 1
+                                    session_items_used.add(it.id)
+                            else:
+                                other_calls += 1
+                    elif isinstance(content, list):
+                        for blk in content:
+                            if not isinstance(blk, dict):
+                                continue
+                            btype = blk.get("type")
+                            if btype == "tool_use":
+                                tid = blk.get("id")
+                                if isinstance(tid, str) and tid:
+                                    if tid in seen_tool_ids:
+                                        duplicate_records += 1
+                                        continue
+                                    seen_tool_ids.add(tid)
+                                tname = blk.get("name") or ""
+                                inp = blk.get("input") if isinstance(blk.get("input"), dict) else {}
+
+                                # 1. Skill tool call
+                                if tname == "Skill":
+                                    sname = inp.get("skill") or inp.get("name")
+                                    if isinstance(sname, str) and sname:
+                                        matched = match_skill_targets(sname, "claude", skill_map)
+                                        if matched:
+                                            for it in matched:
+                                                it.uses_by_cli["claude"] += 1
+                                                session_items_used.add(it.id)
+                                        else:
+                                            other_calls += 1
+
+                                # 2. MCP connector call
+                                elif isinstance(tname, str) and tname.startswith("mcp__"):
+                                    m = MCP_PREFIX_RE.match(tname)
+                                    if m:
+                                        srv = m.group(1)
+                                        matched = match_mcp_targets(srv, "claude", mcp_map)
+                                        if matched:
+                                            for it in matched:
+                                                it.uses_by_cli["claude"] += 1
+                                                session_items_used.add(it.id)
+                                                session_items_loaded.add(it.id)
+                                        else:
+                                            other_calls += 1
+
+                                # 3. Skill used by reading its file (Read / read_file)
+                                elif tname in ("Read", "read_file"):
+                                    fp = inp.get("file_path") or inp.get("path") or ""
+                                    if isinstance(fp, str) and fp:
+                                        sm = skill_md_re.search(fp) or skill_dir_re.search(fp)
+                                        if sm:
+                                            sname = sm.group(1)
+                                            matched = match_skill_targets(sname, "claude", skill_map)
+                                            if matched:
+                                                for it in matched:
+                                                    it.uses_by_cli["claude"] += 1
+                                                    session_items_used.add(it.id)
+                                            else:
+                                                other_calls += 1
+
+                            elif btype == "text" and is_user_msg:
+                                txt = blk.get("text")
+                                if isinstance(txt, str) and "<command-name>" in txt:
+                                    for cm in CLAUDE_CMD_RE.finditer(txt):
+                                        cname = cm.group(1)
+                                        ckey = (str(uid or ""), cname)
+                                        if ckey in seen_cmd_keys:
+                                            continue
+                                        seen_cmd_keys.add(ckey)
+                                        matched = match_skill_targets(cname, "claude", skill_map)
+                                        if matched:
+                                            for it in matched:
+                                                it.uses_by_cli["claude"] += 1
+                                                session_items_used.add(it.id)
+                                        else:
+                                            other_calls += 1
+        except OSError:
+            continue
+
+        if has_valid_record:
+            sessions += 1
+            for iid in session_items_used:
+                items[iid].sessions_used_by_cli["claude"] += 1
+            for iid in session_items_loaded:
+                items[iid].loaded_sessions_by_cli["claude"] += 1
+            if session_date is not None:
+                for iid in session_items_used | session_items_loaded:
+                    items[iid].earliest_log_date = earliest_date(items[iid].earliest_log_date, session_date)
+            for iid in set(session_skill_chars) | set(session_mcp_chars):
+                ch = session_skill_chars.get(iid, 0) + session_mcp_chars.get(iid, 0)
+                if ch > 0:
+                    items[iid].logged_char_samples.append(ch)
+            for iid, ch in session_hook_chars.items():
+                if ch > 0:
+                    items[iid].hook_char_samples.append(ch)
+
+    # Fallback for logs/fixtures without attachment snapshots: global Claude items load in every Claude session.
+    if sessions > 0:
+        for it in items.values():
+            if "claude" not in it.clis or it.scope != "global":
+                continue
+            if it.kind in ("skill", "plugin") and not any_skill_listing_seen:
+                it.loaded_sessions_by_cli["claude"] = sessions
+            elif it.kind == "connector" and not any_mcp_delta_seen:
+                it.loaded_sessions_by_cli["claude"] = sessions
+            elif it.kind == "rule":
+                it.loaded_sessions_by_cli["claude"] = sessions
+
+    cov_days = (max_date - min_date).days if (min_date and max_date) else 0
+    return {
+        "cli": "claude",
+        "status": "ok",
+        "sessions": sessions,
+        "first_date": min_date.isoformat() if min_date else None,
+        "last_date": max_date.isoformat() if max_date else None,
+        "coverage_days": cov_days,
+        "median_first_request_tokens": int(statistics.median(first_req_totals)) if first_req_totals else None,
+        "other_calls": other_calls,
+        "corrupt_lines": corrupt_lines,
+        "duplicate_records": duplicate_records,
+    }
+
+
+def scan_codex(
+    paths: dict[str, str],
+    items: dict[str, Item],
+    skill_map: dict[str, list[Item]],
+    mcp_map: dict[str, list[Item]],
+    now_date: date,
+) -> dict[str, Any]:
+    """Stream Codex rollout logs (~/.codex/sessions/*/*/*/rollout-*.jsonl and archived_sessions)."""
+    sessions_dir = os.path.join(paths["codex_dir"], "sessions")
+    if not os.path.isdir(sessions_dir) or not os.access(sessions_dir, os.R_OK):
+        return {
+            "cli": "codex",
+            "status": "not measured",
+            "reason": "missing or unreadable log folder",
+            "sessions": 0,
+            "first_date": None,
+            "last_date": None,
+            "coverage_days": 0,
+            "median_first_request_tokens": None,
+            "other_calls": 0,
+            "corrupt_lines": 0,
+            "duplicate_records": 0,
+        }
+
+    files = sorted(glob.glob(os.path.join(glob.escape(sessions_dir), "*", "*", "*", "rollout-*.jsonl")))
+    # Also support flat rollout-*.jsonl directly under sessions_dir (handy for fixtures)
+    files.extend(sorted(glob.glob(os.path.join(glob.escape(sessions_dir), "rollout-*.jsonl"))))
+    archived_dir = os.path.join(paths["codex_dir"], "archived_sessions")
+    if os.path.isdir(archived_dir) and os.access(archived_dir, os.R_OK):
+        files.extend(sorted(glob.glob(os.path.join(glob.escape(archived_dir), "*.jsonl"))))
+    files = list(dict.fromkeys(files))
+    skill_md_re, _ = build_skill_path_regexes(paths)
+
+    sessions = 0
+    min_date: date | None = None
+    max_date: date | None = None
+    first_req_totals: list[int] = []
+    other_calls = 0
+    corrupt_lines = 0
+    duplicate_records = 0
+
+    for fpath in files:
+        if not os.access(fpath, os.R_OK):
+            continue
+        seen_call_ids: set[str] = set()
+        session_items_used: set[str] = set()
+        session_date: date | None = None
+        has_valid_record = False
+        got_first_usage = False
+
+        try:
+            with open(fpath, "r", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if not line.strip():
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except ValueError:
+                        corrupt_lines += 1
+                        continue
+                    if not isinstance(obj, dict):
+                        corrupt_lines += 1
+                        continue
+
+                    has_valid_record = True
+                    ts = parse_plausible_log_date(obj.get("timestamp"), now_date)
+                    if ts is not None:
+                        if session_date is None or ts < session_date:
+                            session_date = ts
+                        if min_date is None or ts < min_date:
+                            min_date = ts
+                        if max_date is None or ts > max_date:
+                            max_date = ts
+
+                    payload = obj.get("payload")
+                    if not isinstance(payload, dict):
+                        continue
+                    ptype = payload.get("type")
+
+                    # First request token count
+                    if not got_first_usage and ptype == "token_count":
+                        info = payload.get("info")
+                        if isinstance(info, dict):
+                            usage = info.get("last_token_usage") or info.get("total_token_usage")
+                            if isinstance(usage, dict):
+                                inp = usage.get("input_tokens") or 0
+                                if isinstance(inp, (int, float)) and inp > 0:
+                                    first_req_totals.append(int(inp))
+                                    got_first_usage = True
+
+                    # Tool calls: function_call, custom_tool_call, mcp_tool_call
+                    if ptype in ("function_call", "custom_tool_call", "mcp_tool_call"):
+                        cid = payload.get("call_id") or payload.get("id")
+                        if isinstance(cid, str) and cid:
+                            if cid in seen_call_ids:
+                                duplicate_records += 1
+                                continue
+                            seen_call_ids.add(cid)
+
+                        tname = payload.get("name") or payload.get("tool_name") or ""
+                        # 1. MCP tool call
+                        if ptype == "mcp_tool_call":
+                            srv = payload.get("server") or ""
+                            if not srv and isinstance(tname, str) and tname.startswith("mcp__"):
+                                m = MCP_PREFIX_RE.match(tname)
+                                srv = m.group(1) if m else ""
+                            if isinstance(srv, str) and srv:
+                                matched = match_mcp_targets(srv, "codex", mcp_map)
+                                if matched:
+                                    for it in matched:
+                                        it.uses_by_cli["codex"] += 1
+                                        session_items_used.add(it.id)
+                                        if session_date:
+                                            it.earliest_log_date = earliest_date(it.earliest_log_date, session_date)
+                                else:
+                                    other_calls += 1
+                        elif isinstance(tname, str) and tname.startswith("mcp__"):
+                            m = MCP_PREFIX_RE.match(tname)
+                            if m:
+                                srv = m.group(1)
+                                matched = match_mcp_targets(srv, "codex", mcp_map)
+                                if matched:
+                                    for it in matched:
+                                        it.uses_by_cli["codex"] += 1
+                                        session_items_used.add(it.id)
+                                        if session_date:
+                                            it.earliest_log_date = earliest_date(it.earliest_log_date, session_date)
+                                else:
+                                    other_calls += 1
+
+                        # 2. Skill file read via exec / shell / read_file
+                        args_raw = payload.get("arguments") or payload.get("input") or ""
+                        args_str = args_raw if isinstance(args_raw, str) else json.dumps(args_raw)
+                        if "SKILL.md" in args_str:
+                            matched_in_call: set[str] = set()
+                            for sm in skill_md_re.finditer(args_str):
+                                sname = sm.group(1)
+                                if sname in matched_in_call:
+                                    continue
+                                matched_in_call.add(sname)
+                                matched = match_skill_targets(sname, "codex", skill_map)
+                                if matched:
+                                    for it in matched:
+                                        it.uses_by_cli["codex"] += 1
+                                        session_items_used.add(it.id)
+                                        if session_date:
+                                            it.earliest_log_date = earliest_date(it.earliest_log_date, session_date)
+                                else:
+                                    other_calls += 1
+
+        except OSError:
+            continue
+
+        if has_valid_record:
+            sessions += 1
+            for iid in session_items_used:
+                items[iid].sessions_used_by_cli["codex"] += 1
+                if session_date is not None:
+                    items[iid].earliest_log_date = earliest_date(items[iid].earliest_log_date, session_date)
+
+    if sessions > 0:
+        for it in items.values():
+            if "codex" in it.clis and it.scope == "global":
+                it.loaded_sessions_by_cli["codex"] = sessions
+
+    cov_days = (max_date - min_date).days if (min_date and max_date) else 0
+    return {
+        "cli": "codex",
+        "status": "ok",
+        "sessions": sessions,
+        "first_date": min_date.isoformat() if min_date else None,
+        "last_date": max_date.isoformat() if max_date else None,
+        "coverage_days": cov_days,
+        "median_first_request_tokens": int(statistics.median(first_req_totals)) if first_req_totals else None,
+        "other_calls": other_calls,
+        "corrupt_lines": corrupt_lines,
+        "duplicate_records": duplicate_records,
+    }
+
+
+def scan_antigravity(
+    paths: dict[str, str],
+    items: dict[str, Item],
+    skill_map: dict[str, list[Item]],
+    mcp_map: dict[str, list[Item]],
+    now_date: date,
+) -> dict[str, Any]:
+    """Stream Antigravity transcripts (~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl)."""
+    brain_dir = os.path.join(paths["agy_dir"], "brain")
+    if not os.path.isdir(brain_dir) or not os.access(brain_dir, os.R_OK):
+        return {
+            "cli": "agy",
+            "status": "not measured",
+            "reason": "missing or unreadable log folder",
+            "sessions": 0,
+            "first_date": None,
+            "last_date": None,
+            "coverage_days": 0,
+            "median_first_request_tokens": None,
+            "other_calls": 0,
+            "corrupt_lines": 0,
+            "duplicate_records": 0,
+        }
+
+    files = sorted(glob.glob(os.path.join(glob.escape(brain_dir), "*", ".system_generated", "logs", "transcript.jsonl")))
+    skill_md_re, skill_dir_re = build_skill_path_regexes(paths)
+    sessions = 0
+    min_date: date | None = None
+    max_date: date | None = None
+    first_req_totals: list[int] = []
+    other_calls = 0
+    corrupt_lines = 0
+    duplicate_records = 0
+
+    for fpath in files:
+        if not os.access(fpath, os.R_OK):
+            continue
+        seen_steps: set[Any] = set()
+        session_items_used: set[str] = set()
+        session_date: date | None = None
+        has_valid_record = False
+        got_first_usage = False
+
+        try:
+            with open(fpath, "r", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if not line.strip():
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except ValueError:
+                        corrupt_lines += 1
+                        continue
+                    if not isinstance(obj, dict):
+                        corrupt_lines += 1
+                        continue
+
+                    has_valid_record = True
+                    step_idx = obj.get("step_index")
+                    if isinstance(step_idx, (int, str)):
+                        if step_idx in seen_steps:
+                            duplicate_records += 1
+                            continue
+                        seen_steps.add(step_idx)
+
+                    ts = parse_plausible_log_date(obj.get("created_at") or obj.get("timestamp"), now_date)
+                    if ts is not None:
+                        if session_date is None or ts < session_date:
+                            session_date = ts
+                        if min_date is None or ts < min_date:
+                            min_date = ts
+                        if max_date is None or ts > max_date:
+                            max_date = ts
+
+                    if not got_first_usage and obj.get("type") == "PLANNER_RESPONSE":
+                        inp = obj.get("input_tokens") or 0
+                        cr = obj.get("cache_read_tokens") or 0
+                        tot = (inp if isinstance(inp, (int, float)) else 0) + (cr if isinstance(cr, (int, float)) else 0)
+                        if tot > 0:
+                            first_req_totals.append(int(tot))
+                            got_first_usage = True
+
+                    tcs = obj.get("tool_calls")
+                    if not isinstance(tcs, list):
+                        continue
+                    for tc in tcs:
+                        if not isinstance(tc, dict):
+                            continue
+                        tname = tc.get("name") or ""
+                        args = tc.get("args") or tc.get("arguments") or {}
+
+                        # 1. MCP connector calls (mcp__<server>__* or mcp_<server>_*)
+                        if isinstance(tname, str) and tname.startswith("mcp__"):
+                            m = MCP_PREFIX_RE.match(tname)
+                            if m:
+                                srv = m.group(1)
+                                matched = match_mcp_targets(srv, "agy", mcp_map)
+                                if matched:
+                                    for it in matched:
+                                        it.uses_by_cli["agy"] += 1
+                                        session_items_used.add(it.id)
+                                        if session_date:
+                                            it.earliest_log_date = earliest_date(it.earliest_log_date, session_date)
+                                else:
+                                    other_calls += 1
+                        elif isinstance(tname, str) and tname.startswith("mcp_"):
+                            # Match longest agy-installed MCP server prefix after mcp_
+                            rest = tname[4:]
+                            matched_srv = None
+                            agy_servers = [srv for srv, ilist in mcp_map.items() if any("agy" in it.clis for it in ilist)]
+                            for srv_name in sorted(agy_servers, key=len, reverse=True):
+                                norm = srv_name.replace("-", "_")
+                                if rest.startswith(srv_name + "_") or rest.startswith(norm + "_"):
+                                    matched_srv = srv_name
+                                    break
+                            if matched_srv:
+                                for it in match_mcp_targets(matched_srv, "agy", mcp_map):
+                                    it.uses_by_cli["agy"] += 1
+                                    session_items_used.add(it.id)
+                            else:
+                                other_calls += 1
+
+                        # 2. Skill file read via read_file / view_file / run_command
+                        if isinstance(args, dict):
+                            if tname in ("read_file", "view_file", "Read"):
+                                fp = args.get("Path") or args.get("AbsolutePath") or args.get("path") or args.get("file_path") or ""
+                                if isinstance(fp, str) and fp:
+                                    sm = skill_md_re.search(fp) or skill_dir_re.search(fp)
+                                    if sm:
+                                        sname = sm.group(1)
+                                        matched = match_skill_targets(sname, "agy", skill_map)
+                                        if matched:
+                                            for it in matched:
+                                                it.uses_by_cli["agy"] += 1
+                                                session_items_used.add(it.id)
+                                                if session_date:
+                                                    it.earliest_log_date = earliest_date(it.earliest_log_date, session_date)
+                                        else:
+                                            other_calls += 1
+                            elif tname == "run_command":
+                                cmd = args.get("CommandLine") or args.get("command") or ""
+                                if isinstance(cmd, str) and "SKILL.md" in cmd:
+                                    seen_in_cmd: set[str] = set()
+                                    for sm in skill_md_re.finditer(cmd):
+                                        sname = sm.group(1)
+                                        if sname in seen_in_cmd:
+                                            continue
+                                        seen_in_cmd.add(sname)
+                                        matched = match_skill_targets(sname, "agy", skill_map)
+                                        if matched:
+                                            for it in matched:
+                                                it.uses_by_cli["agy"] += 1
+                                                session_items_used.add(it.id)
+                                                if session_date:
+                                                    it.earliest_log_date = earliest_date(it.earliest_log_date, session_date)
+                                        else:
+                                            other_calls += 1
+        except OSError:
+            continue
+
+        if has_valid_record:
+            sessions += 1
+            for iid in session_items_used:
+                items[iid].sessions_used_by_cli["agy"] += 1
+                if session_date is not None:
+                    items[iid].earliest_log_date = earliest_date(items[iid].earliest_log_date, session_date)
+
+    if sessions > 0:
+        for it in items.values():
+            if "agy" in it.clis and it.scope == "global":
+                it.loaded_sessions_by_cli["agy"] = sessions
+
+    cov_days = (max_date - min_date).days if (min_date and max_date) else 0
+    return {
+        "cli": "agy",
+        "status": "ok",
+        "sessions": sessions,
+        "first_date": min_date.isoformat() if min_date else None,
+        "last_date": max_date.isoformat() if max_date else None,
+        "coverage_days": cov_days,
+        "median_first_request_tokens": int(statistics.median(first_req_totals)) if first_req_totals else None,
+        "other_calls": other_calls,
+        "corrupt_lines": corrupt_lines,
+        "duplicate_records": duplicate_records,
+    }
+
+
+def parse_scorecard(scorecard_path: str) -> dict[str, Any]:
+    """Parse agent-monitor scorecard.md into monthly counts (tasks, median rounds, blocked).
+    Handles evolving table headers and escaped pipes. Never emits session/task/branch strings.
+    """
+    if not os.path.isfile(scorecard_path) or not os.access(scorecard_path, os.R_OK):
+        return {"status": "not measured", "months": []}
+
+    col_map: dict[str, int] = {}
+    by_month: dict[str, dict[str, Any]] = {}
+
+    try:
+        with open(scorecard_path, "r", encoding="utf-8", errors="replace") as f:
+            for raw in f:
+                s = raw.strip()
+                if not s.startswith("|"):
+                    continue
+                inner = s[1:-1] if s.endswith("|") else s[1:]
+                cells = [c.strip() for c in re.split(r"(?<!\\)\|", inner)]
+                if not cells:
+                    continue
+                if cells[0].lower() == "shipped":
+                    col_map = {c.lower(): i for i, c in enumerate(cells)}
+                    continue
+                if set(cells[0]) <= set("-: "):
+                    continue
+                if not col_map or not re.match(r"^\d{4}-\d{2}", cells[0]):
+                    continue
+                ym = cells[0][:7]
+                bucket = by_month.setdefault(
+                    ym, {"tasks": 0, "rounds": [], "blocked_total": 0, "blocked_tasks": 0, "has_blocked": False}
+                )
+                bucket["tasks"] += 1
+
+                r_idx = col_map.get("rounds")
+                if r_idx is not None and r_idx < len(cells):
+                    try:
+                        bucket["rounds"].append(int(cells[r_idx]))
+                    except ValueError:
+                        pass
+
+                b_idx = col_map.get("blocked")
+                if b_idx is not None and b_idx < len(cells):
+                    try:
+                        bval = int(cells[b_idx])
+                        bucket["has_blocked"] = True
+                        bucket["blocked_total"] += bval
+                        if bval > 0:
+                            bucket["blocked_tasks"] += 1
+                    except ValueError:
+                        pass
+    except OSError:
+        return {"status": "not measured", "months": []}
+
+    months_out = []
+    for ym in sorted(by_month.keys()):
+        b = by_month[ym]
+        tasks = b["tasks"]
+        too_few = tasks < MIN_SCORECARD_TASKS
+        med_rounds = None
+        if not too_few and b["rounds"]:
+            m = statistics.median(b["rounds"])
+            med_rounds = int(m) if float(m).is_integer() else round(float(m), 1)
+        months_out.append({
+            "month": ym,
+            "tasks": tasks,
+            "median_rounds": med_rounds,
+            "blocked": None if (too_few or not b["has_blocked"]) else b["blocked_total"],
+            "blocked_tasks": None if (too_few or not b["has_blocked"]) else b["blocked_tasks"],
+            "note": "too few to tell" if too_few else "",
+        })
+    return {"status": "ok", "months": months_out}
+
+
+def collect_rule_change_dates(paths: dict[str, str]) -> list[dict[str, str]]:
+    """Collect last-modified dates of workflow rule files (generic names only, never paths)."""
+    candidates = [
+        ("AGENTS.md", os.path.join(paths["agents_dir"], "AGENTS.md")),
+        ("CLAUDE.md", os.path.join(paths["claude_dir"], "CLAUDE.md")),
+        ("GEMINI.md", os.path.join(paths["gemini_dir"], "GEMINI.md")),
+        ("agent-monitor/rules.md", os.path.join(paths["agent_monitor_config"], "rules.md")),
+        ("agent-monitor/models.md", os.path.join(paths["agent_monitor_config"], "models.md")),
+        ("dispatch skill", os.path.join(paths["agents_dir"], "skills", "dispatch", "SKILL.md")),
+        ("council skill", os.path.join(paths["agents_dir"], "skills", "council", "SKILL.md")),
+    ]
+    seen_real: set[str] = set()
+    out: list[dict[str, str]] = []
+    for label, fpath in candidates:
+        if not os.path.isfile(fpath):
+            continue
+        real = os.path.realpath(fpath)
+        if real in seen_real:
+            continue
+        seen_real.add(real)
+        dt = stat_mtime_date(fpath)
+        if dt:
+            out.append({"rule": label, "date": dt.isoformat()})
+    out.sort(key=lambda x: (x["date"], x["rule"]), reverse=True)
+    return out
+
+
+def finalize_report(
+    month: str,
+    now_date: date,
+    items: dict[str, Item],
+    sources: dict[str, dict[str, Any]],
+    scorecard: dict[str, Any],
+    rule_changes: list[dict[str, str]],
+) -> dict[str, Any]:
+    """Compute per-item stats, shortlist (at most 5), and structured report dictionary."""
+    item_rows: list[dict[str, Any]] = []
+    shortlist_candidates: list[dict[str, Any]] = []
+
+    for it in sorted(items.values(), key=lambda x: (x.kind, x.name)):
+        # For connectors configured in live state files (~/.claude.json is rewritten every startup),
+        # earliest log sighting gives a trustworthy upper bound on install date.
+        # For skills/plugins/rules, trust their metadata/filesystem install date.
+        if it.kind == "connector":
+            inst_date = earliest_date(it.installed_at, it.earliest_log_date)
+        else:
+            inst_date = it.installed_at or it.earliest_log_date
+        inst_age_days = (now_date - inst_date).days if inst_date else None
+
+        # Per-session text size estimate
+        base_chars = int(statistics.median(it.logged_char_samples)) if it.logged_char_samples else it.disk_chars
+        hook_chars = int(statistics.median(it.hook_char_samples)) if it.hook_char_samples else 0
+        total_chars = base_chars + hook_chars
+        est_tokens = chars_to_est_tokens(total_chars)
+        hook_tokens = chars_to_est_tokens(hook_chars)
+
+        # Determine measurement status across the item's CLIs
+        measured_clis = [c for c in sorted(it.clis) if sources[c]["status"] == "ok"]
+        unmeasured_clis = [c for c in sorted(it.clis) if sources[c]["status"] != "ok"]
+
+        total_uses = sum(it.uses_by_cli.get(c, 0) for c in measured_clis)
+        total_sessions_used = sum(it.sessions_used_by_cli.get(c, 0) for c in measured_clis)
+        total_loaded_sessions = sum(it.loaded_sessions_by_cli.get(c, 0) for c in measured_clis)
+
+        # Eligible sessions for shortlist: CLIs where coverage >= 28 days and item loaded
+        eligible_clis = [
+            c for c in measured_clis
+            if sources[c]["coverage_days"] >= MIN_COVERAGE_DAYS and it.loaded_sessions_by_cli.get(c, 0) > 0
+        ]
+        eligible_loaded_sessions = sum(it.loaded_sessions_by_cli.get(c, 0) for c in eligible_clis)
+
+        if not it.measurable:
+            status = "can't measure"
+        elif not measured_clis:
+            status = "not measured"
+        elif total_uses > 0:
+            status = "used"
+        else:
+            status = "no use seen"
+
+        notes: list[str] = []
+        if it.protected:
+            notes.append("protected rule")
+        if it.scope == "project":
+            notes.append("project-scoped")
+        if it.has_hooks:
+            if hook_tokens:
+                notes.append(f"SessionStart hook ~{hook_tokens:,} est. tokens/session (passive effect can't be measured)")
+            else:
+                notes.append("includes hooks (passive effect can't be measured)")
+        if unmeasured_clis and it.measurable:
+            notes.append(f"{'/'.join(unmeasured_clis)} not measured")
+
+        row = {
+            "id": it.id,
+            "name": it.name,
+            "kind": it.kind,
+            "clis": sorted(it.clis),
+            "scope": it.scope,
+            "installed_at": inst_date.isoformat() if inst_date else None,
+            "installed_age_days": inst_age_days,
+            "est_chars_per_session": total_chars if total_chars > 0 else None,
+            "est_tokens_per_session": est_tokens,
+            "hook_est_tokens_per_session": hook_tokens,
+            "status": status,
+            "protected": it.protected,
+            "uses": total_uses if status in ("used", "no use seen") else None,
+            "sessions_used": total_sessions_used if status in ("used", "no use seen") else None,
+            "loaded_sessions": total_loaded_sessions if measured_clis else None,
+            "uses_by_cli": {c: it.uses_by_cli.get(c, 0) for c in measured_clis} if it.measurable else {},
+            "loaded_sessions_by_cli": {c: it.loaded_sessions_by_cli.get(c, 0) for c in measured_clis},
+            "note": "; ".join(notes),
+        }
+        item_rows.append(row)
+
+        # Shortlist guardrails (Decisions 3, 4, 5):
+        # 1. Measurable, not protected
+        # 2. No use seen across all measured CLIs
+        # 3. At least one CLI with >= 28 days log coverage where item loaded
+        # 4. Installed at least 28 days ago
+        # 5. Has a positive estimated token cost per session
+        if (
+            status == "no use seen"
+            and not it.protected
+            and eligible_clis
+            and eligible_loaded_sessions > 0
+            and inst_age_days is not None
+            and inst_age_days >= MIN_INSTALL_AGE_DAYS
+            and est_tokens is not None
+            and est_tokens > 0
+        ):
+            score = est_tokens * eligible_loaded_sessions
+            shortlist_candidates.append({
+                "id": it.id,
+                "name": it.name,
+                "kind": it.kind,
+                "clis": sorted(it.clis),
+                "eligible_clis": eligible_clis,
+                "installed_at": inst_date.isoformat() if inst_date else None,
+                "est_tokens_per_session": est_tokens,
+                "loaded_sessions": eligible_loaded_sessions,
+                "est_total_tokens": score,
+                "note": row["note"],
+            })
+
+    shortlist_candidates.sort(key=lambda x: (-x["est_total_tokens"], -x["est_tokens_per_session"], x["name"]))
+    shortlist = shortlist_candidates[:MAX_SHORTLIST]
+
+    other_by_cli = {c: sources[c]["other_calls"] for c in ("claude", "codex", "agy") if sources[c]["status"] == "ok"}
+
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "month": month,
+        "generated_at": now_date.isoformat(),
+        "sources": [sources[c] for c in ("claude", "codex", "agy")],
+        "shortlist": shortlist,
+        "items": item_rows,
+        "other": {
+            "total_calls": sum(other_by_cli.values()),
+            "by_cli": other_by_cli,
+        },
+        "dev_cycle": scorecard,
+        "rule_changes": rule_changes,
+    }
+
+
+def render_markdown(report: dict[str, Any]) -> str:
+    """Render a concise one-page Markdown report."""
+    lines: list[str] = []
+    lines.append(f"# Agent Setup Tune-Up — {report['month']}")
+    lines.append(f"_Generated {report['generated_at']}. Sizes are estimates (chars / 4)._")
+    lines.append("")
+
+    # 1. Shortlist (at most 5)
+    lines.append("## Worth Looking At (Shortlist)")
+    shortlist = report["shortlist"]
+    if not shortlist:
+        lines.append("Nothing worth changing this month.")
+    else:
+        for idx, cand in enumerate(shortlist, 1):
+            cli_str = "/".join(cand["eligible_clis"])
+            inst = f", installed {cand['installed_at']}" if cand["installed_at"] else ""
+            extra = f" — {cand['note']}" if cand["note"] else ""
+            s_word = "session" if cand["loaded_sessions"] == 1 else "sessions"
+            lines.append(
+                f"{idx}. **{cand['name']}** ({cand['kind']}, {cli_str}): "
+                f"no use seen in {cand['loaded_sessions']} {s_word}{inst}; "
+                f"~{cand['est_tokens_per_session']:,} est. tokens/session "
+                f"(~{cand['est_total_tokens']:,} est. tokens across {cand['loaded_sessions']} {s_word}){extra}."
+            )
+    lines.append("")
+    lines.append(
+        "_Safety, privacy, and permission rules are never shortlisted. "
+        "Before removing a big item, compare two fresh identical sessions with and without it._"
+    )
+    lines.append("")
+
+    # 2. Sources & coverage
+    lines.append("## Log Coverage & Context")
+    lines.append("| Source | Status | Dates | Days | Sessions | Median 1st req (context, not saving) |")
+    lines.append("|---|---|---|---|---|---|")
+    for src in report["sources"]:
+        if src["status"] != "ok":
+            lines.append(f"| {src['cli']} | not measured | — | — | — | — |")
+        else:
+            dates = f"{src['first_date']} to {src['last_date']}" if src["first_date"] and src["last_date"] else "—"
+            med = f"~{src['median_first_request_tokens']:,} tokens" if src["median_first_request_tokens"] else "—"
+            cov_note = f"{src['coverage_days']}d" + (" (<28d)" if src["coverage_days"] < MIN_COVERAGE_DAYS else "")
+            lines.append(f"| {src['cli']} | ok | {dates} | {cov_note} | {src['sessions']} | {med} |")
+    lines.append("")
+
+    # 3. Installed items
+    lines.append("## Installed Setup")
+    lines.append("| Item | Kind | CLIs | Installed | Est. tokens/session | Use seen | Note |")
+    lines.append("|---|---|---|---|---|---|---|")
+    for it in report["items"]:
+        clis = ", ".join(it["clis"])
+        inst = it["installed_at"] or "—"
+        tok = f"~{it['est_tokens_per_session']:,} (est.)" if it["est_tokens_per_session"] else "—"
+        st = it["status"]
+        if st == "can't measure":
+            use_str = "can't measure"
+        elif st == "not measured":
+            use_str = "not measured"
+        elif st == "no use seen":
+            loaded = it["loaded_sessions"] or 0
+            s_word = "session" if loaded == 1 else "sessions"
+            use_str = f"no use seen in {loaded} {s_word}" if loaded > 0 else "no use seen (not loaded)"
+        else:
+            c_word = "call" if it["uses"] == 1 else "calls"
+            s_word = "session" if it["sessions_used"] == 1 else "sessions"
+            use_str = f"{it['uses']} {c_word} ({it['sessions_used']} {s_word})"
+        note = it["note"] or "—"
+        lines.append(f"| {it['name']} | {it['kind']} | {clis} | {inst} | {tok} | {use_str} | {note} |")
+
+    other_total = report["other"]["total_calls"]
+    if other_total > 0:
+        lines.append(f"| other | unconfigured | — | — | — | {other_total} calls | non-installed or built-in names |")
+    lines.append("")
+
+    # 4. Dev cycle (scorecard)
+    lines.append("## Dev Cycle (Scorecard)")
+    dc = report["dev_cycle"]
+    if dc["status"] != "ok":
+        lines.append("Scorecard: not measured.")
+    elif not dc["months"]:
+        lines.append("No shipped tasks recorded yet.")
+    else:
+        lines.append("| Month | Tasks | Median rounds | Blocked | Note |")
+        lines.append("|---|---|---|---|---|")
+        for m in dc["months"]:
+            if m["note"] == "too few to tell":
+                lines.append(f"| {m['month']} | {m['tasks']} | — | — | too few to tell |")
+            else:
+                mr = str(m["median_rounds"]) if m["median_rounds"] is not None else "—"
+                bl = str(m["blocked"]) if m["blocked"] is not None else "—"
+                lines.append(f"| {m['month']} | {m['tasks']} | {mr} | {bl} | — |")
+    if report["rule_changes"]:
+        rc_str = ", ".join(f"{r['rule']} ({r['date']})" for r in report["rule_changes"])
+        lines.append(f"\nWorkflow rule dates: {rc_str}.")
+    lines.append("_Trend only — does not show that a workflow change caused any change._")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def atomic_write_text(path: str, content: str) -> None:
+    parent = os.path.dirname(path)
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=f".{os.path.basename(path)}.", suffix=".tmp", dir=parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp_path, 0o644)
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+def write_outputs(
+    tune_up_dir: str,
+    month: str,
+    report: dict[str, Any],
+    markdown: str,
+    after_json: Callable[[], None] | None = None,
+) -> tuple[str, str]:
+    """Write <month>.json first, then <month>.md atomically.
+    A month counts as done only once <month>.md exists (Decision 8).
+    """
+    json_path = os.path.join(tune_up_dir, f"{month}.json")
+    md_path = os.path.join(tune_up_dir, f"{month}.md")
+    atomic_write_text(json_path, json.dumps(report, indent=2, sort_keys=False) + "\n")
+    if after_json is not None:
+        after_json()
+    atomic_write_text(md_path, markdown)
+    return json_path, md_path
+
+
+def send_notification(title: str, message: str, env: dict[str, str]) -> None:
+    """Send a macOS notification if tools are available (best-effort)."""
+    tn = shutil.which("terminal-notifier", path=env.get("PATH"))
+    if tn:
+        try:
+            res = subprocess.run([tn, "-title", title, "-message", message], env=env, check=False, timeout=10)
+            if res.returncode == 0:
+                return
+        except (OSError, subprocess.SubprocessError):
+            pass
+    osa = shutil.which("osascript", path=env.get("PATH"))
+    if osa:
+        safe_title = title.replace("\\", "\\\\").replace('"', '\\"')
+        safe_msg = message.replace("\\", "\\\\").replace('"', '\\"')
+        script = f'display notification "{safe_msg}" with title "{safe_title}"'
+        try:
+            subprocess.run([osa, "-e", script], env=env, check=False, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
+def plist_path_for(home: str) -> str:
+    return os.path.join(home, "Library", "LaunchAgents", f"{LAUNCHD_LABEL}.plist")
+
+
+def build_launchd_plist(script_path: str, paths: dict[str, str], env: dict[str, str]) -> dict[str, Any]:
+    env_vars: dict[str, str] = {
+        "HOME": paths["home"],
+        "PATH": env.get("PATH") or "/usr/local/bin:/usr/bin:/bin",
+        "DATA_DIR": paths["data_dir"],
+    }
+    for key in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "ANTIGRAVITY_CLI_DIR", "GEMINI_DIR", "XDG_CONFIG_HOME"):
+        if env.get(key):
+            env_vars[key] = env[key]
+
+    log_path = os.path.join(paths["tune_up_dir"], "launchd.log")
+    python_exe = sys.executable or "/usr/bin/env"
+    prog_args = [python_exe, os.path.abspath(script_path), "--scheduled"]
+    return {
+        "Label": LAUNCHD_LABEL,
+        "ProgramArguments": prog_args,
+        "StartCalendarInterval": {"Day": 1, "Hour": 10, "Minute": 0},
+        "EnvironmentVariables": env_vars,
+        "StandardOutPath": log_path,
+        "StandardErrorPath": log_path,
+    }
+
+
+def run_launchctl(args: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    exe = env.get("LAUNCHCTL") or shutil.which("launchctl", path=env.get("PATH")) or "/bin/launchctl"
+    return subprocess.run([exe, *args], env=env, capture_output=True, text=True, check=False, timeout=30)
+
+
+def install_launchd(script_path: str, paths: dict[str, str], env: dict[str, str]) -> str:
+    """Install the monthly launchd job (1st of month, 10:00, runs on wake if asleep)."""
+    os.makedirs(paths["tune_up_dir"], exist_ok=True)
+    plist_file = plist_path_for(paths["home"])
+    os.makedirs(os.path.dirname(plist_file), exist_ok=True)
+    plist_data = build_launchd_plist(script_path, paths, env)
+    payload = plistlib.dumps(plist_data)
+
+    fd, tmp_path = tempfile.mkstemp(prefix=f".{LAUNCHD_LABEL}.", suffix=".tmp", dir=os.path.dirname(plist_file))
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp_path, 0o644)
+        os.replace(tmp_path, plist_file)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+    domain = f"gui/{os.getuid()}"
+    # Unload any prior version (ignore failure if not loaded)
+    run_launchctl(["bootout", f"{domain}/{LAUNCHD_LABEL}"], env)
+    res = run_launchctl(["bootstrap", domain, plist_file], env)
+    if res.returncode != 0:
+        raise RuntimeError(f"launchctl bootstrap failed ({res.returncode}): {res.stderr.strip() or res.stdout.strip()}")
+    return plist_file
+
+
+def uninstall_launchd(paths: dict[str, str], env: dict[str, str]) -> bool:
+    """Unload and remove the monthly launchd job."""
+    plist_file = plist_path_for(paths["home"])
+    domain = f"gui/{os.getuid()}"
+    run_launchctl(["bootout", f"{domain}/{LAUNCHD_LABEL}"], env)
+    if os.path.exists(plist_file):
+        os.unlink(plist_file)
+        return True
+    return False
+
+
+def collect_report(
+    env: dict[str, str] | None = None,
+    data_dir_override: str | None = None,
+    month: str | None = None,
+    now_date: date | None = None,
+) -> tuple[dict[str, Any], str, dict[str, str]]:
+    env_map = dict(os.environ if env is None else env)
+    today = now_date or datetime.now().date()
+    target_month = month or today.strftime("%Y-%m")
+    paths = resolve_paths(env_map, data_dir_override=data_dir_override)
+
+    items = discover_inventory(paths)
+    skill_map, mcp_map, plugin_short_map = build_lookup_maps(items)
+
+    sources = {
+        "claude": scan_claude(paths, items, skill_map, mcp_map, plugin_short_map, today),
+        "codex": scan_codex(paths, items, skill_map, mcp_map, today),
+        "agy": scan_antigravity(paths, items, skill_map, mcp_map, today),
+    }
+    scorecard = parse_scorecard(paths["scorecard"])
+    rule_changes = collect_rule_change_dates(paths)
+
+    report = finalize_report(target_month, today, items, sources, scorecard, rule_changes)
+    md = render_markdown(report)
+    return report, md, paths
+
+
+def log_error(tune_up_dir: str, msg: str) -> None:
+    try:
+        os.makedirs(tune_up_dir, exist_ok=True)
+        err_path = os.path.join(tune_up_dir, "error.log")
+        ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with open(err_path, "a", encoding="utf-8") as f:
+            f.write(f"[{ts}] {msg}\n")
+    except OSError:
+        pass
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="collect",
+        description="Monthly tune-up collector: measures agent setup usage and estimated prompt cost.",
+    )
+    parser.add_argument("--month", help="Target month YYYY-MM (default: current month)")
+    parser.add_argument("--now", help="Reference date YYYY-MM-DD (for testing)")
+    parser.add_argument("--data-dir", help="Override DATA_DIR")
+    parser.add_argument("--if-missing", action="store_true", help="Skip if <month>.md already exists")
+    parser.add_argument("--notify", action="store_true", help="Send macOS notification on completion or error")
+    parser.add_argument("--scheduled", action="store_true", help="Scheduled mode (--if-missing + --notify + error log)")
+    parser.add_argument("--install", action="store_true", help="Install monthly launchd job (1st of month, 10:00)")
+    parser.add_argument("--uninstall", action="store_true", help="Remove monthly launchd job")
+    args = parser.parse_args(argv)
+
+    env_map = dict(os.environ)
+    paths = resolve_paths(env_map, data_dir_override=args.data_dir)
+
+    if args.install and args.uninstall:
+        print("collect: cannot combine --install and --uninstall", file=sys.stderr)
+        return 2
+
+    if args.install:
+        try:
+            plist_file = install_launchd(os.path.abspath(__file__), paths, env_map)
+            print(f"Installed launchd job: {plist_file}")
+            return 0
+        except Exception as exc:
+            print(f"collect --install failed: {exc}", file=sys.stderr)
+            return 1
+
+    if args.uninstall:
+        try:
+            removed = uninstall_launchd(paths, env_map)
+            print("Removed launchd job." if removed else "Launchd job was not installed.")
+            return 0
+        except Exception as exc:
+            print(f"collect --uninstall failed: {exc}", file=sys.stderr)
+            return 1
+
+    now_dt = parse_iso_date(args.now, strict=True) if args.now else datetime.now().date()
+    if args.now and now_dt is None:
+        print(f"collect: invalid --now date {args.now!r}, expected YYYY-MM-DD", file=sys.stderr)
+        return 2
+    target_month = args.month or now_dt.strftime("%Y-%m")
+    if not re.match(r"^\d{4}-(0[1-9]|1[0-2])$", target_month):
+        print(f"collect: invalid --month {target_month!r}, expected YYYY-MM", file=sys.stderr)
+        return 2
+
+    if_missing = args.if_missing or args.scheduled
+    notify = args.notify or args.scheduled
+    md_path = os.path.join(paths["tune_up_dir"], f"{target_month}.md")
+
+    if if_missing and os.path.isfile(md_path):
+        print(f"Already done: {md_path}")
+        return 0
+
+    try:
+        report, md, paths = collect_report(
+            env=env_map,
+            data_dir_override=args.data_dir,
+            month=target_month,
+            now_date=now_dt,
+        )
+        json_path, md_path = write_outputs(paths["tune_up_dir"], target_month, report, md)
+        n_short = len(report["shortlist"])
+        summary = f"{n_short} item{'s' if n_short != 1 else ''} worth looking at" if n_short else "nothing worth changing"
+        print(f"Wrote {md_path} ({summary})")
+        if notify:
+            send_notification("Agent Setup Tune-Up Ready", f"{target_month}: {summary}. Ask an orchestrator to review it.", env_map)
+        return 0
+    except Exception as exc:
+        msg = f"tune-up collect failed for {target_month}: {exc}"
+        log_error(paths["tune_up_dir"], msg)
+        print(msg, file=sys.stderr)
+        if notify:
+            send_notification("Agent Setup Tune-Up Failed", f"{target_month}: see $DATA_DIR/tune-up/error.log", env_map)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

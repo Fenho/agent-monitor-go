@@ -265,6 +265,32 @@ the same checkout and `python3`.
 
 ---
 
+## Monthly tune-up
+
+`skills/tune-up/collect` is a standard-library Python script that checks what
+your installed skills, plugins, connectors and rules add to sessions and which
+ones saw use in Claude Code, Codex and Antigravity logs, plus a monthly
+dev-cycle summary from `scorecard.md`. It calls no model, touches nothing
+outside `$DATA_DIR/tune-up/`, and writes a one-page report
+(`$DATA_DIR/tune-up/<year-month>.md` and `.json`) with at most 5 shortlisted
+items worth looking at (never safety, privacy or permission rules, and only
+when installed and logged for at least 28 days).
+
+```sh
+# Run once now
+skills/tune-up/collect
+
+# Schedule on macOS (1st of each month at 10:00, runs on wake if asleep)
+skills/tune-up/collect --install
+skills/tune-up/collect --uninstall
+```
+
+When a report is ready, ask an orchestrator to review it using
+[skills/tune-up/SKILL.md](skills/tune-up/SKILL.md): it explains trade-offs one
+item at a time and changes nothing until you approve.
+
+---
+
 ## Project progress
 
 Press `p` on the dashboard to see where things stand across every open session

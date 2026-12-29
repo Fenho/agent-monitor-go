@@ -1,0 +1,8 @@
+{"timestamp":"2026-10-02T09:00:00Z","type":"session_meta","payload":{"id":"codex-PRIVATE_MARKER_999","cwd":"/Users/me/PRIVATE_MARKER_999"}}
+{"timestamp":"2026-10-02T09:00:01Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":16000}}}}
+{"timestamp":"2026-10-02T09:00:05Z","type":"response_item","payload":{"type":"custom_tool_call","call_id":"call-1","name":"exec","input":"cat /Users/me/.agents/skills/beta/SKILL.md # PRIVATE_MARKER_999"}}
+{"timestamp":"2026-10-02T09:00:05Z","type":"response_item","payload":{"type":"custom_tool_call","call_id":"call-1","name":"exec","input":"cat /Users/me/.agents/skills/beta/SKILL.md # duplicate call_id"}}
+{"timestamp":"2026-10-02T09:00:06Z","type":"response_item","payload":{"type":"mcp_tool_call","call_id":"call-2","server":"widget-mcp","tool_name":"ping","arguments":"{\"token\":\"PRIVATE_MARKER_999\"}"}}
+{"timestamp":"2026-10-02T09:00:07Z","type":"response_item","payload":{"type":"mcp_tool_call","call_id":"call-3","server":"mystery-PRIVATE_MARKER_999","tool_name":"run","arguments":"{}"}}
+corrupt line PRIVATE_MARKER_999 {{{
+{"timestamp":"2026-11-04T09:00:10Z","type":"response_item","payload":{"type":"message","role":"user","content":"PRIVATE_MARKER_999 prompt"}}

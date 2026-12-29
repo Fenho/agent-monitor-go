@@ -13,5 +13,9 @@
 .idea/
 .vscode/
 
+# Python
+__pycache__/
+*.py[cod]
+
 # Plans and proof hold private notes; this repo is public.
 plans/

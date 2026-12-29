@@ -554,6 +554,30 @@ Under 20% left is highlighted and marked `!`. A passed reset shows as reset.
 Claude and Codex rows show the age of their data; agy rows only once two
 minutes old or after a failed read. A provider with no numbers says so.
 
+## 4f. Monthly tune-up (`skills/tune-up`)
+
+`skills/tune-up/collect` is a read-only, standard-library Python script that
+streams local Claude Code, Codex and Antigravity session logs, inspects locally
+installed skills, plugins, connectors and rules, and summarizes
+`$DATA_DIR/scorecard.md` by month. It calls no model and changes nothing in the
+user's setup. Outputs `$DATA_DIR/tune-up/<year-month>.json` and `.md` are
+written via temporary files and atomic rename; a month counts as done only once
+`.md` exists, so failed runs retry and older months are preserved. Reports hold
+only installed item names, counts, token estimates (chars / 4, marked
+estimate), first-request context totals, and dates; non-installed names count
+as `other`, and no conversation text, prompts, arguments, paths, session IDs or
+settings values appear. Unmeasurable items say `can't measure` and missing or
+unreadable sources say `not measured` (never zero). The shortlist holds at most
+5 measurable, non-protected items with no use seen across at least 28 days of
+log coverage and 28 days since install, ranked by estimated tokens per session
+times loaded sessions. Scorecard months under 10 tasks say `too few to tell`
+and never claim causation. `--install` / `--uninstall` manage a macOS launchd
+job (`com.agent-monitor.tune-up`, 1st of the month at 10:00, logging errors to
+`$DATA_DIR/tune-up/` and notifying on ready or failure). `skills/tune-up/SKILL.md`
+guides an orchestrator to review the report one item at a time, comparing two
+fresh sessions before removing a big item, and saving undo steps before
+applying only approved changes.
+
 ## 5. Time tracking
 
 - Every lane transition is journaled (append-only) to the lane-events log.

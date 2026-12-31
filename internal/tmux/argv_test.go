@@ -165,7 +165,7 @@ func TestTmuxArgvReport(t *testing.T) {
 		"display-message -p -t %1 #{pane_in_mode}", "0",
 		"capture-pane -e", "@"+screen)
 	f.on("ps", "-o pid=,pgid=,tpgid=,command= -t ttys001", "100 100 101 -zsh\\n101 101 101 claude\\n")
-	d := deliverer{stateDir: t.TempDir(), dataDir: data}
+	d := newDeliverer(t.TempDir(), data)
 	if err := d.send("2", "%1", "101", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -175,8 +175,12 @@ func TestTmuxArgvReport(t *testing.T) {
 		a("display-message", "-p", "-t", "%1", "#{pane_in_mode}"),
 		a("capture-pane", "-e", "-p", "-t", "%1"),
 		a("send-keys", "-t", "%1", "Enter"),
+		a("display-message", "-p", "-t", "%1", "#{pane_tty}"),
+		a("display-message", "-p", "-t", "%1", "#{pane_in_mode}"),
+		a("capture-pane", "-e", "-p", "-t", "%1"),
 	}, false)
-	if r := agent.ReadReport(agent.ReportsDir(data), "2"); r.Pending != "" {
+	// This screen never lets go of the line, so it isn't known to be in.
+	if r := agent.ReadReport(agent.ReportsDir(data), "2"); r.Pending != agent.PendingTyping || r.Entered != "101" {
 		t.Errorf("pending = %q", r.Pending)
 	}
 }

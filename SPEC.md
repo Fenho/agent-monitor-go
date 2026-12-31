@@ -278,7 +278,8 @@ agent conversations in those panes.
   reports: `[report] <window> <status>: <msg>`, built from the record when it is
   typed. Every 2 s it offers each orchestrator the oldest waiting record, and it
   exits when none waits, checking once more after it lets go of the lock.
-  `report` and every `watch` pass with something waiting or `typing` start it.
+  `report` and every `watch` pass with something waiting, `typing` or, for a day,
+  `unsent` start it.
   - Typed only if, in two looks in a row: an agent CLI is in the pane's
     foreground; no tmux copy mode; the state (§3, as the dashboard resolves it)
     is IDLE or DONE (a panel beside a Codex chat is not read for it), or a
@@ -299,19 +300,29 @@ agent conversations in those panes.
     menu below it, no box, another CLI.
   - Vim keys: in normal mode (Codex shows it; Claude and agy show no `-- INSERT
     --` though their settings say vim) `i` is pressed first. Unclear: held.
-  - `pending=typing`, type, 1.5 s, look again: same process, turn still over, and
-    a box with just this line (whitespace ignored), or with parts of it folded
-    into pasted-text chips (at most one per KiB), and no menu open next to it.
-    Then Enter and the mark is cleared. Otherwise no Enter, nothing erased, and
-    `pending=unsent`. A `typing` found at start (a crash) becomes `unsent` too:
-    a report is never typed twice.
+  - `pending=typing` and `typed=<the line>`, type, 1.5 s, look; then look again
+    every 2 s for up to 60 s until Enter can be pressed: same process, turn over, no
+    menu open next to the box, and a box with just this line (whitespace ignored),
+    or with parts of it folded into pasted-text chips (at most one per KiB; after
+    the first look only for lines of 500 bytes or more). Until then nothing else is
+    typed into that orchestrator. After 60 s, or as soon as the box holds anything
+    but the start of the line, `pending=unsent`; nothing is erased.
+  - `entered=<the CLI's pid>` is saved, then Enter pressed. The mark is cleared when
+    that process's prompt is empty, or a turn runs and the prompt doesn't hold the
+    line. While it still holds just the line, Enter is pressed again, at least 5 s
+    apart and three times at most.
+  - A line found `typing` when `deliver` starts (a crash) is looked for the same way;
+    an `unsent` one gets one look and one Enter per `deliver`, or per minute while it
+    runs, for a day, and only if the box holds the exact line: a chip may be the
+    user's. The line of a report its worker has since replaced is still submitted,
+    before the newer one. A line is never typed twice.
   - No orchestrator, or a shell in front: the mark is cleared, nothing typed.
     Another program in front (the user's editor) holds it.
   - A new report from the same worker replaces a waiting one. `handoff`, ship and
     a worker that no longer shows its usage limit drop it; `move` carries it,
-    and `deliver` holds a shared lock on `$DATA_DIR/move.lock` for the duration
-    of each delivery step (skipping the step while `move` or orchestrator
-    handoff holds the exclusive lock).
+    and `deliver` holds a shared lock on `$DATA_DIR/move.lock` for each look at an
+    orchestrator, with the keys it presses then, and lets go of it between looks
+    (skipping them while `move` or orchestrator handoff holds the exclusive lock).
   - Records are changed under `$DATA_DIR/reports.lock`.
 - Reports of panes that are no longer live are deleted after a refresh, unless
   still waiting to be delivered (or unsent, for a day); the

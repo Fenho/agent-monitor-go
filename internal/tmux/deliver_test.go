@@ -37,6 +37,10 @@ type fakeMux struct {
 	onEnter  func()
 	onLook   func()
 	looks    int
+	slow     int    // looks before what is typed shows
+	hidden   string // typed, not on screen yet
+	deaf     int    // Enters that do nothing
+	enters   int
 }
 
 func (m *fakeMux) Name() string { return m.name }
@@ -81,6 +85,11 @@ func (m *fakeMux) front(string) (string, string, error) {
 	if m.looks++; m.onLook != nil {
 		m.onLook()
 	}
+	if m.hidden != "" {
+		if m.slow--; m.slow < 0 {
+			m.box, m.hidden = m.box+m.hidden, ""
+		}
+	}
 	return m.pid, m.cmd, nil
 }
 func (m *fakeMux) sessionOf(string) (string, string, error) { return "proj", "proj", nil }
@@ -103,6 +112,10 @@ func (m *fakeMux) typeText(id, text string) (string, error) {
 		m.box = m.box[:len(m.box)-1]
 		return m.pid, nil
 	}
+	if m.slow > 0 {
+		m.hidden += text
+		return m.pid, nil
+	}
 	m.box += text
 	if m.onType != nil && strings.HasPrefix(text, "[report]") {
 		m.onType()
@@ -112,6 +125,9 @@ func (m *fakeMux) typeText(id, text string) (string, error) {
 func (m *fakeMux) enter(id, pid string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.enters++; m.enters <= m.deaf {
+		return nil
+	}
 	m.sent, m.box = append(m.sent, strings.TrimSpace(m.box)), ""
 	if m.onEnter != nil {
 		m.onEnter()
@@ -134,11 +150,14 @@ func newDeliverRig(t *testing.T) *deliverRig {
 	r := &deliverRig{t: t, f: f, data: t.TempDir(), state: t.TempDir(),
 		m: &fakeMux{name: "tmux", foot: claudeFoot, cmd: "claude", pid: "101", orch: "%1"}}
 	Use(r.m)
-	oldStart, oldEvery, oldKey := startDeliver, deliverEvery, keyDelay
-	startDeliver, deliverEvery, keyDelay = func(string) {}, time.Millisecond, 0
-	t.Cleanup(func() { Use(tmuxMux{}); startDeliver, deliverEvery, keyDelay = oldStart, oldEvery, oldKey })
+	oldStart, oldEvery, oldKey, oldShow, oldEnter := startDeliver, deliverEvery, keyDelay, showWait, enterEvery
+	startDeliver, deliverEvery, keyDelay, showWait, enterEvery = func(string) {}, time.Millisecond, 0, 50*time.Millisecond, 0
+	t.Cleanup(func() {
+		Use(tmuxMux{})
+		startDeliver, deliverEvery, keyDelay, showWait, enterEvery = oldStart, oldEvery, oldKey, oldShow, oldEnter
+	})
 	r.role("%1")
-	r.d = deliverer{stateDir: r.state, dataDir: r.data, settled: map[string]bool{}, woken: map[string]bool{}, lost: map[string]int{}}
+	r.d = newDeliverer(r.state, r.data)
 	return r
 }
 
@@ -603,6 +622,325 @@ func TestRecoveredWorkerSendsNoStaleLine(t *testing.T) {
 	r.steps(5)
 	if rec := agent.ReadReport(agent.ReportsDir(r.data), "2"); len(r.m.keys) != 0 || rec.Status != "" || rec.Pending != "" {
 		t.Errorf("typed %q, record %+v", r.m.keys, rec)
+	}
+}
+
+const itWorks = "[report] w2 done: it works"
+
+// wantOnce: the report was typed once, sent once, and nothing is left to do.
+func (r *deliverRig) wantOnce(what string) {
+	r.t.Helper()
+	if !slices.Equal(r.m.keys, []string{itWorks}) || !slices.Equal(r.m.sent, []string{itWorks}) || r.pending("2") != "" {
+		r.t.Errorf("%s: typed %q, sent %q, pending %q; want it typed and sent once", what, r.m.keys, r.m.sent, r.pending("2"))
+	}
+	if undelivered(r.data) {
+		r.t.Errorf("%s: still looked for", what)
+	}
+}
+
+// eachCLI runs f with a Claude, a Codex and an agy orchestrator, on tmux and Rex.
+func eachCLI(t *testing.T, f func(t *testing.T, r *deliverRig)) {
+	for _, backend := range []string{"tmux", "rex"} {
+		for _, cli := range []string{"claude", "codex", "agy"} {
+			t.Run(backend+"/"+cli, func(t *testing.T) {
+				r := newDeliverRig(t)
+				if cli == "codex" {
+					r = newCodexRig(t)
+				} else if cli == "agy" {
+					r.f.on("ps", "-axo", "101 1 agy\\n102 1 claude\\n103 1 codex\\n")
+					r.m.cmd, r.m.draw = "agy", func(box, _ string) string { return ohAgyScreen(box) }
+				}
+				r.m.name = backend
+				showWait = time.Minute
+				f(t, r)
+			})
+		}
+	}
+}
+
+func TestSlowPromptGetsReportOnce(t *testing.T) {
+	eachCLI(t, func(t *testing.T, r *deliverRig) {
+		r.m.slow = 12
+		r.report("%2", "it works")
+		r.report("%3", "another") // not typed on top of the first, which doesn't show
+		r.steps(6)
+		if len(r.m.keys) != 1 || r.m.enters != 0 {
+			t.Fatalf("before it shows: typed %q, %d Enters", r.m.keys, r.m.enters)
+		}
+		_ = agent.RemoveReport(agent.ReportsDir(r.data), "3")
+		r.steps(20)
+		r.wantOnce("slow prompt")
+	})
+}
+
+func TestIgnoredEnterIsPressedAgain(t *testing.T) {
+	eachCLI(t, func(t *testing.T, r *deliverRig) {
+		r.m.deaf = 1
+		r.report("%2", "it works")
+		r.steps(2)
+		if r.m.enters != 1 || r.pending("2") != agent.PendingTyping {
+			t.Fatalf("after an ignored Enter: %d Enters, pending %q; want the mark kept", r.m.enters, r.pending("2"))
+		}
+		r.steps(8)
+		r.wantOnce("second Enter")
+		if r.m.enters != 2 {
+			t.Errorf("%d Enters, want 2", r.m.enters)
+		}
+	})
+}
+
+func TestEnterPressedAtMostFourTimes(t *testing.T) {
+	r := newDeliverRig(t)
+	showWait, r.m.deaf = time.Minute, 1000
+	r.report("%2", "it works")
+	r.steps(20)
+	if r.m.enters != maxEnters || len(r.m.keys) != 1 || r.m.box != itWorks {
+		t.Errorf("%d Enters, typed %q, box %q", r.m.enters, r.m.keys, r.m.box)
+	}
+	// And not in a row.
+	r = newDeliverRig(t)
+	showWait, enterEvery, r.m.deaf = time.Minute, time.Minute, 1000
+	r.report("%2", "it works")
+	r.steps(20)
+	if r.m.enters != 1 {
+		t.Errorf("%d Enters without a pause, want 1", r.m.enters)
+	}
+}
+
+func TestReportThatNeverShowsIsUnsent(t *testing.T) {
+	r := newDeliverRig(t)
+	r.m.slow = 1 << 30
+	r.report("%2", "it works")
+	for range 3 { // and every later pass of watch leaves it at that
+		if err := Deliver(r.state, r.data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if r.pending("2") != agent.PendingUnsent || len(r.m.keys) != 1 || r.m.enters != 0 {
+		t.Errorf("pending %q, typed %q, %d Enters; want unsent, typed once", r.pending("2"), r.m.keys, r.m.enters)
+	}
+}
+
+func TestUnsentReportStillInPromptIsSentLater(t *testing.T) {
+	eachCLI(t, func(t *testing.T, r *deliverRig) {
+		showWait, r.m.slow = 50*time.Millisecond, 1<<30
+		r.report("%2", "it works")
+		if err := Deliver(r.state, r.data); err != nil || r.pending("2") != agent.PendingUnsent {
+			t.Fatalf("pending = %q, %v; want unsent", r.pending("2"), err)
+		}
+		r.m.slow = 0 // it shows long after Deliver gave up
+		if !undelivered(r.data) {
+			t.Fatal("watch wouldn't start another Deliver")
+		}
+		if err := Deliver(r.state, r.data); err != nil {
+			t.Fatal(err)
+		}
+		r.wantOnce("next pass")
+	})
+	// One left by a version that didn't note what it typed.
+	r := newDeliverRig(t)
+	r.report("%2", "it works")
+	_ = agent.UpdateReport(agent.ReportsDir(r.data), "2", func(rec *agent.Report) *agent.Report {
+		rec.Pending = agent.PendingUnsent
+		return rec
+	})
+	r.m.box = itWorks
+	if err := Deliver(r.state, r.data); err != nil {
+		t.Fatal(err)
+	}
+	r.wantSent(itWorks)
+	if len(r.m.keys) != 0 || r.pending("2") != "" {
+		t.Errorf("old record: typed %q, pending %q", r.m.keys, r.pending("2"))
+	}
+}
+
+func TestUserTextWithReportIsNeverSentOrErased(t *testing.T) {
+	pass := func(r *deliverRig) {
+		t.Helper()
+		if err := Deliver(r.state, r.data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, box := range map[string]string{
+		"a word after":      itWorks + " thanks",
+		"a word before":     "wait " + itWorks,
+		"a letter removed":  itWorks[:len(itWorks)-1],
+		"their own message": "deploy it",
+		"their own paste":   "[Pasted text #4 +12 lines]",
+	} {
+		// During the wait for the report to show.
+		r := newDeliverRig(t)
+		r.m.slow = 4
+		r.report("%2", "it works")
+		r.m.onLook = func() {
+			if len(r.m.keys) == 1 && r.m.slow <= 1 {
+				r.m.box, r.m.hidden, r.m.slow, r.m.onLook = box, "", 0, nil
+			}
+		}
+		pass(r)
+		pass(r)
+		if r.m.enters != 0 || r.m.box != box || len(r.m.keys) != 1 || r.pending("2") != agent.PendingUnsent {
+			t.Errorf("%s, in the wait: %d Enters, box %q, typed %q, pending %q", name, r.m.enters, r.m.box, r.m.keys, r.pending("2"))
+		}
+		// After an Enter that did nothing.
+		r = newDeliverRig(t)
+		r.m.deaf = 1000
+		r.report("%2", "it works")
+		r.steps(2)
+		n := r.m.enters
+		r.m.box = box
+		pass(r)
+		pass(r)
+		if n == 0 || r.m.enters != n || r.m.box != box || len(r.m.keys) != 1 || r.pending("2") != agent.PendingUnsent {
+			t.Errorf("%s, after Enter: %d Enters then %d, box %q, typed %q, pending %q", name, n, r.m.enters, r.m.box, r.m.keys, r.pending("2"))
+		}
+		// Hours later, in the prompt of an unsent report.
+		r = newDeliverRig(t)
+		r.m.slow = 1 << 30
+		r.report("%2", "it works")
+		pass(r)
+		r.m.box, r.m.hidden = box, ""
+		pass(r)
+		if r.m.enters != 0 || r.m.box != box || r.pending("2") != agent.PendingUnsent {
+			t.Errorf("%s, later: %d Enters, box %q, pending %q", name, r.m.enters, r.m.box, r.pending("2"))
+		}
+		// The word is taken out again: only the report is left.
+		if name == "a word after" {
+			r.m.box = itWorks
+			pass(r)
+			r.wantOnce("word taken out")
+		}
+	}
+}
+
+// Enter worked, but a slow CLI still shows the old screen; or its sender died.
+func TestSubmittedReportNeverArrivesTwice(t *testing.T) {
+	eachCLI(t, func(t *testing.T, r *deliverRig) {
+		showWait = 50 * time.Millisecond
+		r.report("%2", "it works")
+		var frozen string
+		r.m.onType = func() {
+			box := r.m.box
+			if r.m.draw != nil {
+				frozen = r.m.draw(box, r.m.foot)
+			} else {
+				frozen = claudeScreen(box, r.m.foot)
+			}
+		}
+		r.m.onEnter = func() { // what an Enter on an empty prompt does: nothing
+			r.m.screen = frozen
+			r.m.sent = slices.DeleteFunc(r.m.sent, func(s string) bool { return s == "" })
+		}
+		if err := Deliver(r.state, r.data); err != nil {
+			t.Fatal(err)
+		}
+		r.m.screen = ""
+		for range 3 {
+			if err := Deliver(r.state, r.data); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r.wantOnce("frozen after Enter")
+		// The user brings it back from the prompt's history: that is theirs.
+		r.m.box = itWorks
+		if err := Deliver(r.state, r.data); err != nil {
+			t.Fatal(err)
+		}
+		r.wantOnce("recalled")
+	})
+	// Or a turn starts at once.
+	r := newDeliverRig(t)
+	showWait = time.Minute
+	r.report("%2", "it works")
+	r.m.onEnter = func() { r.hook(state.Thinking, 0) }
+	r.steps(12)
+	r.wantOnce("turn started")
+}
+
+func TestCrashBetweenTypingAndEnterRecovers(t *testing.T) {
+	for _, entered := range []bool{false, true} {
+		r := newDeliverRig(t)
+		r.report("%2", "it works")
+		r.steps(1)
+		died := make(chan struct{})
+		if entered {
+			r.m.onEnter = func() { r.m.mu.Unlock(); close(died); select {} }
+		} else {
+			r.m.onType = func() { r.m.mu.Unlock(); close(died); select {} }
+		}
+		go func() { _ = r.d.step() }() // never returns: its process is gone
+		<-died
+		r.m.mu.Lock() // what the dead sender's defer would have let go
+		r.m.onType, r.m.onEnter = nil, nil
+		if r.pending("2") != agent.PendingTyping {
+			t.Fatalf("pending = %q, want typing", r.pending("2"))
+		}
+		r.m.mu.Unlock()
+		if err := Deliver(r.state, r.data); err != nil {
+			t.Fatal(err)
+		}
+		r.wantOnce(fmt.Sprintf("crash, Enter pressed: %v", entered))
+	}
+}
+
+// A newer report of the same worker doesn't leave the older one in the prompt.
+func TestReplacedReportLeavesThePrompt(t *testing.T) {
+	r := newDeliverRig(t)
+	r.m.deaf = 1
+	r.report("%2", "it works")
+	r.steps(2)
+	r.report("%2", "it works better")
+	if err := Deliver(r.state, r.data); err != nil {
+		t.Fatal(err)
+	}
+	r.wantSent(itWorks, itWorks+" better")
+	if r.pending("2") != "" || undelivered(r.data) {
+		t.Errorf("pending = %q", r.pending("2"))
+	}
+}
+
+func TestMoveGoesAheadWhileReportIsAwaited(t *testing.T) {
+	r := newDeliverRig(t)
+	showWait, r.m.slow = time.Minute, 1<<30
+	r.report("%2", "it works")
+	r.steps(3)
+	unlock, err := lockMove(r.data) // refuses at once when it is taken
+	if err != nil {
+		t.Fatalf("move blocked by a report that doesn't show: %v", err)
+	}
+	n := r.m.looks
+	r.steps(3)
+	if r.m.looks != n {
+		t.Error("looked at the orchestrator during the move")
+	}
+	r.m.mu.Lock()
+	r.m.pid, r.m.hidden = "201", "" // handed off: another process in front
+	r.m.mu.Unlock()
+	unlock()
+	r.steps(3)
+	if r.pending("2") != agent.PendingUnsent || len(r.m.keys) != 1 || r.m.enters != 0 {
+		t.Errorf("pending %q, typed %q, %d Enters", r.pending("2"), r.m.keys, r.m.enters)
+	}
+}
+
+func TestUnsentReportIsLookedForOnlyForADay(t *testing.T) {
+	r := newDeliverRig(t)
+	r.m.slow = 1 << 30
+	r.report("%2", "it works")
+	if err := Deliver(r.state, r.data); err != nil {
+		t.Fatal(err)
+	}
+	n := r.m.looks
+	r.steps(20) // a new look at once, then one a minute
+	if got := r.m.looks - n; got != 1 && got != 0 {
+		t.Errorf("%d looks in a row for an unsent report", got)
+	}
+	_ = agent.UpdateReport(agent.ReportsDir(r.data), "2", func(rec *agent.Report) *agent.Report {
+		rec.PendingAt = time.Now().Add(-25 * time.Hour).UnixNano()
+		return rec
+	})
+	if undelivered(r.data) {
+		t.Error("still looked for after a day")
 	}
 }
 

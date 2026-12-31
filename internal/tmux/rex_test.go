@@ -130,7 +130,7 @@ func TestRexWorkflow(t *testing.T) {
 	resp, _ := os.ReadFile(filepath.Join(f.dir, "rex.resp"))
 	put(t, filepath.Join(f.dir, "rex.resp"), r+" capture --format vt\t@"+screen+"\n"+string(resp))
 	f.calls("rex")
-	d := deliverer{stateDir: t.TempDir(), dataDir: data, settled: map[string]bool{}, woken: map[string]bool{}, lost: map[string]int{}}
+	d := newDeliverer(t.TempDir(), data)
 	if err := d.send(rexCodex, rexClaude, "75205", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +140,9 @@ func TestRexWorkflow(t *testing.T) {
 		t.Errorf("typed %q", sent)
 	}
 	if !slices.ContainsFunc(calls, func(c []string) bool { return slices.Equal(c, []string{r, "send", "-s", rexSess, "-b", rexClaude}) }) ||
-		!slices.Equal(calls[len(calls)-1], []string{r, "send-key", "enter", "-s", rexSess, "-b", rexClaude}) {
+		!slices.ContainsFunc(calls, func(c []string) bool {
+			return slices.Equal(c, []string{r, "send-key", "enter", "-s", rexSess, "-b", rexClaude})
+		}) {
 		t.Errorf("report calls: %q", calls)
 	}
 

@@ -102,6 +102,7 @@ func toldOutOfUsage(r *agent.Report) bool {
 // clearReport drops what the worker last said, and its delivery with it.
 func clearReport(r *agent.Report) {
 	r.Status, r.Msg, r.TS, r.Pending, r.PendingAt = "", "", time.Time{}, "", 0
+	r.Typed, r.Entered = "", ""
 }
 
 // keyOf is an agent's session key; a tmux key is the session name.

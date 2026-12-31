@@ -466,7 +466,7 @@ func TestOrchestratorHandoffMovesRoleRecordsAndWaitingReport(t *testing.T) {
 			}
 
 			// Waiting report now reaches the NEW orchestrator.
-			d := deliverer{stateDir: stateDir, dataDir: dataDir, settled: map[string]bool{}, woken: map[string]bool{}, lost: map[string]int{}}
+			d := newDeliverer(stateDir, dataDir)
 			for range 5 {
 				if err := d.step(); err != nil {
 					t.Fatal(err)
@@ -891,7 +891,7 @@ func TestOrchestratorHandoffWaitsWhileReportIsBeingTyped(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	d := deliverer{stateDir: stateDir, dataDir: dataDir, settled: map[string]bool{}, woken: map[string]bool{}, lost: map[string]int{}}
+	d := newDeliverer(stateDir, dataDir)
 	// First step settles the orchestrator (free once).
 	if err := d.step(); err != nil {
 		t.Fatal(err)

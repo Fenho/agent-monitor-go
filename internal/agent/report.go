@@ -35,7 +35,9 @@ type Report struct {
 
 	SessionKey string // the session it reported from (tmux: its name; Rex: its id)
 	Pending    string // see PendingWaiting
-	PendingAt  int64  // unix nanoseconds: the order reports are delivered in
+	PendingAt  int64  // unix nanoseconds: the order reports are delivered in; once unsent, since when
+	Typed      string // the line put in the orchestrator's prompt, until it is known to be submitted
+	Entered    string // the orchestrator's process Enter was pressed in for Typed, if it was
 
 	Task       string // dispatch name
 	CLI        string // claude, agy or codex
@@ -68,6 +70,7 @@ func WriteReport(dir, key string, r Report) error {
 	return writeFile(filepath.Join(dir, key), "status="+r.Status+"\nts="+strconv.FormatInt(ts, 10)+
 		"\nsession="+r.Session+"\nwindow="+r.Window+"\nmsg="+msg+
 		"\nsession_key="+r.SessionKey+"\npending="+r.Pending+"\npending_at="+strconv.FormatInt(r.PendingAt, 10)+
+		"\ntyped="+strings.NewReplacer("\r", " ", "\n", " ").Replace(r.Typed)+"\nentered="+r.Entered+
 		"\ntask="+one(r.Task)+"\ncli="+r.CLI+"\nmodel="+r.Model+"\neffort="+r.Effort+"\ntype="+r.Type+"\nplanner="+one(r.Planner)+"\ndir="+wdir+
 		"\ndispatched="+strconv.FormatInt(r.Dispatched, 10)+"\nrounds="+strconv.Itoa(r.Rounds)+"\nblocked="+strconv.Itoa(r.Blocked)+"\nwaited="+strconv.FormatInt(r.Waited, 10)+"\n")
 }
@@ -99,6 +102,10 @@ func ReadReport(dir, key string) *Report {
 			r.Pending = v
 		case "pending_at":
 			r.PendingAt, _ = strconv.ParseInt(v, 10, 64)
+		case "typed":
+			r.Typed = v
+		case "entered":
+			r.Entered = v
 		case "task":
 			r.Task = v
 		case "cli":
@@ -187,8 +194,22 @@ func RemoveReport(dir, key string) error {
 }
 
 // unsentKept is how long the card of an orchestrator mentions an unsent report
-// whose worker is gone, so can't be shipped.
+// whose worker is gone, so can't be shipped, and how long Deliver looks for it.
 const unsentKept = 24 * time.Hour
+
+// InPrompt: r's line may still sit in the orchestrator's prompt. That includes
+// the line of a report its worker has since replaced with a newer one.
+func (r *Report) InPrompt() bool {
+	switch r.Pending {
+	case PendingTyping:
+		return true
+	case PendingWaiting:
+		return r.Typed != ""
+	case PendingUnsent:
+		return time.Since(time.Unix(0, r.PendingAt)) <= unsentKept
+	}
+	return false
+}
 
 // PruneReports deletes the reports of panes that are not live, except one the
 // orchestrator hasn't got: its worker may quit before it is delivered.
@@ -210,7 +231,7 @@ func PruneReports(dir string, live []string) {
 			continue
 		}
 		if r := ReadReport(dir, e.Name()); r == nil || r.Pending == "" ||
-			(r.Pending == PendingUnsent && time.Since(time.Unix(0, r.PendingAt)) > unsentKept) {
+			(r.Pending == PendingUnsent && !r.InPrompt()) {
 			_ = os.Remove(filepath.Join(dir, e.Name()))
 		}
 	}

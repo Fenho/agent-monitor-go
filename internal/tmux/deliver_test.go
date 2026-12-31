@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -843,6 +844,74 @@ func TestUserPasteIsNotTakenForALongReport(t *testing.T) {
 	r.m.box, r.m.hidden = own, ""
 	r.steps(3)
 	r.wantSent(own)
+}
+
+// Saving the record waits for the reports lock; the prompt can change meanwhile.
+func TestPromptChangedWhileRecordIsSavedNoEnter(t *testing.T) {
+	changes := map[string]func(*fakeMux){
+		"a word added":    func(m *fakeMux) { m.box += " thanks" },
+		"erased":          func(m *fakeMux) { m.box = "" },
+		"a question":      func(m *fakeMux) { m.screen = claudeQuestion },
+		"another process": func(m *fakeMux) { m.pid = "201" },
+	}
+	for name, change := range changes {
+		for _, repeated := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/repeated=%v", name, repeated), func(t *testing.T) {
+				r := newDeliverRig(t)
+				showWait = time.Minute
+				wantEntered, wantEnters := "", 0
+				if repeated {
+					r.m.deaf, wantEntered, wantEnters = 1, "101", 1
+				} else {
+					r.m.slow = 1 << 30
+				}
+				r.report("%2", "it works")
+				r.steps(2)
+				if !repeated { // typed, and it shows only now
+					r.m.box, r.m.hidden = itWorks, ""
+				}
+				if r.m.box != itWorks || r.m.enters != wantEnters {
+					t.Fatalf("box %q, %d Enters before the press", r.m.box, r.m.enters)
+				}
+				v := r.d.look("%1", "")
+
+				lock, err := os.OpenFile(agent.ReportsDir(r.data)+".lock", os.O_CREATE|os.O_RDWR, 0o644)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer lock.Close()
+				if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+					t.Fatal(err)
+				}
+				done := make(chan error, 1)
+				go func() { done <- r.d.press("2", "%1", itWorks, v) }()
+				select {
+				case <-done:
+					t.Fatal("pressed without saving first")
+				case <-time.After(20 * time.Millisecond):
+				}
+				r.m.mu.Lock()
+				change(r.m)
+				box := r.m.box
+				r.m.mu.Unlock()
+				lock.Close()
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+				rec := agent.ReadReport(agent.ReportsDir(r.data), "2")
+				if r.m.enters != wantEnters || r.m.box != box || rec.Entered != wantEntered || rec.Pending != agent.PendingTyping {
+					t.Fatalf("%d Enters, box %q, record %+v; want no Enter and entered=%q", r.m.enters, r.m.box, rec, wantEntered)
+				}
+				if !repeated { // an empty prompt isn't taken for a submitted report
+					r.m.box, r.m.screen = "", ""
+					r.steps(2)
+					if r.pending("2") == "" || r.m.enters != 0 {
+						t.Errorf("pending %q, %d Enters after the prompt was emptied", r.pending("2"), r.m.enters)
+					}
+				}
+			})
+		}
+	}
 }
 
 // Enter did nothing, then a question hides the prompt with the report in it.

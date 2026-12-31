@@ -307,7 +307,8 @@ agent conversations in those panes.
     the first look only Codex's, whose label must give the line's length). Until then nothing else is
     typed into that orchestrator. After 60 s, or as soon as the box holds anything
     but the start of the line, `pending=unsent`; nothing is erased.
-  - `entered=<the CLI's pid>` is saved, then Enter pressed. The mark is cleared when
+  - `entered=<the CLI's pid>` is saved, the prompt looked at once more, and Enter
+    pressed only if all of that still holds; otherwise `entered` is put back. The mark is cleared when
     that process's prompt is empty, or shows without the line while a turn runs. While it still holds just the line, Enter is pressed again, at least 5 s
     apart and three times at most.
   - A line found `typing` when `deliver` starts (a crash) is looked for the same way;

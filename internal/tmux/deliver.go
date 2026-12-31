@@ -572,11 +572,20 @@ func (d deliverer) finish(key, orch string, agrees func() (string, bool, error))
 // press submits the line that v shows, and looks whether it went.
 func (d deliverer) press(key, orch, line string, v view) error {
 	// Noted first: after a crash an empty prompt then means it was submitted.
-	ok, err := d.updateTyped(key, line, func(r *agent.Report) { r.Typed, r.Entered = line, v.pid })
+	before := ""
+	ok, err := d.updateTyped(key, line, func(r *agent.Report) {
+		before = r.Entered
+		r.Typed, r.Entered = line, v.pid
+	})
 	if err != nil || !ok {
 		return err
 	}
 	t := d.tries[key]
+	// Saving waits for the reports lock, and the prompt may have changed by now.
+	if n := d.look(orch, t.conv); n.pid != v.pid || !n.idle || !n.holds(line, t) {
+		_, err := d.updateTyped(key, line, func(r *agent.Report) { r.Entered = before })
+		return err // the next look decides
+	}
 	t.enters++
 	t.pressed, t.shown = time.Now(), v.box.text()
 	t.until = t.pressed.Add(showWait)

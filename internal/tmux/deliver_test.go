@@ -813,6 +813,77 @@ func TestUserTextWithReportIsNeverSentOrErased(t *testing.T) {
 	}
 }
 
+// A chip doesn't say whose text it stands for.
+func TestUserPasteIsNotTakenForALongReport(t *testing.T) {
+	long := strings.TrimSpace(strings.Repeat("a long report ", 100))
+	line := "[report] w2 done: " + long
+	own := fmt.Sprintf("[Pasted Content %d chars]", len(line))
+	eachCLI(t, func(t *testing.T, r *deliverRig) {
+		for _, box := range []string{"[Pasted text #2 +80 lines]", "[Pasted Content 5000 chars]", own + "[Pasted Content 5000 chars]"} {
+			r.m.box, r.m.hidden, r.m.keys, r.m.slow = "", "", nil, 1<<30
+			r.report("%2", long)
+			r.steps(3)
+			if len(r.m.keys) != 1 {
+				t.Fatalf("typed %d times", len(r.m.keys))
+			}
+			r.m.box, r.m.hidden = box, "" // instead of the report, or with it
+			r.steps(5)
+			if r.m.enters != 0 || r.m.box != box || r.pending("2") != agent.PendingUnsent {
+				t.Fatalf("%d Enters, box %q, pending %q", r.m.enters, r.m.box, r.pending("2"))
+			}
+			_ = agent.RemoveReport(agent.ReportsDir(r.data), "2")
+			clear(r.d.tries)
+		}
+	})
+	// Codex's own chip for it, shown late, has its length.
+	r := newCodexRig(t)
+	showWait, r.m.slow = time.Minute, 1<<30
+	r.report("%2", long)
+	r.steps(3)
+	r.m.box, r.m.hidden = own, ""
+	r.steps(3)
+	r.wantSent(own)
+}
+
+// Enter did nothing, then a question hides the prompt with the report in it.
+func TestQuestionOverPromptKeepsTheMark(t *testing.T) {
+	r := newDeliverRig(t)
+	showWait, r.m.deaf = time.Minute, 1
+	r.report("%2", "it works")
+	r.m.onLook = func() {
+		if r.m.enters == 1 {
+			r.m.screen = claudeQuestion
+		}
+	}
+	r.steps(6)
+	if r.pending("2") == "" || r.m.enters != 1 {
+		t.Fatalf("pending %q, %d Enters; want the mark kept", r.pending("2"), r.m.enters)
+	}
+	r.m.onLook, r.m.screen = nil, ""
+	r.steps(3)
+	r.wantOnce("question answered")
+}
+
+// The worker runs again, so its record is cleared, with its line in the prompt.
+func TestClearedReportLeavesThePrompt(t *testing.T) {
+	r := newDeliverRig(t)
+	r.m.deaf = 1
+	r.report("%2", "it works")
+	r.steps(2)
+	_ = agent.UpdateReport(agent.ReportsDir(r.data), "2", func(rec *agent.Report) *agent.Report {
+		clearReport(rec)
+		return rec
+	})
+	r.report("%3", "another")
+	if err := Deliver(r.state, r.data); err != nil {
+		t.Fatal(err)
+	}
+	r.wantSent(itWorks, "[report] w3 done: another")
+	if undelivered(r.data) {
+		t.Error("still looked for")
+	}
+}
+
 // Enter worked, but a slow CLI still shows the old screen; or its sender died.
 func TestSubmittedReportNeverArrivesTwice(t *testing.T) {
 	eachCLI(t, func(t *testing.T, r *deliverRig) {

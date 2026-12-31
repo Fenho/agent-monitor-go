@@ -198,17 +198,15 @@ func RemoveReport(dir, key string) error {
 const unsentKept = 24 * time.Hour
 
 // InPrompt: r's line may still sit in the orchestrator's prompt. That includes
-// the line of a report its worker has since replaced with a newer one.
+// the line of a report that was since replaced with a newer one, or cleared.
 func (r *Report) InPrompt() bool {
 	switch r.Pending {
 	case PendingTyping:
 		return true
 	case PendingWaiting:
 		return r.Typed != ""
-	case PendingUnsent:
-		return time.Since(time.Unix(0, r.PendingAt)) <= unsentKept
 	}
-	return false
+	return (r.Pending == PendingUnsent || r.Typed != "") && time.Since(time.Unix(0, r.PendingAt)) <= unsentKept
 }
 
 // PruneReports deletes the reports of panes that are not live, except one the
@@ -230,8 +228,7 @@ func PruneReports(dir string, live []string) {
 		if keep[e.Name()] {
 			continue
 		}
-		if r := ReadReport(dir, e.Name()); r == nil || r.Pending == "" ||
-			(r.Pending == PendingUnsent && !r.InPrompt()) {
+		if r := ReadReport(dir, e.Name()); r == nil || (r.Pending != PendingWaiting && !r.InPrompt()) {
 			_ = os.Remove(filepath.Join(dir, e.Name()))
 		}
 	}

@@ -99,10 +99,14 @@ func toldOutOfUsage(r *agent.Report) bool {
 	return r.Status == agent.StatusBlocked && strings.HasPrefix(r.Msg, outOfUsage)
 }
 
-// clearReport drops what the worker last said, and its delivery with it.
+// clearReport drops what the worker last said, and its delivery with it. A line
+// already in the orchestrator's prompt still has to leave it: it would hold up
+// every other report.
 func clearReport(r *agent.Report) {
 	r.Status, r.Msg, r.TS, r.Pending, r.PendingAt = "", "", time.Time{}, "", 0
-	r.Typed, r.Entered = "", ""
+	if r.Typed != "" {
+		r.PendingAt = time.Now().UnixNano()
+	}
 }
 
 // keyOf is an agent's session key; a tmux key is the session name.

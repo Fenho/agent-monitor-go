@@ -304,18 +304,17 @@ agent conversations in those panes.
     every 2 s for up to 60 s until Enter can be pressed: same process, turn over, no
     menu open next to the box, and a box with just this line (whitespace ignored),
     or with parts of it folded into pasted-text chips (at most one per KiB; after
-    the first look only for lines of 500 bytes or more). Until then nothing else is
+    the first look only Codex's, whose label must give the line's length). Until then nothing else is
     typed into that orchestrator. After 60 s, or as soon as the box holds anything
     but the start of the line, `pending=unsent`; nothing is erased.
   - `entered=<the CLI's pid>` is saved, then Enter pressed. The mark is cleared when
-    that process's prompt is empty, or a turn runs and the prompt doesn't hold the
-    line. While it still holds just the line, Enter is pressed again, at least 5 s
+    that process's prompt is empty, or shows without the line while a turn runs. While it still holds just the line, Enter is pressed again, at least 5 s
     apart and three times at most.
   - A line found `typing` when `deliver` starts (a crash) is looked for the same way;
     an `unsent` one gets one look and one Enter per `deliver`, or per minute while it
     runs, for a day, and only if the box holds the exact line: a chip may be the
-    user's. The line of a report its worker has since replaced is still submitted,
-    before the newer one. A line is never typed twice.
+    user's. The line of a report that was since replaced or cleared (not shipped) is still
+    submitted, before any other: it would hold them up. A line is never typed twice.
   - No orchestrator, or a shell in front: the mark is cleared, nothing typed.
     Another program in front (the user's editor) holds it.
   - A new report from the same worker replaces a waiting one. `handoff`, ship and

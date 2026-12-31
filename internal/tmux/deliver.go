@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Fenho/agent-monitor-go/internal/agent"
 	"github.com/Fenho/agent-monitor-go/internal/state"
@@ -31,11 +32,6 @@ var (
 // three times more if the prompt doesn't let go of it. An unsent one gets a
 // single press per look.
 const maxEnters = 4
-
-// foldsFrom is the shortest line, in bytes, that a CLI may show as a chip.
-// ponytail: a guess below Claude Code's 800 and Codex's 1000 characters; a CLI
-// that folds shorter ones leaves them unsent if it was also slow to show them.
-const foldsFrom = 500
 
 // lostAfter is how many looks in a row may fail to find a session before its
 // report is given up as unsent (its worker's pane and its session are gone).
@@ -513,6 +509,8 @@ func (d deliverer) giveUp(key string, t *try) error {
 // clears the mark once the line is gone from the prompt after an Enter.
 // agrees, if given, has the last word before Enter: the dashboard's view of
 // orch, and its conversation. held is false when nothing more is expected soon.
+// ponytail: a CLI that hangs for longer than showWait may get the next report
+// too, and shows both as one text: they stay unsent, for the user to send.
 // ponytail: between two Enters a CLI that hangs shows an old screen. A word the
 // user types right then, unseen, could go with the second one.
 func (d deliverer) finish(key, orch string, agrees func() (string, bool, error)) (held bool, err error) {
@@ -558,7 +556,7 @@ func (d deliverer) finish(key, orch string, agrees func() (string, bool, error))
 				return true, d.press(key, orch, line, v)
 			}
 		}
-	} else if v.pid != "" && !(v.idle && v.coming(line)) {
+	} else if v.pid != "" && !(v.idle && v.coming(line)) && !(v.turn && !v.found && r.Entered != "") {
 		// Something else is there. The card says so at once; the line may still
 		// be left alone again.
 		if err := d.mark(key, agent.PendingTyping, agent.PendingUnsent); err != nil {
@@ -608,15 +606,13 @@ func (d deliverer) submitted(key, line string) error {
 }
 
 // submitted: Enter was pressed on line in process entered, and the prompt let go
-// of it: it is empty, or a turn runs without it.
+// of it: it is empty, or a turn runs without it. A question that hides the prompt
+// says nothing about what is in it.
 func (v view) submitted(line, entered string) bool {
-	if entered == "" || entered != v.pid {
+	if entered == "" || entered != v.pid || !v.found {
 		return false
 	}
-	if v.found && v.box.empty(v.kind) {
-		return true
-	}
-	return v.turn && !(v.found && (v.box.holdsOnly(line) || strings.Contains(v.box.text(), squash(line))))
+	return v.box.empty(v.kind) || (v.turn && !v.box.holdsOnly(line) && !strings.Contains(v.box.text(), squash(line)))
 }
 
 // coming: the prompt is empty or holds the start of line.
@@ -626,7 +622,9 @@ func (v view) coming(line string) bool {
 
 // holds: the prompt holds line and nothing else. A chip doesn't say what is in
 // it, so it only counts right after the line was typed, and then only the same
-// one again: later it may be a paste of the user's.
+// one again: later it may be a paste of the user's. Codex's says how long the
+// text is, which is enough for the minute after typing.
+// ponytail: a long report that Claude or agy folds and shows late stays unsent.
 func (v view) holds(line string, t *try) bool {
 	if !v.found || v.box.menu() || (v.kind == agent.KindAntigravity && strings.Contains(lastLine(v.box.above).String(), "📎")) {
 		return false // agy lists files the user attached above the box
@@ -638,8 +636,10 @@ func (v view) holds(line string, t *try) bool {
 		return false
 	case t.shown != "":
 		return text == t.shown
+	case t.first:
+		return true
 	default:
-		return t.first || len(line) >= foldsFrom
+		return v.kind == agent.KindCodex && text == fmt.Sprintf("[PastedContent%dchars]", utf8.RuneCountInString(line))
 	}
 }
 
